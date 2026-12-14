@@ -3101,6 +3101,7 @@ class _PinnedSnapshot:
     target_tuple: tuple[str, ...]
     handoff: roles.CurrentWorkingSourceDataHandoff
     policy: roles.BriefPolicy
+    approved_finding_ids: frozenset[str]
 
 
 def _completion_row(check_id: str, stage: str, code: str, status: str = STATUS_NOT_CHECKED) -> dict[str, Any]:
@@ -3292,8 +3293,11 @@ def _current_source_data(snapshot: _PinnedSnapshot, target: Path, data_evidence_
     }
 
 
-def _completion_inputs(  # pylint: disable=too-many-return-statements
-    target: Path, token: str, classification: TargetClassification
+def _completion_inputs(  # pylint: disable=too-many-return-statements,too-many-locals,too-many-branches,too-many-boolean-expressions
+    target: Path,
+    token: str,
+    classification: TargetClassification,
+    approval_record: Path | None = None,
 ) -> tuple[_PinnedSnapshot | None, list[dict[str, Any]]]:
     """Acquire the pinned chain, original W, independent brief, namespace and positive import class."""
     if not classification.is_package:
@@ -3301,17 +3305,70 @@ def _completion_inputs(  # pylint: disable=too-many-return-statements
     if type(token) is not str or not re.fullmatch(r"[0-9a-f]{64}", token, re.ASCII):  # pylint: disable=unidiomatic-typecheck
         return None, [_completion_row("finalized", "TOKEN", "receipt_token_invalid")]
     try:
+        approval_path = approval_record.expanduser().absolute() if approval_record is not None else None
+        if approval_path is not None and approval_path.resolve(strict=False).is_relative_to(target.resolve()):
+            return None, [
+                _completion_row("finalized", "APPROVAL", "approval_record_must_be_outside_package", STATUS_FINDINGS)
+            ]
+    except (OSError, RuntimeError, ValueError):
+        return None, [_completion_row("finalized", "APPROVAL", "approval_record_cannot_establish")]
+    try:
         chain = iteration_receipt.read_chain(target, token)
     except iteration_receipt.ReceiptError as error:
         return None, [_completion_row("finalized", "RECEIPT", error.code)]
     head = chain[-1]
-    if (
-        head.payload["schema_version"],
+    version = head.payload["schema_version"]
+    if version not in (3, 4) or (
         head.payload["state"],
         head.payload["mode"],
         head.payload["generated"]["scope"],
-    ) != (3, "final", "sign_off", "all_pages"):
-        return None, [_completion_row("finalized", "RECEIPT", "final_v3_all_pages_sign_off_required")]
+    ) != ("final", "sign_off", "all_pages"):
+        return None, [_completion_row("finalized", "RECEIPT", "final_v3_or_v4_all_pages_sign_off_required")]
+    approved_finding_ids: frozenset[str] = frozenset()
+    if approval_path is not None:
+        if version != 4:
+            return None, [_completion_row("finalized", "APPROVAL", "external_approval_requires_v4")]
+        try:
+            record = iteration_receipt.read_strict_json(approval_path)
+        except (OSError, RuntimeError, ValueError, iteration_receipt.ReceiptError):
+            return None, [_completion_row("finalized", "APPROVAL", "approval_record_cannot_establish")]
+        if (
+            not isinstance(record, dict)
+            or set(record) != {"schema_version", "unit", "artifact_revision", "approver", "approvals"}
+            or type(record["schema_version"]) is not int  # pylint: disable=unidiomatic-typecheck
+            or record["schema_version"] != 1
+            or not isinstance(record["unit"], str)
+            or not isinstance(record["artifact_revision"], str)
+            or not isinstance(record["approver"], str)
+            or not record["approver"].strip()
+            or not isinstance(record["approvals"], list)
+        ):
+            return None, [_completion_row("finalized", "APPROVAL", "approval_record_cannot_establish")]
+        if record["unit"] != head.payload["generated"]["artifact"]["unit"]:
+            return None, [_completion_row("finalized", "APPROVAL", "approval_record_wrong_unit", STATUS_FINDINGS)]
+        if record["artifact_revision"] != head.payload["generated"]["artifact"]["package_revision"]:
+            return None, [_completion_row("finalized", "APPROVAL", "approval_record_stale")]
+        entries = record["approvals"]
+        if any(
+            not isinstance(row, dict)
+            or set(row) != {"finding_id", "repair_owner", "owner_response"}
+            or any(not isinstance(row[key], str) or not row[key].strip() for key in row)
+            or not re.fullmatch(r"F-[0-9]{3,8}", row["finding_id"], re.ASCII)
+            for row in entries
+        ):
+            return None, [_completion_row("finalized", "APPROVAL", "approval_record_cannot_establish")]
+        ids = [row["finding_id"] for row in entries]
+        if len(set(ids)) != len(ids):
+            return None, [
+                _completion_row("finalized", "APPROVAL", "approval_record_duplicate_finding", STATUS_FINDINGS)
+            ]
+        receipt_findings = {row["id"]: row for row in head.payload["judgement"]["findings"]}
+        open_ids = {key for key, row in receipt_findings.items() if row["status"] == "still_open"}
+        if any(key not in receipt_findings for key in ids):
+            return None, [_completion_row("finalized", "APPROVAL", "approval_record_unknown_finding", STATUS_FINDINGS)]
+        if any(key not in open_ids for key in ids):
+            return None, [_completion_row("finalized", "APPROVAL", "approval_record_finding_not_open", STATUS_FINDINGS)]
+        approved_finding_ids = frozenset(ids)
     artifact = head.payload["generated"]["artifact"]
     target_tuple = tuple(artifact[key] for key in _TARGET_FIELDS)
     code, handoff = roles.read_current_source_data_handoff(
@@ -3331,8 +3388,10 @@ def _completion_inputs(  # pylint: disable=too-many-return-statements
             _numeric_check(None, code or "numeric_authority_unestablished"),
             _completion_row("finalized", "NUMERIC", code or "numeric_authority_unestablished"),
         ]
-    snapshot = _PinnedSnapshot(token, chain, artifact["package_revision"], target_tuple, handoff, policy)
-    checks = [_completion_row("iteration-history", "HISTORY", "current_final_v3", STATUS_PASS)]
+    snapshot = _PinnedSnapshot(
+        token, chain, artifact["package_revision"], target_tuple, handoff, policy, approved_finding_ids
+    )
+    checks = [_completion_row("iteration-history", "HISTORY", f"current_final_v{version}", STATUS_PASS)]
     check = _current_source_data(snapshot, target, _data_observations(chain[-1].payload["generated"])["status"])
     checks.append(check)
     if check["status"] != STATUS_PASS:
@@ -3399,22 +3458,42 @@ def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:
     if "mismatch" in statuses:
         visual_status = STATUS_FINDINGS
     open_findings = [finding for finding in judgement["findings"] if finding["status"] == "still_open"]
-    # The receipt reader checks limitation hashes at finalization; revalidate the same references
-    # against today's spec as well. A newly sealed coherent rewrite still owes that current link.
-    limitation_status, limitation_code = STATUS_PASS, "resolved_or_bound_limitations"
-    covered = {
-        row["limitation_ref"]["pointer"]
-        for row in judgement["findings"]
-        if row["status"] in ("resolved", "accepted_limitation") and row["limitation_ref"] is not None
-    }
-    if covered != {f"/limitations_encountered/{index}" for index in range(generated["limitations"]["entry_count"])}:
-        limitation_status, limitation_code = STATUS_NOT_CHECKED, "limitations_unadjudicated"
-    try:
-        iteration_receipt._assert_limitations(snapshot.handoff.package_root, payload)  # pylint: disable=protected-access
-    except iteration_receipt.ReceiptError as error:
-        limitation_status, limitation_code = STATUS_NOT_CHECKED, error.code
-    if open_findings:
-        limitation_status, limitation_code = STATUS_FINDINGS, "open_findings"
+    if payload["schema_version"] == 4:
+        unapproved = [finding for finding in open_findings if finding["id"] not in snapshot.approved_finding_ids]
+        limitation_status = STATUS_FINDINGS if unapproved else STATUS_PASS
+        limitation_code = (
+            "unapproved_open_findings"
+            if unapproved
+            else "open_findings_approved"
+            if open_findings
+            else "no_open_findings"
+        )
+        findings = [
+            {
+                **finding,
+                "gate_disposition": ("accepted" if finding["id"] in snapshot.approved_finding_ids else "still_open"),
+            }
+            for finding in judgement["findings"]
+        ]
+    else:
+        # Legacy receipts retain their limitation-linked adjudication semantics.
+        limitation_status, limitation_code = STATUS_PASS, "resolved_or_bound_limitations"
+        covered = {
+            row["limitation_ref"]["pointer"]
+            for row in judgement["findings"]
+            if row["status"] in ("resolved", "accepted_limitation") and row["limitation_ref"] is not None
+        }
+        if covered != {f"/limitations_encountered/{index}" for index in range(generated["limitations"]["entry_count"])}:
+            limitation_status, limitation_code = STATUS_NOT_CHECKED, "limitations_unadjudicated"
+        try:
+            iteration_receipt._assert_limitations(  # pylint: disable=protected-access
+                snapshot.handoff.package_root, payload
+            )
+        except iteration_receipt.ReceiptError as error:
+            limitation_status, limitation_code = STATUS_NOT_CHECKED, error.code
+        if open_findings:
+            limitation_status, limitation_code = STATUS_FINDINGS, "open_findings"
+        findings = judgement["findings"]
     return [
         _data_observations(generated),
         _completion_row(
@@ -3431,8 +3510,9 @@ def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:
         ),
         {
             **_completion_row("iteration-findings", "FINDINGS", limitation_code, limitation_status),
-            "findings": judgement["findings"],
+            "findings": findings,
             "limitations": generated["limitations"],
+            "approved_finding_ids": sorted(snapshot.approved_finding_ids),
         },
     ]
 
@@ -3673,12 +3753,13 @@ def _refused_boundary_report(classification: TargetClassification, scope: str) -
     }
 
 
-def run_all(  # pylint: disable=too-many-branches
+def run_all(  # pylint: disable=too-many-branches,too-many-arguments,too-many-positional-arguments
     target: Path,
     reference_dir: Path | None = None,
     oracle_dir: Path | None = None,
     scope: str = SCOPE_ALL,
     receipt_sha256: str | None = None,
+    approval_record: Path | None = None,
 ) -> dict[str, Any]:
     """Run checks for one persona-owned scope, returning a normalized envelope.
 
@@ -3718,6 +3799,8 @@ def run_all(  # pylint: disable=too-many-branches
     """
     if scope not in SCOPES:
         raise ValueError(f"unknown scope: {scope}")
+    if approval_record is not None and (receipt_sha256 is None or scope != SCOPE_ALL):
+        raise ValueError("approval_record requires a receipt token and all scope")
     classification = classify_target(target)
     if not classification.is_safe:
         return _refused_boundary_report(classification, scope)
@@ -3725,7 +3808,7 @@ def run_all(  # pylint: disable=too-many-branches
     snapshot = None
     checks: list[dict[str, Any]] = []
     if scope == SCOPE_ALL and receipt_sha256 is not None:
-        snapshot, checks = _completion_inputs(target, receipt_sha256, classification)
+        snapshot, checks = _completion_inputs(target, receipt_sha256, classification, approval_record)
         if snapshot is None:
             return _finalize(
                 target,
@@ -4270,6 +4353,11 @@ def main(argv: list[str] | None = None) -> int:
         "--receipt-sha256",
         help="caller-held exact lowercase final-receipt SHA-256 (no prefix); required for all-scope COMPLETE",
     )
+    parser.add_argument(
+        "--approval-record",
+        type=Path,
+        help="private external v1 human approval JSON; requires --receipt-sha256 and --scope all",
+    )
     parser.add_argument("--json", type=Path, help="write the normalized unit-check envelope here")
     parser.add_argument("--reference-dir", type=Path, help="override reference/ directory containing manifest.json")
     parser.add_argument(
@@ -4280,6 +4368,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--quiet", action="store_true", help="suppress human-readable output")
     args = parser.parse_args(argv)
+    if args.approval_record is not None and args.receipt_sha256 is None:
+        parser.error("--approval-record requires --receipt-sha256")
+    if args.scope != SCOPE_ALL and (args.receipt_sha256 is not None or args.approval_record is not None):
+        parser.error("completion authority options require --scope all")
 
     # ⚠️ Classification precedes the directory pre-check, which FOLLOWS: `is_dir()` dereferences a
     # junction, and the usage error below echoes the supplied path. Running it first is how the entry
@@ -4304,6 +4396,7 @@ def main(argv: list[str] | None = None) -> int:
         oracle_dir=args.oracle_dir,
         scope=args.scope,
         receipt_sha256=args.receipt_sha256,
+        approval_record=args.approval_record,
     )
     if args.json:
         _write_json(args.json, report)

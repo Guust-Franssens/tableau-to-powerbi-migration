@@ -202,7 +202,10 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             "desktop",
             "Look at one running Power BI Desktop, or copy its open dialog's details; nothing is started or closed.",
         ),
-        ("check", "Read-only layered unit checks through check_unit.py; not readiness or completion certification."),
+        (
+            "check",
+            "Layered diagnostics by default; caller-pinned completion checks require --receipt-sha256.",
+        ),
     ):
         child = commands.add_parser(command, help=help_text, description=help_text, allow_abbrev=False)
         if command == "units":
@@ -228,10 +231,20 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
                 default="all",
                 help="all-layer sectioned checks (default), or model-only automated checks",
             )
+            child.add_argument(
+                "--receipt-sha256",
+                help="caller-held exact final-receipt SHA-256; opts into the all-scope completion gate",
+            )
+            child.add_argument(
+                "--approval-record",
+                type=Path,
+                help="private external human approval JSON; requires --receipt-sha256",
+            )
             child.epilog = (
                 "Examples:\n"
                 f"  {child.prog} C:\\private\\package\n"
                 f"  {child.prog} C:\\private\\package --scope model\n"
+                f"  {child.prog} C:\\private\\package --receipt-sha256 <H> [--approval-record <path>]\n"
                 f"  {child.prog} C:\\private\\package --json\n\n"
                 + ALL_CHECK_DISCLAIMER
                 + "\n\n"
@@ -1538,6 +1551,10 @@ def check(args: argparse.Namespace, result: dict) -> int:
             str(output),
             "--quiet",
         ]
+        if args.receipt_sha256 is not None:
+            command.extend(["--receipt-sha256", args.receipt_sha256])
+        if args.approval_record is not None:
+            command.extend(["--approval-record", str(args.approval_record.expanduser().absolute())])
         with _native_to_stderr():
             code = subprocess.run(command, check=False).returncode
         result["delegated_exit_code"] = code
@@ -1611,6 +1628,11 @@ def main(argv: list[str] | None = None, *, installed: bool = False) -> int:
             parser.print_help(sys.stderr)
             return 2
         args = parser.parse_args(argv)
+        if args.command == "check":
+            if args.approval_record is not None and args.receipt_sha256 is None:
+                parser.error("--approval-record requires --receipt-sha256")
+            if args.scope != "all" and (args.receipt_sha256 is not None or args.approval_record is not None):
+                parser.error("completion authority options require --scope all")
         if args.command == "start" and not args.project.strip():
             raise ArgumentError("nonempty_project_required")
         if args.command == "desktop" and not _desktop_target_valid(args):

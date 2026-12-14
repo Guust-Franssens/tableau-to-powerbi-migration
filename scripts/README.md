@@ -195,11 +195,62 @@ checksums outside the package too. They are compare-and-swap tokens, not signatu
 checksum from edited evidence does not establish that the producer wrote it. No editable file inside
 an iteration, additional registry or signed-proof framework is introduced.
 
-**Receipt-v3 is neutral evidence, not COMPLETE.** `state: final` says the evidence and separate
-review were retained and sealed. An observed zero-row canary, a structured measurement refusal,
-unestablished data, a visual mismatch or an open finding can all be finalized. `sign_off` continues
-to name all-page capture scope, not a successful measurement or completion verdict. First-pass
-evidence needs no manufactured review round.
+**Receipts are neutral evidence, not COMPLETE.** Initial `capture_powerbi_pages.py iterate` writes
+the pending receipt; a separate reviewer `finalize` seals the judgment. This change leaves that
+timing unchanged. In v3 and v4, `state: final` says the evidence and
+separate review were retained and sealed. An observed zero-row canary, a structured measurement
+refusal, unestablished data, a visual mismatch or an open finding can all be finalized. `sign_off`
+continues to name all-page capture scope, not a successful measurement or completion verdict.
+First-pass evidence needs no manufactured review round.
+
+V4 records each finding as `MAJOR` or `MINOR`, and each reviewed page has a 1–5 fidelity score.
+`MAJOR` is any side-by-side user-visible difference in numbers, views, structure, visual type or
+composition, data appearance, arrangement, or defaults/interactions; `MINOR` is small cosmetics.
+`ACCEPTED` is a human disposition, not a severity. Scores are whole-page judgments: 5 means the
+same page, 3 means the same numbers but a clearly different look, and 1 means hardly recognisable.
+They are not derived from or capped by receipt numeric facts. V4 finding states are only
+`still_open` and `resolved`; stale, unbound, or unmatched parser limitations remain diagnostics,
+not acceptance obligations. V2/v3 keep their original schemas and gate behavior. A v4 successor
+may record a further review against the same artifact revision; do not edit an artifact merely to
+manufacture a revision change.
+
+Human acceptance is separate from the receipt and applies only to explicitly listed open v4
+findings. Only the human migration owner approves an ID; the orchestrator keeps one closed v1 JSON
+per unit **outside the unit package root** (which contains its PBIP working copy), at the run-level
+assessment path `<absolute-run>\assessment\approvals\<unit>.json`:
+
+```json
+{
+  "schema_version": 1,
+  "unit": "<unit>",
+  "artifact_revision": "<generated.artifact.package_revision>",
+  "approver": "<human approver>",
+  "approvals": [
+    {
+      "finding_id": "F-001",
+      "repair_owner": "<responsible builder>",
+      "owner_response": "<what was attempted and why the finding remains>"
+    }
+  ]
+}
+```
+
+The `approver` value is declarative: the gate checks record structure and artifact/finding binding,
+but does not authenticate who wrote it. The orchestrator keeps this private record only after the
+human migration owner approves the listed IDs; it is not cryptographic proof and is not sent to
+builders.
+
+Without this record, no open finding is approved. Every open finding must be listed; stale,
+wrong-unit, duplicate, unknown or non-open finding references do not establish COMPLETE. To invoke
+the completion gate, supply both caller-held receipt H and the external record:
+
+```text
+python scripts\check_unit.py <package> --scope all --receipt-sha256 <H> --approval-record <approval.json>
+python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <H> --approval-record <approval.json>
+```
+
+H remains the exact lowercase final-receipt SHA-256 supplied by the caller. The approval record
+does not edit or replace the receipt, and promotion forwards both authorities to the same gate.
 
 Preparation is optional and explicit. Without the A1 flags, binding/refresh/canary/persistence
 facts are `unestablished` with `not_requested`; the existing bridge/PBIP checks still apply.
@@ -280,10 +331,11 @@ changed v3 successor requires both a predecessor open finding and an observable 
 model/cache revision delta. This records an **association, not causality**. Retained v2 bytes,
 checksums and findings stay unchanged.
 
-Finding identity includes its limitation pointer/hash. To accept a limitation in a later iteration,
-carry that binding from its first appearance; do not rewrite an old ID. Legal transitions are
-`still_open` to itself, `resolved` or a prebound `accepted_limitation`; terminal states remain
-terminal. Prior findings never disappear. A new finding must name the captured inventory.
+In v2/v3, finding identity includes its limitation pointer/hash. To accept a limitation in a later
+iteration, carry that binding from its first appearance; do not rewrite an old ID. Legal transitions
+are `still_open` to itself, `resolved` or a prebound `accepted_limitation`; terminal states remain
+terminal. Prior findings never disappear. A new finding must name the captured inventory. V4
+finding states and approval are described above; earlier receipts retain their original semantics.
 
 The Phase-1 role verifier consumes packaging-time `contents.files` and cohort evidence; it is not
 reapplied as a gate on mutable Phase-2 revisions. The producer reuses the strict filesystem/JSON

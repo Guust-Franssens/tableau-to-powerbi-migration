@@ -977,7 +977,12 @@ def _checker_output(raw: bytes | str | None, package: Path, repo_root: Path) -> 
     return redact_host_paths(text).strip()
 
 
-def run_check_unit(package: Path, repo_root: Path, receipt_sha256: str | None = None) -> dict[str, Any]:
+def run_check_unit(
+    package: Path,
+    repo_root: Path,
+    receipt_sha256: str | None = None,
+    approval_record: Path | None = None,
+) -> dict[str, Any]:
     """Run `check_unit.py` on the package and report its exit code and what that code means.
 
     A timeout is a REFUSAL, not a pass: it is recorded with `exit_code: null` and a status the
@@ -986,6 +991,8 @@ def run_check_unit(package: Path, repo_root: Path, receipt_sha256: str | None = 
     command = [sys.executable, str(Path(__file__).resolve().parent / "check_unit.py"), str(package), "--scope", "all"]
     if receipt_sha256 is not None:
         command.extend(["--receipt-sha256", receipt_sha256])
+    if approval_record is not None:
+        command.extend(["--approval-record", str(approval_record)])
     try:
         completed = subprocess.run(
             command,
@@ -1377,6 +1384,7 @@ def build_record(
         "shape": "shared_datasource" if args.datasource_slug else f"model_per_{plan.shape.kind}",
         "check_unit": gate,
         "supplied_receipt_sha256": args.receipt_sha256,
+        "approval_record_supplied": args.approval_record is not None,
         "receipt_linkage": "Observed caller input for this invocation only; never authority for a later run.",
         "forced": bool(args.force),
         "warning": FORCED_WARNING if args.force else None,
@@ -1446,12 +1454,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--json", dest="json_path", type=Path, default=None, help="write the machine-readable envelope")
     parser.add_argument(
+        "--approval-record",
+        type=Path,
+        default=None,
+        help="forward private external human approval JSON; requires --receipt-sha256 and cannot be used with --force",
+    )
+    parser.add_argument(
         "--migrations-root",
         type=Path,
         default=None,
         help="override the migrations/ root (tests and rehearsals); defaults to <repo>/migrations",
     )
     args = parser.parse_args(argv)
+    if args.approval_record is not None and args.receipt_sha256 is None:
+        parser.error("--approval-record requires --receipt-sha256")
+    if args.approval_record is not None and args.force:
+        parser.error("--approval-record cannot be combined with --force")
+    if args.approval_record is not None:
+        args.approval_record = args.approval_record.expanduser().absolute()
     # Copy planning uses resolved paths; the public checker must still classify the original
     # supplied boundary, not a junction's destination. Absolute spelling also preserves caller CWD.
     args.check_target = args.package.expanduser().absolute()
@@ -1670,7 +1690,10 @@ def assess(args: argparse.Namespace, envelope: dict[str, Any]) -> tuple[PackageS
     if source.findings:
         return None, {}, _refuse(envelope, args, "REFUSED_CONTENT", source.findings, EXIT_REFUSED_CONTENT)
 
-    gate = run_check_unit(args.check_target, REPO_ROOT, args.receipt_sha256)
+    if args.approval_record is None:
+        gate = run_check_unit(args.check_target, REPO_ROOT, args.receipt_sha256)
+    else:
+        gate = run_check_unit(args.check_target, REPO_ROOT, args.receipt_sha256, args.approval_record)
     envelope["check_unit"] = gate
     for stream in ("stdout", "stderr"):
         if gate.get(stream):

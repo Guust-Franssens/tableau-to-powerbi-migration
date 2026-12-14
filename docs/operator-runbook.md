@@ -1257,9 +1257,12 @@ python scripts\set_data_folder.py --package <absolute-package>
 python scripts\check_reference_readiness.py _runs\<NNN>-<slug>\packages\<Unit> --json -
 # Diagnostic work, not COMPLETE:
 python scripts\check_unit.py _runs\<NNN>-<slug>\packages\<Unit>
-# After final-v3 evidence: H is supplied by the caller, never discovered on disk.
+# After final-v3/v4 evidence: H is supplied by the caller, never discovered on disk.
 python scripts\check_unit.py <package> --scope all --receipt-sha256 <caller-held-final-sha256>
 python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <caller-held-final-sha256>
+# Optional v4 human acceptance: keep the closed approval JSON at <run>\assessment\approvals\<unit>.json.
+python scripts\check_unit.py <package> --scope all --receipt-sha256 <H> --approval-record <approval.json>
+python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <H> --approval-record <approval.json>
 ```
 
 `--reference` is optional and accepts one existing manual-capture `reference\` directory for exactly
@@ -1299,7 +1302,10 @@ Construction remains diagnostic; all ordinary binding, role-identity and final p
 manual names/types differently from the reference/readiness authority. The producer/grouper fix in
 PR #658 does not fix that consumer or make an entry-ready manual package final-complete.
 
-The last two commands use **identical exact lowercase 64-hex H**, without a prefix. Only the
+The final check and promotion use **identical exact lowercase 64-hex H**, without a prefix. For v4,
+an optional external approval record binds the human's explicit acceptance to the exact unit,
+package revision, and open finding IDs; the file must remain outside the package. It does not change
+receipt bytes or excuse missing evidence. Only the
 all-scope checker may return COMPLETE/0; tokenless all-scope and every layer scope are not COMPLETE.
 It judges the current pinned owned/import package, original W, current v2 brief and all remaining
 data/AI/visual/history evidence. Current v2 numeric `none` waives comparison only, with the exact

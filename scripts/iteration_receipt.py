@@ -44,9 +44,10 @@ import package_filesystem as filesystem
 import reference_evidence as evidence
 from tableau_env import contains_credential
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 TOOL_NAME = "capture_powerbi_pages"
-TOOL_VERSION = "3.0.0"
+V3_TOOL_VERSION = "3.0.0"
+TOOL_VERSION = "4.0.0"
 RECEIPT_NAME = "iteration.json"
 PENDING_BACKUP_NAME = ".iteration.pending"
 PAGES_DIRNAME = "pages"
@@ -359,7 +360,10 @@ V3_GENERATED_SCHEMA = _object(
     **{
         **GENERATED_SCHEMA["properties"],
         "review": _object(
-            **{**GENERATED_SCHEMA["properties"]["review"]["properties"], "tool_version": {"const": TOOL_VERSION}}
+            **{
+                **GENERATED_SCHEMA["properties"]["review"]["properties"],
+                "tool_version": {"const": V3_TOOL_VERSION},
+            }
         ),
         "preparation": _object(
             requested=PREPARATION_REQUEST_SCHEMA, artifact_before=GENERATED_SCHEMA["properties"]["artifact"]
@@ -386,6 +390,43 @@ V3_RECEIPT_SCHEMA = _object(
         "schema_version": {"type": "integer", "const": 3},
         "generated": V3_GENERATED_SCHEMA,
         "judgement": V3_JUDGEMENT_SCHEMA,
+    }
+)
+V4_FINDING_SCHEMA = _object(
+    id={"type": "string", "pattern": r"^F-[0-9]{3,8}$"},
+    page_id=_nullable(TEXT),
+    visual_id=_nullable(TEXT),
+    kind={"enum": ["visual", "numeric", "data", "other"]},
+    severity=_nullable({"enum": ["major", "minor"]}),
+    status={"enum": [FINDING_OPEN, FINDING_RESOLVED]},
+    detail=TEXT,
+)
+V4_PAGE_JUDGEMENT_SCHEMA = _object(
+    page_id=TEXT,
+    fidelity_score=_nullable({"type": "integer", "minimum": 1, "maximum": 5}),
+    whole_page_status=STATUSES,
+    visual_results=_array(_object(visual_id=TEXT, status=STATUSES, finding_ids=_array(TEXT))),
+    numeric_results=_array(_object(visual_id=TEXT, finding_ids=_array(TEXT))),
+)
+V4_JUDGEMENT_SCHEMA = _object(
+    completed_at=_nullable(TIME),
+    pages=_array(V4_PAGE_JUDGEMENT_SCHEMA),
+    findings=_array(V4_FINDING_SCHEMA),
+)
+V4_GENERATED_SCHEMA = _object(
+    **{
+        **V3_GENERATED_SCHEMA["properties"],
+        "review": _object(
+            **{**GENERATED_SCHEMA["properties"]["review"]["properties"], "tool_version": {"const": TOOL_VERSION}}
+        ),
+    }
+)
+V4_RECEIPT_SCHEMA = _object(
+    **{
+        **{key: value for key, value in RECEIPT_SCHEMA["properties"].items() if key != "outcome"},
+        "schema_version": {"type": "integer", "const": 4},
+        "generated": V4_GENERATED_SCHEMA,
+        "judgement": V4_JUDGEMENT_SCHEMA,
     }
 )
 
@@ -421,12 +462,24 @@ def _validate_state(payload: dict[str, Any]) -> None:
         raise ReceiptError("STATE_INVALID", "a subset cannot be sign-off")
 
 
+def _validate_v4_final_judgement(payload: dict[str, Any]) -> None:
+    if payload["state"] != STATE_FINAL:
+        return
+    for page in payload["judgement"]["pages"]:
+        if page["fidelity_score"] is None:
+            raise ReceiptError("FIDELITY_SCORE_REQUIRED", "every finalized page needs a 1-5 fidelity score")
+    for finding in payload["judgement"]["findings"]:
+        if finding["severity"] not in {"major", "minor"}:
+            raise ReceiptError("FINDING_SEVERITY_REQUIRED", "every finalized finding needs major or minor severity")
+
+
 def validate_receipt(payload: Any) -> dict[str, Any]:
     """Closed shape AND semantic combinations; statuses alone never confer evidence."""
     version = payload.get("schema_version") if isinstance(payload, dict) else None
-    if type(version) is not int or version not in (2, 3):  # pylint: disable=unidiomatic-typecheck
-        raise ReceiptError("SCHEMA_VERSION", "only literal v2 and v3 receipts are supported")
-    _validate(RECEIPT_SCHEMA if version == 2 else V3_RECEIPT_SCHEMA, payload)
+    if type(version) is not int or version not in (2, 3, 4):  # pylint: disable=unidiomatic-typecheck
+        raise ReceiptError("SCHEMA_VERSION", "only literal v2, v3 and v4 receipts are supported")
+    schema = {2: RECEIPT_SCHEMA, 3: V3_RECEIPT_SCHEMA, 4: V4_RECEIPT_SCHEMA}[version]
+    _validate(schema, payload)
     _validate_state(payload)
     generated = payload["generated"]
     artifact = generated["artifact"]
@@ -448,8 +501,10 @@ def validate_receipt(payload: Any) -> dict[str, Any]:
         visuals = row["expected_visual_ids"]
         if len(set(visuals)) != len(visuals):
             raise ReceiptError("INVENTORY_INVALID", "visual identifiers must be unique within a page")
-    if version == 3:
+    if version in (3, 4):
         _validate_v3_facts(generated)
+    if version == 4:
+        _validate_v4_final_judgement(payload)
     return payload
 
 
@@ -816,13 +871,14 @@ def limitation_facts(package: Path) -> dict[str, Any]:
     return {"spec_path": "migration-spec.json", "entry_count": len(entries)}
 
 
-def pending_judgement(pages: list[rev.PageInventory], *, schema_version: int = 3) -> dict[str, Any]:
-    """Visual slots begin pending; v3 numeric entries only reference generated slots/findings."""
+def pending_judgement(pages: list[rev.PageInventory], *, schema_version: int = 4) -> dict[str, Any]:
+    """Visual slots begin pending; v3+ numeric entries only reference generated slots/findings."""
     judgement = {
         "completed_at": None,
         "pages": [
             {
                 "page_id": page.page_id,
+                **({"fidelity_score": None} if schema_version == 4 else {}),
                 "whole_page_status": STATUS_PENDING,
                 "visual_results": [
                     {"visual_id": key, "status": STATUS_PENDING, "finding_ids": []} for key in page.visual_ids
@@ -843,7 +899,7 @@ def pending_judgement(pages: list[rev.PageInventory], *, schema_version: int = 3
         ],
         "findings": [],
     }
-    if schema_version == 3:
+    if schema_version in (3, 4):
         for page in judgement["pages"]:
             page["numeric_results"] = [
                 {"visual_id": row["visual_id"], "finding_ids": []} for row in page["numeric_results"]
@@ -908,7 +964,7 @@ def generated_facts(  # pylint: disable=too-many-arguments,too-many-positional-a
         if previous
         else [],
     }
-    if schema_version == 3:
+    if schema_version in (3, 4):
         generated.update(
             preparation=preparation,
             data_evidence=observations,
@@ -944,7 +1000,7 @@ def _current_generated(target: PackageTarget, selected: Iteration, previous: Ite
         generated["generated_at"],
         previous,
         schema_version=selected.payload["schema_version"],
-        preparation=generated["preparation"] if selected.payload["schema_version"] == 3 else None,
+        preparation=generated["preparation"] if selected.payload["schema_version"] in (3, 4) else None,
         observations=generated["data_evidence"],
     )
 
@@ -1074,11 +1130,17 @@ def checked_history(package: Path, previous_sha256: str | None) -> list[Iteratio
     return chain
 
 
-def assert_iteration_progress(artifact: dict[str, Any], previous: Iteration | None, *, version: int = 3) -> None:
-    """V3 successors require a finding/revision association, not a claim that one caused the other."""
+def assert_iteration_progress(artifact: dict[str, Any], previous: Iteration | None, *, version: int = 4) -> None:
+    """V3 keeps its repair/revision rule; v4 reviews may add evidence against the same artifact."""
     if previous is None:
         return
     prior = previous.payload
+    if version == 4:
+        if prior["schema_version"] in (2, 3, 4):
+            return
+        raise ReceiptError("SCHEMA_TRANSITION", "v4 cannot follow an unsupported receipt version")
+    if version == 3 and prior["schema_version"] == 4:
+        raise ReceiptError("SCHEMA_TRANSITION", "a v4 chain cannot return to v3")
     if version == 2:
         if prior["schema_version"] != 2:
             raise ReceiptError("SCHEMA_TRANSITION", "a v3 chain cannot return to v2")
@@ -1090,6 +1152,27 @@ def assert_iteration_progress(artifact: dict[str, Any], previous: Iteration | No
         raise ReceiptError("ITERATION_UNCHANGED", "another v3 iteration requires an observable artifact revision")
     if not any(row["status"] == FINDING_OPEN for row in prior["judgement"]["findings"]):
         raise ReceiptError("ITERATION_WITHOUT_OPEN_FINDING", "a revised successor requires a predecessor open finding")
+
+
+def inherited_findings(previous: Iteration | None, *, version: int = 4) -> list[dict[str, Any]]:
+    """Carry prior IDs; the first v4 successor reclassifies severity and reopens legacy acceptance."""
+    if previous is None:
+        return []
+    findings = previous.payload["judgement"]["findings"]
+    if version == 4 and previous.payload["schema_version"] in (2, 3):
+        return [
+            {
+                "id": row["id"],
+                "page_id": row["page_id"],
+                "visual_id": row["visual_id"],
+                "kind": row["kind"],
+                "severity": None,
+                "status": FINDING_RESOLVED if row["status"] == FINDING_RESOLVED else FINDING_OPEN,
+                "detail": row["detail"],
+            }
+            for row in findings
+        ]
+    return json.loads(json.dumps(findings))
 
 
 def allocate_iteration(package: Path, previous_sha256: str | None = None) -> tuple[Path, Iteration | None]:
@@ -1122,6 +1205,29 @@ def _assert_visual_status(status: str, page: dict[str, Any]) -> None:
         raise ReceiptError("COMPARISON_GRADE", "the admitted evidence does not support this comparison grade")
 
 
+def _assert_prior_finding(row: dict[str, Any], prior: dict[str, Any], legacy_to_v4: bool) -> None:
+    if legacy_to_v4:
+        if any(row[field] != prior[field] for field in ("id", "page_id", "visual_id", "kind", "detail")):
+            raise ReceiptError(
+                "FINDING_IDENTITY_CHANGED", "a legacy finding must preserve its ID and source description"
+            )
+        expected_status = FINDING_RESOLVED if prior["status"] == FINDING_RESOLVED else FINDING_OPEN
+        if row["status"] != expected_status:
+            raise ReceiptError("FINDING_TRANSITION", "legacy findings must be carried forward conservatively into v4")
+        return
+    if {field: value for field, value in row.items() if field != "status"} != {
+        field: value for field, value in prior.items() if field != "status"
+    }:
+        raise ReceiptError("FINDING_IDENTITY_CHANGED", "a reused finding ID must preserve its complete identity")
+    transitions = {
+        FINDING_OPEN: {FINDING_OPEN, FINDING_RESOLVED, FINDING_ACCEPTED},
+        FINDING_RESOLVED: {FINDING_RESOLVED},
+        FINDING_ACCEPTED: {FINDING_ACCEPTED},
+    }
+    if row["status"] not in transitions[prior["status"]]:
+        raise ReceiptError("FINDING_TRANSITION", "the finding lifecycle transition is not legal")
+
+
 def _assert_findings(payload: dict[str, Any], previous: Iteration | None) -> None:
     findings = payload["judgement"]["findings"]
     current = {finding["id"]: finding for finding in findings}
@@ -1131,23 +1237,14 @@ def _assert_findings(payload: dict[str, Any], previous: Iteration | None) -> Non
     if set(prior) - set(current):
         raise ReceiptError("FINDING_DISAPPEARED", "every prior finding must remain in the next iteration")
     inventory = {page["page_id"]: page["expected_visual_ids"] for page in payload["generated"]["pages"]}
-    transitions = {
-        FINDING_OPEN: {FINDING_OPEN, FINDING_RESOLVED, FINDING_ACCEPTED},
-        FINDING_RESOLVED: {FINDING_RESOLVED},
-        FINDING_ACCEPTED: {FINDING_ACCEPTED},
-    }
     for key, row in current.items():
         if key in prior:
-            if {field: value for field, value in row.items() if field != "status"} != {
-                field: value for field, value in prior[key].items() if field != "status"
-            }:
-                raise ReceiptError(
-                    "FINDING_IDENTITY_CHANGED", "a reused finding ID must preserve its complete identity"
-                )
-            if row["status"] not in transitions[prior[key]["status"]]:
-                raise ReceiptError("FINDING_TRANSITION", "the finding lifecycle transition is not legal")
+            legacy_to_v4 = payload["schema_version"] == 4 and previous.payload["schema_version"] in (2, 3)
+            _assert_prior_finding(row, prior[key], legacy_to_v4)
         elif row["status"] == FINDING_RESOLVED:
             raise ReceiptError("FINDING_TRANSITION", "a new finding cannot arrive already resolved")
+        if payload["schema_version"] == 4 and row["severity"] not in {"major", "minor"}:
+            raise ReceiptError("FINDING_SEVERITY_REQUIRED", "every finalized finding needs major or minor severity")
         page, visual = row["page_id"], row["visual_id"]
         if key not in prior and (
             (page is not None and page not in inventory)
@@ -1176,6 +1273,11 @@ def _assert_judgement(payload: dict[str, Any], previous: Iteration | None) -> No
     _assert_findings(payload, previous)
     findings = {row["id"]: row for row in judgement["findings"]}
     for measured, judged in zip(generated["pages"], judgement["pages"]):
+        if payload["schema_version"] == 4 and (
+            type(judged["fidelity_score"]) is not int  # pylint: disable=unidiomatic-typecheck
+            or not 1 <= judged["fidelity_score"] <= 5
+        ):
+            raise ReceiptError("FIDELITY_SCORE_REQUIRED", "every finalized page needs a 1-5 fidelity score")
         if judged["whole_page_status"] == STATUS_PENDING:
             raise ReceiptError("PENDING_JUDGEMENT", "whole-page judgement remains pending")
         _assert_visual_status(judged["whole_page_status"], measured)
@@ -1183,7 +1285,7 @@ def _assert_judgement(payload: dict[str, Any], previous: Iteration | None) -> No
             if [row["visual_id"] for row in judged[section]] != measured["expected_visual_ids"]:
                 raise ReceiptError("JUDGEMENT_VISUAL_SET", "judgement must cover exactly the captured visual inventory")
             for row in judged[section]:
-                if section == "numeric_results" and payload["schema_version"] == 3:
+                if section == "numeric_results" and payload["schema_version"] in (3, 4):
                     _validate(_object(visual_id=TEXT, finding_ids=_array(TEXT)), row)
                     _assert_result_findings(measured["page_id"], row, findings)
                     continue
@@ -1211,6 +1313,8 @@ def limitation_entry_sha256(entry: Any) -> str:
 
 
 def _assert_limitations(package: Path, payload: dict[str, Any]) -> None:
+    if payload["schema_version"] == 4:
+        return
     bound = [row["limitation_ref"] for row in payload["judgement"]["findings"] if row["limitation_ref"] is not None]
     if not bound:
         return
@@ -1355,7 +1459,12 @@ def finalize(  # pylint: disable=too-many-locals
         original = selected.payload
         if original["state"] != STATE_PENDING:
             raise ReceiptError("ALREADY_FINAL", "a final receipt is immutable")
-        _validate(JUDGEMENT_SCHEMA if original["schema_version"] == 2 else V3_JUDGEMENT_SCHEMA, judgement)
+        judgement_schema = {
+            2: JUDGEMENT_SCHEMA,
+            3: V3_JUDGEMENT_SCHEMA,
+            4: V4_JUDGEMENT_SCHEMA,
+        }[original["schema_version"]]
+        _validate(judgement_schema, judgement)
         if judgement["completed_at"] is not None:
             raise ReceiptError("STATE_INVALID", "reviewer input cannot set producer completion time")
         generated = original["generated"]
