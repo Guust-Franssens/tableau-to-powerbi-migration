@@ -965,6 +965,73 @@ def test_check_defaults_to_all_and_renders_native_layers(monkeypatch, tmp_path, 
     assert result["limitations"] == [t2p.ALL_CHECK_DISCLAIMER]
 
 
+def test_check_completion_options_forward_exact_authority(monkeypatch, tmp_path, capfd):
+    """The opt-in completion route forwards caller-pinned authority unchanged."""
+    import check_unit
+
+    toolkit, package = tmp_path / "toolkit", tmp_path / "package"
+    record = tmp_path / "approvals" / "unit.json"
+    record.parent.mkdir()
+    record.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(t2p, "ROOT", toolkit)
+    monkeypatch.setattr(check_unit, "REPO_ROOT", toolkit)
+    token = "a" * 64
+    native = {
+        "version": 1,
+        "scope": "all",
+        "exit_code": 0,
+        "status": "COMPLETE",
+        "target": str(package),
+        "omitted_checks": [],
+        "exemptions": {"accepted": 0, "invalid": 0},
+        "checks": [{"id": "finalized", "status": "PASS"}],
+    }
+    seen = []
+
+    def child(argv, **kwargs):
+        seen.append(argv)
+        assert kwargs == {"check": False}
+        output = Path(argv[argv.index("--json") + 1])
+        output.write_text(json.dumps(native), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(t2p.subprocess, "run", child)
+    assert (
+        t2p.main(
+            [
+                "check",
+                str(package),
+                "--receipt-sha256",
+                token,
+                "--approval-record",
+                str(record),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    result, _ = _json(capfd)
+    command = seen[0]
+    assert command[command.index("--receipt-sha256") + 1] == token
+    assert command[command.index("--approval-record") + 1] == str(record.absolute())
+    assert result["unit_check"] == native
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--approval-record", "approvals.json"],
+        ["--scope", "model", "--receipt-sha256", "a" * 64],
+        ["--scope", "model", "--approval-record", "approvals.json", "--receipt-sha256", "a" * 64],
+    ],
+)
+def test_check_rejects_completion_authority_without_all_scope_and_token(arguments, capfd):
+    """The diagnostic facade rejects unpaired or non-all-scope authority."""
+    assert t2p.main(["check", "package", *arguments, "--json"]) == 2
+    result, _ = _json(capfd)
+    assert result["limitations"] == ["invalid_arguments_use_help"]
+
+
 @pytest.mark.parametrize(
     "damage", ["missing", "malformed", "unreadable", "encoding", "empty", "no-checks", "exit", "scope", "status", "row"]
 )

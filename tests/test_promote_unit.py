@@ -2279,6 +2279,71 @@ def test_r2_promotion_forwards_exact_pin_and_preserves_public_result(
         assert R2_DISCLAIMER not in public
 
 
+def test_r2_promotion_forwards_artifact_bound_approval_without_publishing_its_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    r2_public_checker: list,
+) -> None:
+    """Promotion forwards explicit approval but does not publish its private path."""
+    package = _r2_package(tmp_path)
+    finding = {
+        "id": "F-001",
+        "page_id": "p1",
+        "visual_id": "v1",
+        "kind": "visual",
+        "severity": "major",
+        "status": "still_open",
+        "detail": "Missing title",
+    }
+    token, final, _ = _r2_seal(package, monkeypatch, findings=[finding], schema_version=4)
+    record_path = tmp_path / "private-approval.json"
+    record_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "unit": final["generated"]["artifact"]["unit"],
+                "artifact_revision": final["generated"]["artifact"]["package_revision"],
+                "approver": "migration-owner",
+                "approvals": [
+                    {
+                        "finding_id": finding["id"],
+                        "repair_owner": "report-builder",
+                        "owner_response": "Attempted the change; the remaining difference is an accepted limit.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    migrations = tmp_path / "migrations"
+    assert (
+        run(
+            package,
+            migrations,
+            "--receipt-sha256",
+            token,
+            "--approval-record",
+            str(record_path),
+        )
+        == pu.EXIT_OK
+    )
+    expected = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "check_unit.py"),
+        str(package),
+        "--scope",
+        "all",
+        "--receipt-sha256",
+        token,
+        "--approval-record",
+        str(record_path.absolute()),
+    ]
+    assert r2_public_checker == [expected]
+    record = json.loads((migrations / "workbooks/wb/promotion-record.json").read_bytes())
+    assert record["approval_record_supplied"] is True
+    assert str(record_path) not in json.dumps(record)
+
+
 @pytest.mark.parametrize("order", [False, True])
 def test_r2_force_token_conflict_precedes_every_side_effect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: bool
@@ -2306,6 +2371,24 @@ def test_r2_force_token_conflict_precedes_every_side_effect(
             ]
         )
     assert error.value.code == 64 and ledger == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_r2_force_and_approval_record_conflict_precedes_every_side_effect(tmp_path: Path) -> None:
+    """An approval record cannot be combined with forced unchecked promotion."""
+    with pytest.raises(SystemExit) as error:
+        pu.main(
+            [
+                "--package",
+                str(tmp_path / "missing"),
+                "--slug",
+                "wb",
+                "--force",
+                "--approval-record",
+                str(tmp_path / "approvals.json"),
+            ]
+        )
+    assert error.value.code == 64
     assert not (tmp_path / "out").exists()
 
 

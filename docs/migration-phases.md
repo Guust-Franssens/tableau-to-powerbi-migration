@@ -285,9 +285,12 @@ python scripts\set_data_folder.py --package <absolute-package>
 python scripts\check_reference_readiness.py _runs\<NNN>-<slug>\packages\<Unit> --json -
 # Diagnostic work:
 python scripts\check_unit.py                _runs\<NNN>-<slug>\packages\<Unit>
-# Final-v3 current snapshot, then identical-token promotion:
+# Final v3/v4 current snapshot, then identical-token promotion:
 python scripts\check_unit.py <package> --scope all --receipt-sha256 <caller-held-final-sha256>
 python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <caller-held-final-sha256>
+# Optional v4 human acceptance, stored outside the package:
+python scripts\check_unit.py <package> --scope all --receipt-sha256 <H> --approval-record <approval.json>
+python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <H> --approval-record <approval.json>
 ```
 
 `--out` directly targets `_runs/<NNN>-<slug>/packages` (flat layout, creating `packages/<Unit>/`).
@@ -367,11 +370,13 @@ none of these input checks establishes Phase-2 COMPLETE or changes the later pro
 | gate | question | verdicts |
 |---|---|---|
 | [`check_reference_readiness.py`](../scripts/check_reference_readiness.py) — the **ENTRY** gate | are all current package/cohort inputs internally consistent, with adequate reference evidence and current binding? | package-only `START_READY / 0`; ordinary reference `READY`/`NOT_APPLICABLE` unchanged; 1 findings / 3 `CANNOT_ESTABLISH`. Neither 1 nor 3 is a pass |
-| [`check_unit.py`](../scripts/check_unit.py) — the **EXIT** gate | are all obligations satisfied for the exact caller-pinned current package? | sole COMPLETE/0: `--scope all --receipt-sha256 H`; tokenless all-scope nonzero; layer scopes never COMPLETE |
+| [`check_unit.py`](../scripts/check_unit.py) — the **EXIT** gate | are all obligations satisfied for the exact caller-pinned current package? | sole COMPLETE/0: `--scope all --receipt-sha256 H`; v4 may additionally take an artifact-bound `--approval-record` outside the package; tokenless all-scope nonzero; layer scopes never COMPLETE |
 
 H is supplied by the caller, exactly lowercase ASCII 64 hex with no prefix — never discovered from
-history, environment or a promotion record. The initial COMPLETE class is one owned/import
-workbook model/report/PBIP, literal final-v3 all-pages sign-off, current strict v2 brief, exact
+history, environment or a promotion record. An optional v4 approval record is human-owned, outside
+the package, and bound to the exact package revision and unit; it can approve only explicitly listed
+open findings. It is not a receipt edit or a waiver for missing evidence. The initial COMPLETE class
+is one owned/import workbook model/report/PBIP, literal final-v3/v4 all-pages sign-off, current strict v2 brief, exact
 namespace, canonical data access, positive A1 canaries/cache readback, AI and validation-grade
 whole-page/every-visual passes. **Live data proof is the `data-evidence` row:** a live source packaged
 as `live_unproven` (no probe or ledger proof) earns `current-source-data` PASS only when the same

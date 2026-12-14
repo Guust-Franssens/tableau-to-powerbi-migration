@@ -4696,6 +4696,7 @@ def _r2_seal(
     previous: str | None = None,
     unavailable: str | None = None,
     page_ids: frozenset[str] | None = None,
+    schema_version: int = 3,
 ) -> tuple[str, dict, list]:
     """Exercise real capture/finalization with separate invocation-owned A1 software observations."""
     import capture_powerbi_pages as capture
@@ -4762,6 +4763,10 @@ def _r2_seal(
         assert held is bound and operation(object()) is None
 
     with monkeypatch.context() as native:
+        native.setattr(receipt, "SCHEMA_VERSION", schema_version)
+        native.setattr(
+            capture, "TOOL_VERSION", receipt.V3_TOOL_VERSION if schema_version == 3 else receipt.TOOL_VERSION
+        )
         native.setattr(capture, "bind_desktop", lambda pid: bound if pid == 1234 else pytest.fail("wrong PID"))
         native.setattr(capture, "bound_call", recheck)
         native.setattr(capture, "ui_refresh_observed", refresh)
@@ -4779,6 +4784,8 @@ def _r2_seal(
         )
     judgement = copy.deepcopy(pending["judgement"])
     for page in judgement["pages"]:
+        if schema_version == 4:
+            page["fidelity_score"] = 5 if review_status == "pass" else 3
         page["whole_page_status"] = review_status
         for visual in page["visual_results"]:
             visual["status"] = review_status
@@ -5677,8 +5684,8 @@ def test_r2_receipt_observations_and_denominators_cannot_be_relabelled(
     "change,code",
     [
         ("pending", "NO_FINAL_ITERATION"),
-        ("triage", "final_v3_all_pages_sign_off_required"),
-        ("v2", "final_v3_all_pages_sign_off_required"),
+        ("triage", "final_v3_or_v4_all_pages_sign_off_required"),
+        ("v2", "final_v3_or_v4_all_pages_sign_off_required"),
         ("revision", "GENERATED_CHANGED"),
         ("tuple", "GENERATED_CHANGED"),
     ],
@@ -5832,6 +5839,19 @@ def _r2_finding(**changes: object) -> dict:
         "status": "still_open",
         "detail": "Missing title",
         "limitation_ref": None,
+        **changes,
+    }
+
+
+def _r2_v4_finding(**changes: object) -> dict:
+    return {
+        "id": "F-001",
+        "page_id": "p1",
+        "visual_id": "v1",
+        "kind": "visual",
+        "severity": "major",
+        "status": "still_open",
+        "detail": "Missing title",
         **changes,
     }
 
@@ -6012,6 +6032,148 @@ def test_r2_current_limitations_require_current_bound_adjudication(
     )
 
 
+def _r2_approval_record(final: dict, findings: list[dict] | None = None) -> dict:
+    return {
+        "schema_version": 1,
+        "unit": final["generated"]["artifact"]["unit"],
+        "artifact_revision": final["generated"]["artifact"]["package_revision"],
+        "approver": "migration-owner",
+        "approvals": [
+            {
+                "finding_id": finding["id"],
+                "repair_owner": "report-builder",
+                "owner_response": "Attempted the visual repair; this remaining difference is an accepted limit.",
+            }
+            for finding in findings or []
+        ],
+    }
+
+
+def test_r2_v4_human_approval_is_artifact_bound_and_overlays_only_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    """Human acceptance overlays the gate result without changing receipt status."""
+    package = _r2_package(tmp_path)
+    finding = _r2_v4_finding()
+    token, final, _ = _r2_seal(package, monkeypatch, findings=[finding], schema_version=4)
+    record_path = tmp_path / "approval.json"
+    record_path.write_text(json.dumps(_r2_approval_record(final, [finding])), encoding="utf-8")
+
+    report = cu.run_all(package, receipt_sha256=token, approval_record=record_path)
+    assert report["exit_code"] == 0, cu.render(report)
+    row = _r2_check(report, "iteration-findings")
+    assert row["approved_finding_ids"] == ["F-001"]
+    assert row["findings"][0]["status"] == "still_open"
+    assert row["findings"][0]["gate_disposition"] == "accepted"
+    assert final["judgement"]["findings"][0]["status"] == "still_open"
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("missing", ("approval_record_cannot_establish", 2)),
+        ("malformed", ("approval_record_cannot_establish", 2)),
+        ("stale", ("approval_record_stale", 2)),
+        ("wrong_unit", ("approval_record_wrong_unit", 1)),
+        ("duplicate", ("approval_record_duplicate_finding", 1)),
+        ("unknown", ("approval_record_unknown_finding", 1)),
+        ("unlisted", ("unapproved_open_findings", 1)),
+        ("omitted", ("unapproved_open_findings", 1)),
+        ("not_open", ("approval_record_finding_not_open", 1)),
+        ("inside", ("approval_record_must_be_outside_package", 1)),
+    ],
+)
+def test_r2_v4_approval_failures_never_complete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    r2_gate_runtime: list,
+    case: str,
+    expected: tuple[str, int],
+) -> None:
+    """Malformed or unauthorized approval never produces a COMPLETE result."""
+    expected_code, expected_exit = expected
+    package = _r2_package(tmp_path)
+    finding = _r2_v4_finding()
+    token, final, _ = _r2_seal(package, monkeypatch, findings=[finding], schema_version=4)
+    record = _r2_approval_record(final, [finding])
+    record_path = tmp_path / "approval.json"
+    if case == "missing":
+        record_path = tmp_path / "missing.json"
+    elif case == "malformed":
+        record_path.write_text("{", encoding="utf-8")
+    elif case == "stale":
+        record["artifact_revision"] = "sha256:" + "0" * 64
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+    elif case == "wrong_unit":
+        record["unit"] = "another-unit"
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+    elif case == "duplicate":
+        record["approvals"].append(copy.deepcopy(record["approvals"][0]))
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+    elif case == "unknown":
+        record["approvals"][0]["finding_id"] = "F-999"
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+    elif case == "unlisted":
+        record["approvals"] = []
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+    elif case == "omitted":
+        pass
+    elif case == "inside":
+        record_path = package / "approval.json"
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+    else:
+        token, final, _ = _r2_seal(
+            package,
+            monkeypatch,
+            findings=[{**finding, "status": "resolved"}],
+            previous=token,
+            schema_version=4,
+        )
+        record = _r2_approval_record(final, [finding])
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+
+    report = cu.run_all(
+        package,
+        receipt_sha256=token,
+        approval_record=None if case == "omitted" else record_path,
+    )
+    assert report["exit_code"] == expected_exit, cu.render(report)
+    codes = {row["code"] for row in report["checks"] if row["id"] in {"finalized", "iteration-findings"}}
+    assert expected_code in codes
+
+
+def test_r2_v4_limitation_entries_are_diagnostic_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    """Unbound parser limitations remain visible without blocking v4 completion."""
+    package = _r2_package(tmp_path)
+    spec_path = package / "migration-spec.json"
+    spec = json.loads(spec_path.read_bytes())
+    spec["limitations_encountered"] = [{"issue": "unbound parser note"}]
+    _r2_put(package, "migration-spec.json", spec)
+    _r2_declare(package, "migration-spec.json")
+    token, _, _ = _r2_seal(package, monkeypatch, schema_version=4)
+    report = cu.run_all(package, receipt_sha256=token)
+    assert report["exit_code"] == 0, cu.render(report)
+    assert _r2_check(report, "iteration-findings")["code"] == "no_open_findings"
+    assert _r2_check(report, "iteration-findings")["limitations"]["entry_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--approval-record", "approvals.json"],
+        ["--scope", "model", "--receipt-sha256", "a" * 64],
+        ["--scope", "model", "--receipt-sha256", "a" * 64, "--approval-record", "approvals.json"],
+    ],
+)
+def test_r2_completion_authority_options_refuse_invalid_pairing(tmp_path: Path, options: list[str]) -> None:
+    """The direct gate refuses incomplete or non-all-scope authority arguments."""
+    with pytest.raises(SystemExit) as error:
+        cu.main([str(tmp_path / "package"), *options])
+    assert error.value.code == 2
+
+
 def test_r2_required_numeric_reason_survives_higher_priority_page_precondition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
 ) -> None:
@@ -6161,7 +6323,7 @@ def test_r2_real_subset_receipt_cannot_complete_an_entire_package(
     assert len(receipt.read_chain(package, token)) == 1
     report = cu.run_all(package, receipt_sha256=token)
     assert report["exit_code"] == 2
-    assert _r2_check(report, "finalized")["code"] == "final_v3_all_pages_sign_off_required"
+    assert _r2_check(report, "finalized")["code"] == "final_v3_or_v4_all_pages_sign_off_required"
     assert r2_gate_runtime == []
 
 
