@@ -50,6 +50,7 @@ if str(SCRIPTS) not in sys.path:
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
 import host_paths  # noqa: E402  # pylint: disable=wrong-import-position
+from package_unit import _literal_file_uses  # noqa: E402  # pylint: disable=wrong-import-position
 import run_estate  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXTURE = REPO / "fixtures" / "upstream-repros" / "issue-194-long-pbir-path"
@@ -606,7 +607,7 @@ def _engine_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     return {"version": engine_source.engine_version(engine), "cases": runs}
 
 
-def _bound_model_definition(out: Path, pbip_tail: str) -> dict[str, str]:
+def _bound_model_definition(out: Path, pbip_tail: str) -> dict[str, bytes]:
     """Compare the bound model documents, ignoring only the run-local data root."""
     pbip = out / pbip_tail
     pointer = json.loads(pbip.read_text(encoding="utf-8"))
@@ -614,15 +615,34 @@ def _bound_model_definition(out: Path, pbip_tail: str) -> dict[str, str]:
     binding = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]
     model = (report / binding["path"]).resolve()
     assert model.parent == pbip.parent.resolve()
+    assert (model / "definition.pbism").is_file()
     definition = model / "definition"
     assert (definition / "model.tmdl").is_file()
     data = (out / "data").resolve()
-    return {
-        path.relative_to(definition).as_posix(): (
-            path.read_text(encoding="utf-8").replace(str(data), "<data>").replace(data.as_posix(), "<data>")
-        )
-        for path in definition.rglob("*.tmdl")
-    }
+    return _normalized_fixture_documents(definition, data)
+
+
+def _normalized_fixture_documents(definition: Path, data: Path) -> dict[str, bytes]:
+    """Verify packaged file arguments before replacing their run-local prefix."""
+    documents = {}
+    source_count = 0
+    for path in definition.rglob("*.tmdl"):
+        raw = path.read_bytes()
+        assert b"\0" not in raw
+        uses = _literal_file_uses(raw)
+        # This extract fixture only emits literal File.Contents calls; refuse unverified ones.
+        assert raw.count(b"File.Contents") == len(uses), f"unverified File.Contents in {path.name}"
+        source_count += len(uses)
+        for literal, (start, end) in sorted(uses, key=lambda use: use[1], reverse=True):
+            source = Path(literal)
+            assert source.is_absolute(), f"expected an absolute fixture file path: {literal!r}"
+            resolved = source.resolve()
+            assert resolved.is_relative_to(data) and resolved.is_file(), f"not a bundled file: {literal!r}"
+            relative = resolved.relative_to(data).as_posix().encode("utf-8")
+            raw = raw[:start] + b"\0" + relative + b"\0" + raw[end:]
+        documents[path.relative_to(definition).as_posix()] = raw
+    assert source_count, "expected the extract fixture to reference its bundled CSV"
+    return documents
 
 
 @requires_engine

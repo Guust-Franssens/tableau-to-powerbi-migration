@@ -20,6 +20,8 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
+from check_field_bindings import parse_model  # noqa: E402  # pylint: disable=wrong-import-position
+from check_stub_measures import strip_comments  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXTURES = REPO / "fixtures" / "upstream-repros"
 RUN_ROOT = REPO / ".pytest_cache" / "upstream-repro-pins"
@@ -218,7 +220,7 @@ def test_issue_166_pins_negative_custom_sql_binding_shape() -> None:
 
 
 @requires_engine
-def test_issue_171_pins_partial_measure_names_parameter_gap() -> None:
+def test_issue_171_pins_partial_measure_names_parameter_gap(tmp_path: Path) -> None:
     """The raw aggregate-member fixture is not the supported single swap-calc shape."""
     slug = "issue-171-measure-names-parameter"
     measures = _model_table_text(slug, "_Measures")
@@ -257,13 +259,17 @@ def test_issue_171_pins_partial_measure_names_parameter_gap() -> None:
         "the surviving slicer is bound to the original parameter column",
         "inspect the shipped slicer's binding rather than assuming it still works",
     )
-    model = _model_root(slug) / "definition"
-    declaration = (model / "model.tmdl").read_text(encoding="utf-8")
-    assert re.search(r"^(?i:ref\s+table)[ \t]+'Select Measure'[ \t]*$", declaration, re.MULTILINE)
-    table = _model_table_text(slug, "Select Measure")
-    assert re.search(r"^(?i:table)[ \t]+'Select Measure'[ \t]*$", table, re.MULTILINE) and re.search(
-        r"^[ \t]+(?i:column)[ \t]+'Select Measure'[ \t]*$", table, re.MULTILINE
-    ), _pin_message(
+    # The field reader expects lowercase keywords and does not lex DAX comments.
+    table = strip_comments(_model_table_text(slug, "Select Measure"))
+    assert "/*" not in table, "unverified block comment in the generated selector table"
+    table = re.sub(
+        r"^([ \t]*)(table|column|measure|hierarchy|level)\b",
+        lambda match: match[1] + match[2].lower(),
+        table,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+    (tmp_path / "parameter.tmdl").write_text(table, encoding="utf-8")
+    assert parse_model(tmp_path).field_type("Select Measure", "Select Measure")[0] == "Column", _pin_message(
         "#171",
         "the slicer's referenced table and column are declared in the report's bound model",
         "inspect the model target rather than trusting the serialized report reference alone",

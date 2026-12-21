@@ -1,4 +1,4 @@
-# Issue #171 — parameter-driven `:Measure Names` swap
+# Yarbrdab000/tableau-fabric-skills#171: parameter-driven `:Measure Names` swap
 
 Upstream: https://github.com/Yarbrdab000/tableau-fabric-skills/issues/171
 
