@@ -20,7 +20,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
-from check_field_bindings import parse_model  # noqa: E402  # pylint: disable=wrong-import-position
+from check_field_bindings import FieldRef, parse_model, resolve_reference  # noqa: E402  # pylint: disable=wrong-import-position
 from check_stub_measures import strip_comments  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXTURES = REPO / "fixtures" / "upstream-repros"
@@ -269,8 +269,11 @@ def test_issue_171_pins_partial_measure_names_parameter_gap(tmp_path: Path) -> N
         flags=re.IGNORECASE | re.MULTILINE,
     )
     (tmp_path / "parameter.tmdl").write_text(table, encoding="utf-8")
-    assert parse_model(tmp_path).field_type("Select Measure", "Select Measure")[0] == "Column", _pin_message(
+    column = fields[0]["field"]["Column"]
+    reference = FieldRef("Column", column["Expression"]["SourceRef"]["Entity"], column["Property"], _report_root(slug))
+    finding = resolve_reference(parse_model(tmp_path), reference)
+    assert finding["status"] == "resolved", _pin_message(
         "#171",
-        "the slicer's referenced table and column are declared in the report's bound model",
+        f"the slicer's table and column resolve exactly in the report's bound model (got {finding['status']})",
         "inspect the model target rather than trusting the serialized report reference alone",
     )

@@ -615,7 +615,12 @@ def _bound_model_definition(out: Path, pbip_tail: str) -> dict[str, bytes]:
     binding = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]
     model = (report / binding["path"]).resolve()
     assert model.parent == pbip.parent.resolve()
-    assert (model / "definition.pbism").is_file()
+    manifest_path = model / "definition.pbism"
+    assert manifest_path.is_file()
+    version = json.loads(manifest_path.read_text(encoding="utf-8-sig"))["version"]
+    # PBISM versions before 4.0 require a model.bim instead of a TMDL definition folder.
+    assert isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version)
+    assert int(version.split(".", 1)[0]) >= 4, f"PBISM {version} does not support TMDL"
     definition = model / "definition"
     assert (definition / "model.tmdl").is_file()
     data = (out / "data").resolve()
