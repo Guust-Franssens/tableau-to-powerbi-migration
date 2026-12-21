@@ -122,7 +122,10 @@ jobs:
 
       - name: Install pinned deterministic engine
         run: |
-          test "$(git -C _engine-source rev-parse HEAD)" = "$PINNED_ENGINE_REF"
+          test "$(git -C _engine-source rev-parse HEAD)" = "$PINNED_ENGINE_REF" || {
+            echo "Engine checkout does not match PINNED_ENGINE_REF" >&2
+            exit 1
+          }
           mkdir -p "$HOME/.copilot/installed-plugins/tableau-collection/tableau-fabric-skills"
           cp -a _engine-source/. "$HOME/.copilot/installed-plugins/tableau-collection/tableau-fabric-skills/"
           uv run python scripts/engine_source.py --json

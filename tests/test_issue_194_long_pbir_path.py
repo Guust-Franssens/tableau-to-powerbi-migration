@@ -9,9 +9,9 @@ Windows with canonical engine **2.368.0**. The repository's required job (`engin
 `.github/workflows/checks.yml`) runs on **ubuntu-latest**, so the engine-dependent
 assertions below are written to hold on either:
 
-* the **boundary and offender** claims are properties of the emitted relative paths, which are
-  host-independent, so they are asserted unconditionally (the offender *identity* is version-scoped
-  to the version it was measured on, recording the observed version either way);
+* the **boundary and offender** claims are properties of the unshortened relative paths. The
+  census builds at a root too deep for automatic shortening, then measures those tails at the
+  historical root length. The Windows shortening decision and its emitted binding are tested separately;
 * the engine's **MAX_PATH warning** is not an engine invariant at all - canonical 2.368.0 guards it
   with `if os.name == "nt" and len(projected) >= MAX_PATH:`, so it cannot appear on a Linux runner.
   It is asserted only on Windows at or above the measured version, and merely recorded elsewhere.
@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -76,9 +77,8 @@ SHORT_ARCHIVE = f"{CASES['short']['stem']}.twbx"
 SIMULATE_ENGINE_ABSENT = "T2P_SIMULATE_ENGINE_ABSENT_FOR_TESTS"
 ENGINE_SKIP_REASON = "deterministic tier not installed"
 
-#: The skill's ordinary run root is 22 UTF-16 units (`C:\tfmig\runs\NNNN\out`). The engine's emitted
-#: relative tails are root-independent, so the census is exercised at that LENGTH without creating
-#: the path - which is also what lets this run on a host that has no `C:\`.
+#: The historical skill root is 22 UTF-16 units (`C:\tfmig\runs\NNNN\out`). The census projects
+#: the unshortened layout at that LENGTH without needing to create the path.
 SKILL_ROOT_LEN = 22
 
 #: The version the offender-identity claim was measured on. Below it, the claim is recorded but not
@@ -584,7 +584,8 @@ def _engine_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     engine = _contract()
     if engine is None:  # pragma: no cover - requires_engine handles collection-time absence
         pytest.skip(ENGINE_SKIP_REASON)
-    base = tmp_path_factory.mktemp("issue-194")
+    # Keep the actual output deep enough that even the compact model cannot fit on Windows.
+    base = tmp_path_factory.mktemp("issue-194") / "unshortened-control-root"
     runs: dict[str, dict[str, Any]] = {}
     for case, archive in (("long", LONG_ARCHIVE), ("short", SHORT_ARCHIVE)):
         source = base / case / "in"
@@ -603,6 +604,58 @@ def _engine_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         measured["out_dir"] = out
         runs[case] = measured
     return {"version": engine_source.engine_version(engine), "cases": runs}
+
+
+@requires_engine
+def test_windows_shortened_model_keeps_the_report_binding(tmp_path: Path) -> None:
+    """Run the Windows projection at a controlled root length without changing where files land."""
+    engine = _contract()
+    assert engine is not None
+    if _version_tuple(engine_source.engine_version(engine)) < (2, 381, 0):
+        return  # The unshortened cases above cover engines that predate automatic shortening.
+    source = tmp_path / "in"
+    source.mkdir()
+    shutil.copy2(FIXTURE / LONG_ARCHIVE, source / LONG_ARCHIVE)
+    out = tmp_path / "out"
+    program = textwrap.dedent("""\
+        import os
+        from pathlib import Path
+        import sys
+        from types import SimpleNamespace
+
+        sys.path.insert(0, sys.argv[1])
+        import migrate_estate as engine
+
+        output = Path(sys.argv[3])
+        root = os.path.abspath(os.sep)
+        projected_root = Path(root + "x" * (24 - len(root)))
+        path_issues = engine._desktop_pbip_path_issues
+        def issues(dest, *args):
+            return path_issues(projected_root / Path(dest).relative_to(output), *args)
+
+        engine.os = SimpleNamespace(**(vars(os) | {"name": "nt"}))
+        engine._desktop_pbip_path_issues = issues
+        raise SystemExit(engine.main(["-i", sys.argv[2], "-o", str(output)]))
+        """)
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(engine_source.engine_scripts_dir(engine)), str(source), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    (entry,) = json.loads((out / "report.json").read_text(encoding="utf-8"))["workbooks"]
+    assert entry["pbip_desktop_path"]["status"] == "model_folder_shortened"
+    measured = measure_repro.census(out, root_len=24)
+    (project,) = measured["pbip_tails"]
+    pbip = out / project
+    pointer = json.loads(pbip.read_text(encoding="utf-8"))
+    report = pbip.parent / pointer["artifacts"][0]["report"]["path"]
+    binding = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]
+    assert binding["path"] == "../model.SemanticModel"
+    model = (report / binding["path"]).resolve()
+    assert (model / "definition" / "model.tmdl").is_file()
+    assert not measured["unknown"] and not measured["offenders"]
 
 
 @requires_engine
@@ -687,7 +740,7 @@ def test_the_engine_warning_is_asserted_only_where_it_was_established(engine_run
 def test_the_output_root_length_is_what_decides_this_boundary(engine_runs) -> None:
     """R2: the engine's shorter-root advice DOES avoid this boundary - state it precisely.
 
-    The relative tail is fixed at 250 units, so the verdict is a pure function of the output root
+    For the unshortened layout the relative tail is 250 units, so the verdict is a function of the root
     length: the ordinary 22-unit `C:\\tfmig\\runs\\NNNN\\out` measures 273 and fails, while an
     8-unit root (`-o C:\\tfmig` itself) measures exactly 259 and is legal. That is an extreme
     placement workaround, not long-path support - `LongPathsEnabled = 1` was set throughout and

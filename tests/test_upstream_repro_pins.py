@@ -112,9 +112,17 @@ def _workbook(slug: str) -> dict[str, Any]:
     return _run_engine_once()["workbooks"][slug]
 
 
-def _model_root(slug: str) -> Path:
+def _report_root(slug: str) -> Path:
     run_root = _run_engine_once()["root"]
-    return next((run_root / "pbip" / slug).glob("*.SemanticModel"))
+    return run_root / "pbip" / slug / f"{slug}.Report"
+
+
+def _model_root(slug: str) -> Path:
+    report = _report_root(slug)
+    definition = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))
+    model = (report / definition["datasetReference"]["byPath"]["path"]).resolve()
+    assert model.parent == report.parent.resolve(), f"expected a sibling model bound by {report}"
+    return model
 
 
 def _model_table_text(slug: str, table_name: str) -> str:
@@ -128,8 +136,7 @@ def _semantic_text(slug: str) -> str:
 
 
 def _report_visual_json(slug: str) -> list[dict[str, Any]]:
-    run_root = _run_engine_once()["root"]
-    report_root = run_root / "pbip" / slug / f"{slug}.Report" / "definition" / "pages"
+    report_root = _report_root(slug) / "definition" / "pages"
     return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(report_root.rglob("visual.json"))]
 
 
@@ -248,4 +255,12 @@ def test_issue_171_pins_partial_measure_names_parameter_gap() -> None:
         "#171",
         "the surviving slicer is bound to the original parameter column",
         "inspect the shipped slicer's binding rather than assuming it still works",
+    )
+    model = _model_root(slug) / "definition"
+    assert "ref table 'Select Measure'" in (model / "model.tmdl").read_text(encoding="utf-8").splitlines()
+    table = model / "tables" / "Select Measure.tmdl"
+    assert "\tcolumn 'Select Measure'" in table.read_text(encoding="utf-8").splitlines(), _pin_message(
+        "#171",
+        "the slicer's referenced column is declared in the report's bound model",
+        "inspect the model target rather than trusting the serialized report reference alone",
     )

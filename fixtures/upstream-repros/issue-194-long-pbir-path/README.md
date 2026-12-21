@@ -24,6 +24,13 @@ The engine-dependent test asserts the **boundary** unconditionally and asserts t
 **specific uncapped table-file offender** only at or above `2.368.0`, recording the observed version
 in both directions. `measure_repro.py` writes the observed `engine_version` into its JSON.
 
+On Windows, engine 2.450.0 can shorten the inner model folder and rebind the report when that
+alone clears the projected ceilings. At an actual 28-unit Windows root, the long archive emitted
+a 279-unit path on 2.356.0 and a 257-unit path with `model_folder_shortened` on 2.450.0. On a
+deeper root where shortening cannot clear the limits, 2.450.0 still emits the unshortened tree.
+The portable regression tests measure that unshortened layout separately from the compact binding.
+These are CLI emission results, not a new Desktop open/save test.
+
 ⚠️ **HOST provenance matters too, and one claim is host-scoped.** The emitted relative paths — and
 therefore every length, offender and ceiling verdict below — are host-independent, so those claims
 are asserted on any runner. The engine's **MAX_PATH warning is not**: canonical 2.368.0 guards it
