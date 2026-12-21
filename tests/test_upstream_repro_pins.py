@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -257,10 +258,13 @@ def test_issue_171_pins_partial_measure_names_parameter_gap() -> None:
         "inspect the shipped slicer's binding rather than assuming it still works",
     )
     model = _model_root(slug) / "definition"
-    assert "ref table 'Select Measure'" in (model / "model.tmdl").read_text(encoding="utf-8").splitlines()
-    table = model / "tables" / "Select Measure.tmdl"
-    assert "\tcolumn 'Select Measure'" in table.read_text(encoding="utf-8").splitlines(), _pin_message(
+    declaration = (model / "model.tmdl").read_text(encoding="utf-8")
+    assert re.search(r"^(?i:ref\s+table)[ \t]+'Select Measure'[ \t]*$", declaration, re.MULTILINE)
+    table = _model_table_text(slug, "Select Measure")
+    assert re.search(r"^(?i:table)[ \t]+'Select Measure'[ \t]*$", table, re.MULTILINE) and re.search(
+        r"^[ \t]+(?i:column)[ \t]+'Select Measure'[ \t]*$", table, re.MULTILINE
+    ), _pin_message(
         "#171",
-        "the slicer's referenced column is declared in the report's bound model",
+        "the slicer's referenced table and column are declared in the report's bound model",
         "inspect the model target rather than trusting the serialized report reference alone",
     )

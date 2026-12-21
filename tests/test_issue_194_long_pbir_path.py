@@ -606,8 +606,27 @@ def _engine_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     return {"version": engine_source.engine_version(engine), "cases": runs}
 
 
+def _bound_model_definition(out: Path, pbip_tail: str) -> dict[str, str]:
+    """Compare the bound model documents, ignoring only the run-local data root."""
+    pbip = out / pbip_tail
+    pointer = json.loads(pbip.read_text(encoding="utf-8"))
+    report = pbip.parent / pointer["artifacts"][0]["report"]["path"]
+    binding = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]
+    model = (report / binding["path"]).resolve()
+    assert model.parent == pbip.parent.resolve()
+    definition = model / "definition"
+    assert (definition / "model.tmdl").is_file()
+    data = (out / "data").resolve()
+    return {
+        path.relative_to(definition).as_posix(): (
+            path.read_text(encoding="utf-8").replace(str(data), "<data>").replace(data.as_posix(), "<data>")
+        )
+        for path in definition.rglob("*.tmdl")
+    }
+
+
 @requires_engine
-def test_windows_shortened_model_keeps_the_report_binding(tmp_path: Path) -> None:
+def test_windows_shortened_model_keeps_the_report_binding(tmp_path: Path, engine_runs) -> None:
     """Run the Windows projection at a controlled root length without changing where files land."""
     engine = _contract()
     assert engine is not None
@@ -648,14 +667,10 @@ def test_windows_shortened_model_keeps_the_report_binding(tmp_path: Path) -> Non
     assert entry["pbip_desktop_path"]["status"] == "model_folder_shortened"
     measured = measure_repro.census(out, root_len=24)
     (project,) = measured["pbip_tails"]
-    pbip = out / project
-    pointer = json.loads(pbip.read_text(encoding="utf-8"))
-    report = pbip.parent / pointer["artifacts"][0]["report"]["path"]
-    binding = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]
-    assert binding["path"] == "../model.SemanticModel"
-    model = (report / binding["path"]).resolve()
-    assert (model / "definition" / "model.tmdl").is_file()
     assert not measured["unknown"] and not measured["offenders"]
+    unshortened = engine_runs["cases"]["long"]
+    (original_project,) = unshortened["pbip_tails"]
+    assert _bound_model_definition(out, project) == _bound_model_definition(unshortened["out_dir"], original_project)
 
 
 @requires_engine
