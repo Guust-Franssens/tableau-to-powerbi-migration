@@ -5,8 +5,8 @@ restate what `tests/test_datasource_path_envelope.py` already owns.
 
 ⚠️ **Engine-version and HOST provenance, stated rather than implied.** The Desktop A/B and the
 numbers in `fixtures/upstream-repros/issue-194-long-pbir-path/README.md` were measured locally on
-Windows with canonical engine **2.368.0**. The repository's required engine-integration job pins
-**2.356.0** (`.github/workflows/checks.yml`) and runs on **ubuntu-latest**, so the engine-dependent
+Windows with canonical engine **2.368.0**. The repository's required job (`engine-integration` in
+`.github/workflows/checks.yml`) runs on **ubuntu-latest**, so the engine-dependent
 assertions below are written to hold on either:
 
 * the **boundary and offender** claims are properties of the emitted relative paths, which are
@@ -15,8 +15,6 @@ assertions below are written to hold on either:
 * the engine's **MAX_PATH warning** is not an engine invariant at all - canonical 2.368.0 guards it
   with `if os.name == "nt" and len(projected) >= MAX_PATH:`, so it cannot appear on a Linux runner.
   It is asserted only on Windows at or above the measured version, and merely recorded elsewhere.
-
-This fixture PR does **not** roll the repository's pinned engine.
 
 ⚠️ Two safety rules this module exists to keep, both learned the hard way:
 

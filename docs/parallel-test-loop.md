@@ -65,8 +65,11 @@ lineChart, then retire this pin."* It was correct, it was sitting in the output,
 for days because the surrounding instruction said to expect it. A permanently-red test does not warn;
 it trains. If a pin is expected to fail, either fix it or delete it — do not document the failure.
 
-Current expectation: `tests/test_upstream_repro_pins.py` and `tests/test_issue_424_chart_type_pin.py`
-report **30 passed, 0 failed** on canonical engine 2.356.0.
+Historical result: `tests/test_upstream_repro_pins.py` and `tests/test_issue_424_chart_type_pin.py`
+reported **30 passed, 0 failed** on engine 2.356.0. For the current integration pin, see
+`engine-integration` in `.github/workflows/checks.yml`. This pin qualifies an immutable upstream
+checkout in CI. It neither upgrades the installed operator plugin nor changes which version the
+runtime resolves. The scheduled drift job still tests upstream `main` separately.
 
 Every run was compared **by node id**, not by summary totals, because a summary hides the failure
 mode that matters: a test that skips or short-circuits under contention leaves `N passed` looking

@@ -25,8 +25,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position,wrong-import-order
 
-PINNED_ENGINE_SHA = "962d16cfe6f711622d419a567f992da8d90c8781"
-PINNED_ENGINE_VERSION = "2.356.0"
+PINNED_ENGINE_SHA = "96a7f614e4395aa60e41007885403e519ef6063e"
+PINNED_ENGINE_VERSION = "2.450.0"
 ENGINE_TEST_TARGETS = (
     "tests/test_issue_424_chart_type_pin.py",
     "tests/test_issue_194_long_pbir_path.py",
@@ -153,6 +153,7 @@ def _assert_engine_integration_job(workflow: str) -> None:
     assert "ref: main" not in checkout
 
     install = _workflow_step_block(job, name="Install pinned deterministic engine")
+    assert 'test "$(git -C _engine-source rev-parse HEAD)" = "$PINNED_ENGINE_REF"' in install
     assert (
         'test "$(cat "$HOME/.copilot/installed-plugins/tableau-collection/'
         'tableau-fabric-skills/skills/tableau-migration/VERSION")" = "$EXPECTED_ENGINE_VERSION"' in install
