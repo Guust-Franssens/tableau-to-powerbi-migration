@@ -20,6 +20,7 @@ from typing import Iterator
 import uuid
 
 import pytest
+from packaging.requirements import Requirement
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UV = shutil.which("uv")
@@ -547,8 +548,12 @@ def test_regular_install_metadata_dependencies_and_payload(installation: SimpleN
     assert lab.metadata["version"] == manifest["project"]["version"] == "0.1.0"
     assert set(lab.metadata["extras"]) == set(manifest["project"]["optional-dependencies"])
     for extra, requirements in manifest["project"]["optional-dependencies"].items():
-        actual = {row.split(";")[0].strip() for row in lab.metadata["requires"] if f'extra == "{extra}"' in row}
-        assert actual == set(requirements), "the declared extras must survive ordinary installation"
+        actual = {Requirement(row) for row in lab.metadata["requires"] if f'extra == "{extra}"' in row}
+        expected = {
+            Requirement(f"{name}; {marker + ' and ' if marker else ''}extra == '{extra}'")
+            for name, _, marker in (row.partition("; ") for row in requirements)
+        }
+        assert actual == expected, "the declared extras and their platform markers must survive ordinary installation"
     assert (lab.site / "t2p.py").read_bytes() == (REPO_ROOT / "scripts" / "t2p.py").read_bytes()
     payload = [
         name
@@ -561,6 +566,19 @@ def test_regular_install_metadata_dependencies_and_payload(installation: SimpleN
     assert help_result.returncode == 0, help_result.stderr
     assert b"usage: t2p " in help_result.stdout
     assert not _calls(lab), "help must not import or join backend owners"
+
+
+def test_regular_install_selects_pythonnet_only_for_desktop_on_windows(installation: SimpleNamespace) -> None:
+    """Verify the installed wheel gates the Desktop dependency by extra and platform."""
+    requirements = [Requirement(row) for row in installation.metadata["requires"]]
+    pythonnet = [requirement for requirement in requirements if requirement.name == "pythonnet"]
+    assert len(pythonnet) == 1
+    marker = pythonnet[0].marker
+    assert marker is not None
+    assert marker.evaluate({"sys_platform": "win32", "extra": "desktop"})
+    assert not marker.evaluate({"sys_platform": "win32", "extra": ""})
+    for platform in ("linux", "darwin"):
+        assert not marker.evaluate({"sys_platform": platform, "extra": "desktop"})
 
 
 def _json_result(child: subprocess.CompletedProcess, code: int) -> dict:
