@@ -115,15 +115,15 @@ a single pass does.
 
 ## Known limitations and honest gaps
 
-- **Tableau Sets do not translate at all, in any form** (measured on canonical engine **2.339.0**,
-  2026-09-01; **re-measured** on **2.356.0**, 2026-09-03, with the same result). Every set form we could find
-  is dropped and then **the visual is emitted anyway, without the filter**, so the output renders
-  over an unfiltered superset. **Disclosure has changed and now varies by reference shape**
-  since engine **2.349.0** (upstream `ca4d672e`, *"a Tableau SET named as a
-  filter column stops vanishing silently"*). Upstream
-  [#185](https://github.com/Yarbrdab000/tableau-fabric-skills/issues/185) is still **open**, but an
-  open issue is not evidence that nothing changed; only running the engine settles it. Measured on
-  two workbooks differing only in how the set is referenced:
+- **Tableau Set support depends on the set and its reference shape.** Upstream engine 2.448.0
+  added member-list and condition Sets alongside existing Top-N support. Its regression tests
+  cover boolean model columns and PBIR filter bindings; range Sets remain unsupported. On
+  **2.450.0**, our public `tests/fixtures/issue-185-set-filter.twb` still emits its chart with
+  `Technology Set` unresolved through the `InOut` reference. Verify landed filter bindings
+  and compare values; a chart can otherwise render over an unfiltered superset.
+
+  **Historical evidence (2.339.0 through 2.356.0):** none of the tested Set forms translated.
+  Disclosure varied by reference shape starting in 2.349.0:
   - a filter naming the **set column directly** now gets a set-specific warning: *"FILTER DROPPED:
     Tableau set `<name>` ... renders over an UNFILTERED SUPERSET -- it will look complete and show
     MORE rows than Tableau"*, recorded in `remediation_worklist.items[]` as `category:
@@ -160,7 +160,7 @@ a single pass does.
   ```
 
   **Set kind matters when reporting a defect:** "sets are dropped" and "top-N sets are dropped" are
-  different claims. All three kinds are dropped, verified on three unrelated workbooks, but a count of
+  different claims. The old engine dropped all three kinds in those workbooks, but a count of
   set *markers* is not a count of *defects*: `Airline Alliance` carries 10 markers and only 2 warn,
   because only sets actually referenced by a view are ever resolved.
 - **A zero is not a measurement unless you state the positive control that proves the predicate can
@@ -175,8 +175,10 @@ a single pass does.
   produced **14 in its `pbip/` tree** (9 in `reports/`), the smallest at **12.56px**. **Name the
   tree with any bundle count:** `reports/` and `pbip/` hold different visual populations, so a count
   without its tree is not reproducible.
-- **The PBIR height floor covers `slicer` and `textbox` only, so sub-renderable chart visuals carry no
-  height diagnostic at all.** Measured on engine 2.339.0 against the public `Airline Alliance Activity
+- **Layout lint is not visual fidelity.** The upstream engine added R13 in 2.449.0 for charts under
+  24px high and tables with at least four visible columns below 32px per column. That does not
+  establish renders or legibility in Desktop. The older `powerbi-report-author 0.1.4` result below
+  is historical: measured on engine 2.339.0 against the public `Airline Alliance Activity
   Dashboard _ #VOTD.twbx`, **in the `pbip/` tree** (the tree is part of the measurement: the
   pristine `reports/` tree holds 95 positioned visuals and 9 under 20px, because `image` visuals are
   `pbip/`-only):
@@ -194,7 +196,7 @@ a single pass does.
   ```
 
   So of the 14 sub-20px visuals, the **4 textboxes get a height diagnostic** and the **5 charts
-  (12.56px, plus four at 14.0px) get none**; there is no chart-height rule. "Validate passed" does not
+  (12.56px, plus four at 14.0px) got none** in that validator build. "Validate passed" does not
   mean "the visuals can be seen", but the gap is specifically *chart* visuals, not visuals in general.
   This is the concrete, named instance of the general rule that structural validation is necessary but
   not sufficient. Reported upstream on

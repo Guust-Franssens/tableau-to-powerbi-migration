@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 import subprocess
 import sys
+import textwrap
 import pytest
 
 import conftest
@@ -25,8 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position,wrong-import-order
 
-PINNED_ENGINE_SHA = "962d16cfe6f711622d419a567f992da8d90c8781"
-PINNED_ENGINE_VERSION = "2.356.0"
+PINNED_ENGINE_SHA = "96a7f614e4395aa60e41007885403e519ef6063e"
+PINNED_ENGINE_VERSION = "2.450.0"
 ENGINE_TEST_TARGETS = (
     "tests/test_issue_424_chart_type_pin.py",
     "tests/test_issue_194_long_pbir_path.py",
@@ -540,6 +541,36 @@ def test_workflow_runs_engine_dependent_tests_in_required_jobs() -> None:
     _assert_engine_drift_job(workflow)
     assert "covered-by-pinned-engine-integration-job uv run pytest -q" in workflow
     _assert_browser_test_setup(workflow, _setup_workflow_text())
+
+
+def test_pinned_engine_install_refuses_wrong_checkout(tmp_path: Path) -> None:
+    """Run the install body on Linux without relying on Bash's implicit fail-fast mode."""
+    if sys.platform != "linux":
+        return
+    job = _workflow_job_block(_workflow_text(), "engine-integration")
+    install = _workflow_step_block(job, name="Install pinned deterministic engine")
+    body = textwrap.dedent(install.split("run: |\n", 1)[1])
+    source = tmp_path / "_engine-source" / "skills" / "tableau-migration"
+    source.mkdir(parents=True)
+    (source / "VERSION").write_text(f"{PINNED_ENGINE_VERSION}\n", encoding="utf-8")
+    plugin = tmp_path / ".copilot" / "installed-plugins" / "tableau-collection" / "tableau-fabric-skills"
+    commands = (
+        'git() { [ "$*" = "-C _engine-source rev-parse HEAD" ] && printf "%s\\n" "$CHECKED_OUT_SHA"; }\n'
+        "uv() { touch resolver-ran; }\n" + body
+    )
+    for matches, sha in ((False, "0" * 40), (True, PINNED_ENGINE_SHA)):
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", commands],
+            cwd=tmp_path,
+            env={**os.environ, **_literal_env(job), "HOME": str(tmp_path), "CHECKED_OUT_SHA": sha},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert result.returncode == (0 if matches else 1), result
+        assert plugin.is_dir() is matches
+        assert (tmp_path / "resolver-ran").is_file() is matches
 
 
 def test_browser_workflow_contract_rejects_each_missing_gate() -> None:

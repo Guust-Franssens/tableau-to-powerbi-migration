@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,10 +20,12 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
+from check_field_bindings import FieldRef, parse_model, resolve_reference  # noqa: E402  # pylint: disable=wrong-import-position
+from check_stub_measures import strip_comments  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXTURES = REPO / "fixtures" / "upstream-repros"
 RUN_ROOT = REPO / ".pytest_cache" / "upstream-repro-pins"
-PINNED_ENGINE_VERSION = "2.368.0"
+PINNED_ENGINE_VERSION = "2.450.0"
 SIMULATE_ENGINE_ABSENT = "T2P_SIMULATE_ENGINE_ABSENT_FOR_TESTS"
 
 _ENGINE_RUN: dict[str, Any] | None = None
@@ -112,9 +115,17 @@ def _workbook(slug: str) -> dict[str, Any]:
     return _run_engine_once()["workbooks"][slug]
 
 
-def _model_root(slug: str) -> Path:
+def _report_root(slug: str) -> Path:
     run_root = _run_engine_once()["root"]
-    return next((run_root / "pbip" / slug).glob("*.SemanticModel"))
+    return run_root / "pbip" / slug / f"{slug}.Report"
+
+
+def _model_root(slug: str) -> Path:
+    report = _report_root(slug)
+    definition = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))
+    model = (report / definition["datasetReference"]["byPath"]["path"]).resolve()
+    assert model.parent == report.parent.resolve(), f"expected a sibling model bound by {report}"
+    return model
 
 
 def _model_table_text(slug: str, table_name: str) -> str:
@@ -128,8 +139,7 @@ def _semantic_text(slug: str) -> str:
 
 
 def _report_visual_json(slug: str) -> list[dict[str, Any]]:
-    run_root = _run_engine_once()["root"]
-    report_root = run_root / "pbip" / slug / f"{slug}.Report" / "definition" / "pages"
+    report_root = _report_root(slug) / "definition" / "pages"
     return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(report_root.rglob("visual.json"))]
 
 
@@ -210,12 +220,12 @@ def test_issue_166_pins_negative_custom_sql_binding_shape() -> None:
 
 
 @requires_engine
-def test_issue_171_pins_partial_measure_names_parameter_gap() -> None:
-    """Partial-gap pin: generated field-parameter support should make this fail for review."""
+def test_issue_171_pins_partial_measure_names_parameter_gap(tmp_path: Path) -> None:
+    """The raw aggregate-member fixture is not the supported single swap-calc shape."""
     slug = "issue-171-measure-names-parameter"
     measures = _model_table_text(slug, "_Measures")
     semantic = _semantic_text(slug)
-    reasons = "\n".join(item["reason"] for item in _workbook(slug)["viz_fidelity"])
+    worksheet = "Parameter Measure Names Swap"
 
     assert "measure 'Selected Measure Value' = IF(EXACT([Select Measure Value]" in measures, _pin_message(
         "#171",
@@ -225,10 +235,45 @@ def test_issue_171_pins_partial_measure_names_parameter_gap() -> None:
     assert "NAMEOF(" not in semantic and "ParameterMetadata" not in semantic, _pin_message(
         "#171",
         "no Power BI field-parameter table is emitted for virtual Measure Names",
-        "this failing may mean upstream added field-parameter support; verify, then update the pin",
+        "this failing may mean upstream now supports this aggregate-member shape; verify, then update the pin",
     )
-    assert "Measure Values shelf could not be enumerated to member measures" in reasons, _pin_message(
+    assert any(
+        row["worksheet"] == worksheet and row["status"] == "warned" and row["visual_type"] == "unsupported"
+        for row in _workbook(slug)["viz_fidelity"]
+    ), _pin_message(
         "#171",
-        "the Measure Names/Values worksheet remains skipped/deferred",
-        "this failing may mean upstream can now enumerate/rebuild the Measure Values shelf",
+        "the engine explicitly reports the aggregate-member worksheet as unsupported",
+        "verify whether the report now rebuilds this shape or stopped disclosing the gap",
+    )
+    visuals = _report_visual_json(slug)
+    assert [visual["visual"]["visualType"] for visual in visuals] == ["slicer"], _pin_message(
+        "#171",
+        "the shipped PBIP contains only the original parameter slicer, not a chart for the unsupported worksheet",
+        "inspect any newly shipped visual and its bindings before changing this negative control",
+    )
+    fields = visuals[0]["visual"]["query"]["queryState"]["Values"]["projections"]
+    assert [projection["field"]["Column"] for projection in fields] == [
+        {"Expression": {"SourceRef": {"Entity": "Select Measure"}}, "Property": "Select Measure"}
+    ], _pin_message(
+        "#171",
+        "the surviving slicer is bound to the original parameter column",
+        "inspect the shipped slicer's binding rather than assuming it still works",
+    )
+    # The field reader expects lowercase keywords and does not lex DAX comments.
+    table = strip_comments(_model_table_text(slug, "Select Measure"))
+    assert "/*" not in table, "unverified block comment in the generated selector table"
+    table = re.sub(
+        r"^([ \t]*)(table|column|measure|hierarchy|level)\b",
+        lambda match: match[1] + match[2].lower(),
+        table,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+    (tmp_path / "parameter.tmdl").write_text(table, encoding="utf-8")
+    column = fields[0]["field"]["Column"]
+    reference = FieldRef("Column", column["Expression"]["SourceRef"]["Entity"], column["Property"], _report_root(slug))
+    finding = resolve_reference(parse_model(tmp_path), reference)
+    assert finding["status"] == "resolved", _pin_message(
+        "#171",
+        f"the slicer's table and column resolve exactly in the report's bound model (got {finding['status']})",
+        "inspect the model target rather than trusting the serialized report reference alone",
     )

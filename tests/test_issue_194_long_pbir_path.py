@@ -5,18 +5,16 @@ restate what `tests/test_datasource_path_envelope.py` already owns.
 
 ⚠️ **Engine-version and HOST provenance, stated rather than implied.** The Desktop A/B and the
 numbers in `fixtures/upstream-repros/issue-194-long-pbir-path/README.md` were measured locally on
-Windows with canonical engine **2.368.0**. The repository's required engine-integration job pins
-**2.356.0** (`.github/workflows/checks.yml`) and runs on **ubuntu-latest**, so the engine-dependent
+Windows with canonical engine **2.368.0**. The repository's required job (`engine-integration` in
+`.github/workflows/checks.yml`) runs on **ubuntu-latest**, so the engine-dependent
 assertions below are written to hold on either:
 
-* the **boundary and offender** claims are properties of the emitted relative paths, which are
-  host-independent, so they are asserted unconditionally (the offender *identity* is version-scoped
-  to the version it was measured on, recording the observed version either way);
+* the **boundary and offender** claims are properties of the unshortened relative paths. The
+  census builds at a root too deep for automatic shortening, then measures those tails at the
+  historical root length. The Windows shortening decision and its emitted binding are tested separately;
 * the engine's **MAX_PATH warning** is not an engine invariant at all - canonical 2.368.0 guards it
   with `if os.name == "nt" and len(projected) >= MAX_PATH:`, so it cannot appear on a Linux runner.
   It is asserted only on Windows at or above the measured version, and merely recorded elsewhere.
-
-This fixture PR does **not** roll the repository's pinned engine.
 
 ⚠️ Two safety rules this module exists to keep, both learned the hard way:
 
@@ -37,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -51,6 +50,7 @@ if str(SCRIPTS) not in sys.path:
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
 import host_paths  # noqa: E402  # pylint: disable=wrong-import-position
+from package_unit import _literal_file_uses  # noqa: E402  # pylint: disable=wrong-import-position
 import run_estate  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXTURE = REPO / "fixtures" / "upstream-repros" / "issue-194-long-pbir-path"
@@ -78,9 +78,8 @@ SHORT_ARCHIVE = f"{CASES['short']['stem']}.twbx"
 SIMULATE_ENGINE_ABSENT = "T2P_SIMULATE_ENGINE_ABSENT_FOR_TESTS"
 ENGINE_SKIP_REASON = "deterministic tier not installed"
 
-#: The skill's ordinary run root is 22 UTF-16 units (`C:\tfmig\runs\NNNN\out`). The engine's emitted
-#: relative tails are root-independent, so the census is exercised at that LENGTH without creating
-#: the path - which is also what lets this run on a host that has no `C:\`.
+#: The historical skill root is 22 UTF-16 units (`C:\tfmig\runs\NNNN\out`). The census projects
+#: the unshortened layout at that LENGTH without needing to create the path.
 SKILL_ROOT_LEN = 22
 
 #: The version the offender-identity claim was measured on. Below it, the claim is recorded but not
@@ -586,7 +585,8 @@ def _engine_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     engine = _contract()
     if engine is None:  # pragma: no cover - requires_engine handles collection-time absence
         pytest.skip(ENGINE_SKIP_REASON)
-    base = tmp_path_factory.mktemp("issue-194")
+    # Keep the actual output deep enough that even the compact model cannot fit on Windows.
+    base = tmp_path_factory.mktemp("issue-194") / "unshortened-control-root"
     runs: dict[str, dict[str, Any]] = {}
     for case, archive in (("long", LONG_ARCHIVE), ("short", SHORT_ARCHIVE)):
         source = base / case / "in"
@@ -605,6 +605,97 @@ def _engine_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         measured["out_dir"] = out
         runs[case] = measured
     return {"version": engine_source.engine_version(engine), "cases": runs}
+
+
+def _bound_model_definition(out: Path, pbip_tail: str) -> dict[str, bytes]:
+    """Compare the bound model documents, ignoring only the run-local data root."""
+    pbip = out / pbip_tail
+    pointer = json.loads(pbip.read_text(encoding="utf-8"))
+    report = pbip.parent / pointer["artifacts"][0]["report"]["path"]
+    binding = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]
+    model = (report / binding["path"]).resolve()
+    assert model.parent == pbip.parent.resolve()
+    manifest_path = model / "definition.pbism"
+    assert manifest_path.is_file()
+    version = json.loads(manifest_path.read_text(encoding="utf-8-sig"))["version"]
+    # PBISM versions before 4.0 require a model.bim instead of a TMDL definition folder.
+    assert isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version)
+    assert int(version.split(".", 1)[0]) >= 4, f"PBISM {version} does not support TMDL"
+    definition = model / "definition"
+    assert (definition / "model.tmdl").is_file()
+    data = (out / "data").resolve()
+    return _normalized_fixture_documents(definition, data)
+
+
+def _normalized_fixture_documents(definition: Path, data: Path) -> dict[str, bytes]:
+    """Verify packaged file arguments before replacing their run-local prefix."""
+    documents = {}
+    source_count = 0
+    for path in definition.rglob("*.tmdl"):
+        raw = path.read_bytes()
+        assert b"\0" not in raw
+        uses = _literal_file_uses(raw)
+        # This extract fixture only emits literal File.Contents calls; refuse unverified ones.
+        assert raw.count(b"File.Contents") == len(uses), f"unverified File.Contents in {path.name}"
+        source_count += len(uses)
+        for literal, (start, end) in sorted(uses, key=lambda use: use[1], reverse=True):
+            source = Path(literal)
+            assert source.is_absolute(), f"expected an absolute fixture file path: {literal!r}"
+            resolved = source.resolve()
+            assert resolved.is_relative_to(data) and resolved.is_file(), f"not a bundled file: {literal!r}"
+            relative = resolved.relative_to(data).as_posix().encode("utf-8")
+            raw = raw[:start] + b"\0" + relative + b"\0" + raw[end:]
+        documents[path.relative_to(definition).as_posix()] = raw
+    assert source_count, "expected the extract fixture to reference its bundled CSV"
+    return documents
+
+
+@requires_engine
+def test_windows_shortened_model_keeps_the_report_binding(tmp_path: Path, engine_runs) -> None:
+    """Run the Windows projection at a controlled root length without changing where files land."""
+    engine = _contract()
+    assert engine is not None
+    if _version_tuple(engine_source.engine_version(engine)) < (2, 381, 0):
+        return  # The unshortened cases above cover engines that predate automatic shortening.
+    source = tmp_path / "in"
+    source.mkdir()
+    shutil.copy2(FIXTURE / LONG_ARCHIVE, source / LONG_ARCHIVE)
+    out = tmp_path / "out"
+    program = textwrap.dedent("""\
+        import os
+        from pathlib import Path
+        import sys
+        from types import SimpleNamespace
+
+        sys.path.insert(0, sys.argv[1])
+        import migrate_estate as engine
+
+        output = Path(sys.argv[3])
+        root = os.path.abspath(os.sep)
+        projected_root = Path(root + "x" * (24 - len(root)))
+        path_issues = engine._desktop_pbip_path_issues
+        def issues(dest, *args):
+            return path_issues(projected_root / Path(dest).relative_to(output), *args)
+
+        engine.os = SimpleNamespace(**(vars(os) | {"name": "nt"}))
+        engine._desktop_pbip_path_issues = issues
+        raise SystemExit(engine.main(["-i", sys.argv[2], "-o", str(output)]))
+        """)
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(engine_source.engine_scripts_dir(engine)), str(source), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    (entry,) = json.loads((out / "report.json").read_text(encoding="utf-8"))["workbooks"]
+    assert entry["pbip_desktop_path"]["status"] == "model_folder_shortened"
+    measured = measure_repro.census(out, root_len=24)
+    (project,) = measured["pbip_tails"]
+    assert not measured["unknown"] and not measured["offenders"]
+    unshortened = engine_runs["cases"]["long"]
+    (original_project,) = unshortened["pbip_tails"]
+    assert _bound_model_definition(out, project) == _bound_model_definition(unshortened["out_dir"], original_project)
 
 
 @requires_engine
@@ -689,7 +780,7 @@ def test_the_engine_warning_is_asserted_only_where_it_was_established(engine_run
 def test_the_output_root_length_is_what_decides_this_boundary(engine_runs) -> None:
     """R2: the engine's shorter-root advice DOES avoid this boundary - state it precisely.
 
-    The relative tail is fixed at 250 units, so the verdict is a pure function of the output root
+    For the unshortened layout the relative tail is 250 units, so the verdict is a function of the root
     length: the ordinary 22-unit `C:\\tfmig\\runs\\NNNN\\out` measures 273 and fails, while an
     8-unit root (`-o C:\\tfmig` itself) measures exactly 259 and is legal. That is an extreme
     placement workaround, not long-path support - `LongPathsEnabled = 1` was set throughout and
