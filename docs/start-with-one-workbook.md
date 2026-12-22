@@ -44,7 +44,7 @@ Get the environment green with the direct preflight command, without a signing-p
 ```
 git clone <this repo>
 cd tableau-to-pbi-migration
-uv sync --all-extras
+uv sync --all-extras --no-editable
 powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 -Update
 ```
 
@@ -54,10 +54,10 @@ If recovery is allowed, retry the **exact originating command and arguments**; t
 retains `-Update`, not the runbook's session-start arguments.
 
 Preflight is the contract — it prints an install hint beside anything missing and exits non-zero.
-Beyond the Fabric skills, the Power BI Desktop bridge and the `powerbi-report-author` CLI, the one
-extra dependency people miss is `pythonnet`, which loads the ADOMD client Desktop already ships
-(preflight's `adomd_client` check). Open models with `python scripts/open_desktop.py <pbip>`; it
-finds the installed Desktop itself and prints the PID.
+The sync includes the `desktop` extra, which installs `pythonnet` on Windows so preflight's
+`adomd_client` check can load the ADOMD client that Desktop ships. You still need Power BI Desktop,
+the Fabric skills, the Power BI Desktop bridge and the `powerbi-report-author` CLI. Open models with
+`python scripts/open_desktop.py <pbip>`; it finds the installed Desktop itself and prints the PID.
 
 `uv sync --all-extras` matters more than it looks: without the extras, `parse_tableau.py` cannot
 import `lxml` and several scripts fail on a fresh clone.

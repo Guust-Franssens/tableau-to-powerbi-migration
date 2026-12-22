@@ -685,7 +685,7 @@ if ($py) {
     }
 }
 Add-Check 'ADOMD client (bundled with Desktop)' 'critical' $adomdOk $adomdDetail `
-    'Install pythonnet into the Python that runs the toolkit; otherwise install or repair Power BI Desktop. Then re-run.' `
+    'For missing pythonnet, run uv sync --all-extras --no-editable and use the toolkit .venv. Otherwise install or repair Power BI Desktop. Then re-run.' `
     -DoctorId 'adomd_client' -DoctorReason $adomdReason -DoctorRemedy 'restore_adomd'
 
 Add-Cli 'uv' 'optional' 'Install uv for env/dependency management (uv venv && uv sync).'
