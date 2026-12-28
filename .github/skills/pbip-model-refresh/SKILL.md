@@ -163,6 +163,24 @@ exit 2, no action; it names tables and fields, never values. Stop and route the 
 this structural refusal is not proof of missing credentials. Never remove the flag or switch
 refresh routes to evade qualification; any actual Desktop dialog needs a human.
 
+**When verification stops (#859), give one summary:** relay the failed check and its evidence,
+the stages withheld and the decision needed. For these preflight refusals, use the `next` line:
+no Refresh, canaries or Save ran. Stop dependent report work and validation. Only explicitly
+authorized model-only work may proceed, marked **unvalidated**. Get explicit consent before
+changing any connection setting or storage mode.
+
+- **Unresolved argument:** confirm the allowed literal against the trusted emission. A nonliteral
+  shared expression can fail first; that alone identifies no connector.
+- **Snowflake options:** keep the requested options and escalate the unsupported verification
+  route. A third argument always refuses. `Role` and `Implementation` are field names only;
+  the requested role is unverified whether `Role` appears or not.
+- **DirectQuery:** the model default or a partition failed the Import check, not a connector
+  test. Request separate DirectQuery verification. Import success is not proof.
+
+A real sign-in prompt requires the human to sign in. Report a permissions problem only with an
+explicit access denial; ask the source owner to review it. Never infer either from a structural
+refusal, mine dialog titles or diagnostic text for a diagnosis, or retry authentication.
+
 ```json
 {"version": 1, "sources": [
   {"table": "Orders", "connector": "Sql.Database", "server": "srv", "database": "Sales",
@@ -257,9 +275,9 @@ Desktop diagnosis is `t2p desktop observe <pbip-or-folder>` and, for a dialog's 
 python scripts/probe_desktop_query.py --pid <pid> [--canaries <table> ...]
 ```
 
-The probe proves credentials and source reachability without changing anything. For smoke tests use
-a model with a persisted `.pbi/cache.abf`: a PBIP whose live source does not exist in the current
-tenant always opens behind a credential dialog.
+The probe checks whether the loaded model returns rows. Import can answer from a persisted
+`.pbi/cache.abf` without contacting the source, so those rows do not prove current credentials,
+source reachability, the effective role or DirectQuery operation.
 
 **Name one canary table per distinct live source** with `--canaries`. A model-level `DATA_OK` needs
 *every* named canary to return rows. With **no** table named, only the first queryable table is
