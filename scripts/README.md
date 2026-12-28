@@ -368,6 +368,7 @@ finding. The initial listing or failure is cached once. Each published input nee
 fetches a fresh listing inside its content phase without replacing the initial facts or progress
 counters. Allow for those additional requests in the phase-wide `--provenance-timeout-sec` budget.
 A failed or incomplete required recheck blocks provenance even if the initial listing matched.
+The supervisor checks consistency of reported observations, not the authenticity of the worker.
 
 **Published dependency association — partial #562 prerequisite P.** The only published authority is
 the optional `origin.published_dependencies` block inside the existing `source-provenance.json`.

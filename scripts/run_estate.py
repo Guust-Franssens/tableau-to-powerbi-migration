@@ -2259,6 +2259,8 @@ class _ProvenanceState:  # pylint: disable=too-many-instance-attributes
             _require(self.inventory is not None and self.inventory.status == "complete")
             launched_luid = checkpoint["launch_identity"]["workbook_luid_sha256"]
             _require(launched_luid is None or evidence["identity"]["workbook_luid_sha256"] == launched_luid)
+        else:
+            _require(evidence["current_workbook"] is None and evidence["current_remote"] is None)
         self.checkpoints = {**self.checkpoints, index: {**checkpoint, "published_evidence": evidence}}
 
     def validate_result_history(self, result: dict, *, terminal: bool) -> None:

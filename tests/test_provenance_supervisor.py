@@ -1748,6 +1748,12 @@ def test_published_current_input_observations_cannot_be_overruled_by_final_field
     assert all(row["state"] != "resolved" for row in second["rows"]), "P_CURRENT_HISTORY_PRODUCER_CONTROL"
     code, state = _published_replay(messages)
     assert code is None and state.terminal == result, "P_CURRENT_HISTORY_WIRE_CONTROL"
+    if change == "workbook-truncated":
+        skipped = copy.deepcopy(messages)
+        for message in skipped:
+            if message["kind"] == prov.MSG_PUBLISHED_EVIDENCE and message["index"] == 1:
+                message["evidence"]["source_match"] = "unestablished"
+        assert _published_replay(skipped)[0] == estate.PROVENANCE_PROTOCOL_CODE, "SKIPPED_WITH_FRESH_FACTS"
     for message in messages:
         if message["kind"] in (prov.MSG_SAFE_SNAPSHOT, prov.MSG_TERMINAL):
             if change == "workbook-page-two":
