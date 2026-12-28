@@ -87,6 +87,46 @@ def test_ambiguity_preserves_inventory_not_migration_order(
     assert "ORDER is unknown" in text and "migrate first" not in text
 
 
+def test_ambiguity_console_guidance(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Operators can review the inventory without relying on it for migration order."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys, survey=_ambiguous(), exit_codes={"run_engine_survey.py": 1})
+    assert start_migration.main(["--assess-only"]) == 3
+    assert (
+        "ASSESSMENT INCOMPLETE (lineage_incomplete); review inventory, not migration order"
+        in _captured(capsys, pipeline)[0]
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["scoped", "not_found", "missing_luid", "named_project", "duplicate_provider", "null_fetch"]
+)
+def test_ambiguity_exception_requires_complete_site_evidence(tmp_path: Path, case: str) -> None:
+    """Reject invalid evidence even when the summary still advertises ambiguity."""
+    survey = _ambiguous()
+    edge = survey["workbooks"][0]["published_dependencies"][-1]
+    if case == "scoped":
+        survey["scope"].update(scoped=True, projects=["Finance"], workbooks_on_site=2)
+        survey["summary"]["scoped"] = True
+    elif case == "not_found":
+        edge.update(status="not_found", candidates=[])
+        survey["unresolved_dependencies"][0]["candidates"] = []
+    elif case == "missing_luid":
+        del edge["luid"]
+    elif case == "named_project":
+        edge["project"] = "Finance"
+    elif case == "duplicate_provider":
+        survey["required_datasources"] *= 2
+        survey["summary"]["required_datasources"] = 2
+        survey["fetch_order"].insert(0, survey["fetch_order"][0])
+    elif case == "null_fetch":
+        survey["fetch_order"].append(None)
+    path = tmp_path / "survey.json"
+    path.write_text(json.dumps(survey), encoding="utf-8")
+    assert ambiguous_assessment_survey(path) is None
+
+
 def test_display_only_summary_is_not_migration_authority(tmp_path: Path) -> None:
     """The same survey can support inventory but cannot establish a migration scope."""
     path = tmp_path / "survey.json"
