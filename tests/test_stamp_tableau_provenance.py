@@ -1316,6 +1316,8 @@ def test_one_inventory_page_settles_completeness_within_the_call_budget(
         (1, {"pageNumber": "1", "pageSize": "1000", "totalAvailable": 1 << 63}, "cannot_establish"),
         (1, "private-response", "cannot_establish"),
         (1, {"pageNumber": 2, "pageSize": 1000, "totalAvailable": 1}, "cannot_establish"),
+        (1000, {"pageNumber": 2, "pageSize": 1000, "totalAvailable": 1001}, "truncated"),
+        (1000, {"pageSize": 1000, "totalAvailable": 1001}, "truncated"),
         (1, {"pageSize": 999}, "cannot_establish"),
         (1000, {"totalAvailable": 999}, "cannot_establish"),
         (1001, {"pageNumber": 1, "pageSize": 1000, "totalAvailable": 1001}, "cannot_establish"),
@@ -1328,6 +1330,8 @@ def test_one_inventory_page_settles_completeness_within_the_call_budget(
         "beyond-int64",
         "container-not-a-mapping",
         "later-page",
+        "wrong-initial-number",
+        "missing-initial-number",
         "other-page-size",
         "total-below-rows",
         "rows-beyond-page-size",
@@ -1339,6 +1343,7 @@ def test_malformed_or_contradictory_page_facts_never_prove_a_complete_inventory(
 ) -> None:
     site = RecordingSite(LIVE_ENV, inventory_document=_inventory_page(row_count, metadata))
     assert len(site.workbooks()) == row_count
+    assert site.count("inventory") == 1
     assert site.inventory_completeness.status == status, "MALFORMED_METADATA_NOT_COMPLETE"
     error = site.inventory_completeness.error()
     assert all(type(value) is int for field, value in error.items() if field not in {"code", "operation"})
@@ -1397,6 +1402,7 @@ def test_inventory_failure_does_not_acquire_a_pagination_state(
         + [{"code": "live-lookup-failed", "operation": "lookup-origin", "exception_class": exception_class}] * 2
     )
     assert all(record["input"]["sha256"] for record in result["inputs"])
+    assert all("origin_note" not in record for record in result["inputs"])
     assert (site.count("inventory"), site.count("content")) == (1, 0)
     assert "private-response" not in json.dumps(result, allow_nan=False)
 

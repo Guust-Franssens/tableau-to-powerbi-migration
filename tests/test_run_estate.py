@@ -5661,6 +5661,7 @@ def test_real_inventory_result_publishes_once_and_binds_later_phases(
     expected_errors = [error_code] if error_code else []
     if error_code == "inventory-failed":
         expected_errors.append("live-lookup-failed")
+        assert "origin_note" not in artifact["inputs"][0], "A page-1 match is not local-only when page 2 fails"
     assert [error["code"] for error in artifact["phase"]["errors"]] == expected_errors
     assert artifact["input_count"] == len(artifact["inputs"]) == 1
     assert artifact["inputs"][0]["input"]["sha256"] == hashlib.sha256(original).hexdigest()

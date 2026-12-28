@@ -175,7 +175,7 @@ def test_parent_classifies_at_the_raw_event_before_any_result(changes: dict, exp
 @pytest.mark.parametrize(
     "changes",
     [
-        {"pages_read": 1},
+        {"pages_read": 1, "page_number": 1, "total_available": 1000, "returned_count": 1000},
         {"page_number": 1},
         {"page_size": None},
         {"total_available": None},
@@ -194,6 +194,20 @@ def test_parent_cannot_certify_inconsistent_aggregate_counts(changes: dict) -> N
     except estate.ProvenanceProtocolError:
         return
     assert state.inventory.status != "complete"
+
+
+def test_workbook_aggregate_facts_cannot_extend_the_datasource_catalog_protocol() -> None:
+    """Even unconfirmed datasource observations must keep their single-page wire shape."""
+    catalog = _facts(returned_count=1001, page_number=2, page_size=1000, total_available=1001, pages_read=2)["facts"]
+    acquisition = {
+        "visible": True,
+        "catalog": catalog,
+        "candidate_luid_sha256": None,
+        "candidate_sha256": None,
+        "detail_sha256": None,
+    }
+    with pytest.raises(estate.ProvenanceProtocolError):
+        estate._validated_dependency_acquisition({"state": "cannot_establish", "acquisition": acquisition})
 
 
 @pytest.mark.parametrize("code", [estate.PROVENANCE_DEADLINE_CODE, estate.PROVENANCE_CRASH_CODE])

@@ -1691,9 +1691,10 @@ def _attach_origin(
             lambda luid: lookup.reporter.workbook_identity(index, source, luid),
         )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        origin = None
+        record["origin"] = None
         record["lookup_error"] = _error("live-lookup-failed", "lookup-origin", exc)
         errors.append(record["lookup_error"])
+        return
     record["origin"] = origin
     if origin is not None:
         _attach_published_dependencies(record, lookup, source, index)
