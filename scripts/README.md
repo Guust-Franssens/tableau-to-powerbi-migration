@@ -352,16 +352,23 @@ errors even on non-success paths. Once facts or a failure have arrived, no termi
 accepted before recorded inventory completion. A deadline/cancellation without a terminal still retains
 accepted pagination facts and local fingerprints; it does not require a future completion.
 
-The single cached page is complete only when valid first-page facts prove it (including an explicit
-1,000/1,000 total), or it is shorter than the requested 1,000 rows without contradictory metadata.
+The workbook listing requests explicit page numbers, 1,000 rows at a time. A single page suffices
+when its total matches (including 1,000/1,000), or it is short without contradictory metadata.
+For a larger total, each page must report its requested number, size and the same total, with exactly
+the expected rows. Listings requiring more than 1,000 pages are refused before page 2. Blank,
+non-string or repeated workbook IDs (case-insensitive) invalidate the listing, not just that workbook.
+For multiple pages the private facts include `pages_read`, the final page number and the aggregate
+row count. The parent checks those counts against the total and page size.
 A trustworthy total greater than the returned count proves `truncated` **before** unrelated malformed
 page-number/page-size fields are considered. Malformed or contradictory facts never prove `complete`.
 The parent retains a typed `inventory-truncated` or `inventory-cannot-establish` finding through later
 cancellation, failure or deadline expiry, even if the worker omits it. These outcomes preserve local
 fingerprints and exit 11 before later phases; offline and proven-complete inventories gain no pagination
-finding. This legacy origin observation remains one inventory request, not multi-page fetching.
-Published inputs acquire separate current pages inside their existing content phases, as described
-below; these do not overwrite the initial inventory facts or distinct-workbook progress counters.
+finding. The initial listing or failure is cached once. Each published input needing revalidation
+fetches a fresh listing inside its content phase without replacing the initial facts or progress
+counters. Allow for those additional requests in the phase-wide `--provenance-timeout-sec` budget.
+A failed or incomplete required recheck blocks provenance even if the initial listing matched.
+The supervisor checks consistency of reported observations, not the authenticity of the worker.
 
 **Published dependency association — partial #562 prerequisite P.** The only published authority is
 the optional `origin.published_dependencies` block inside the existing `source-provenance.json`.

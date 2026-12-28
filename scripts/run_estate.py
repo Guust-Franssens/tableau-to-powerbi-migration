@@ -1692,8 +1692,13 @@ def _validated_error(error: object) -> None:
         _require(_is_count(error["http_status"]) and (error["http_status"] == 0 or 100 <= error["http_status"] <= 599))
 
 
-def _validated_inventory_facts(facts: object) -> None:
-    _require(type(facts) is dict and facts.keys() == prov.INVENTORY_RAW_FACT_KEYS)
+def _validated_inventory_facts(facts: object, *, catalog: bool = False) -> None:
+    _require(type(facts) is dict)
+    keys = prov.INVENTORY_RAW_FACT_KEYS
+    if "pages_read" in facts:
+        _require(not catalog and _is_count(facts["pages_read"]))
+        keys = keys | {"pages_read"}
+    _require(facts.keys() == keys)
     for key in ("returned_count", "requested_page_size", "invalid_fields"):
         _require(_is_count(facts[key]))
     _require(facts["requested_page_size"] == prov.INVENTORY_PAGE_SIZE)
@@ -1826,7 +1831,7 @@ def _validated_dependency_acquisition(row: dict) -> None:
     )
     _require(type(acquired["visible"]) is bool)
     if acquired["catalog"] is not None:
-        _validated_inventory_facts(acquired["catalog"])
+        _validated_inventory_facts(acquired["catalog"], catalog=True)
     for key in ("candidate_luid_sha256", "candidate_sha256", "detail_sha256"):
         if acquired[key] is not None:
             _digest(acquired[key])
@@ -2007,6 +2012,7 @@ def _validated_dependency_history(record: dict, checkpoint: dict, success: bool)
     evidence = checkpoint.get("published_evidence")
     _require(evidence is not None)
     source_match = evidence["source_match"]
+    _require(not success or not prov.published_inventory_unavailable(source_match, evidence["current_workbook"]))
     if (
         not prov.published_workbook_agrees(evidence["current_workbook"], identity)
         or evidence["current_sha256"] != evidence["source_sha256"]
@@ -2253,6 +2259,8 @@ class _ProvenanceState:  # pylint: disable=too-many-instance-attributes
             _require(self.inventory is not None and self.inventory.status == "complete")
             launched_luid = checkpoint["launch_identity"]["workbook_luid_sha256"]
             _require(launched_luid is None or evidence["identity"]["workbook_luid_sha256"] == launched_luid)
+        else:
+            _require(evidence["current_workbook"] is None and evidence["current_remote"] is None)
         self.checkpoints = {**self.checkpoints, index: {**checkpoint, "published_evidence": evidence}}
 
     def validate_result_history(self, result: dict, *, terminal: bool) -> None:
