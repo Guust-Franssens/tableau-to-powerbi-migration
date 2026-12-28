@@ -107,8 +107,7 @@ def _count(value: object) -> bool:
 
 # The shape checks intentionally mirror the survey's machine-readable completeness contract.
 # pylint: disable=too-many-branches
-def _survey_workbooks(path: Path, args: argparse.Namespace) -> tuple[dict, list[dict], list[str]]:
-    survey = _read_json(path, "survey")
+def _survey_workbooks(survey: dict, args: argparse.Namespace) -> tuple[dict, list[dict], list[str]]:
     if not isinstance(survey, dict):
         raise EvidenceError("survey must be a JSON object")
     rows = survey.get("workbooks")
@@ -613,6 +612,8 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
                 flush=True,
             )
             print("ASSESSMENT COMPLETE (not migration readiness)", flush=True)
+        elif overall == 3 and reason == "lineage_incomplete":
+            print("ASSESSMENT INCOMPLETE (lineage_incomplete); review inventory, not migration order.", flush=True)
         elif overall == 3:
             print(f"ASSESSMENT INCOMPLETE ({reason}); fix the cause before deciding next steps.", flush=True)
         elif overall == 130:
@@ -832,7 +833,12 @@ def main(
         if args.workbook:
             survey_command.extend(["--workbook", args.workbook])
         result = run_child("survey", 1, survey_command, child_env, survey_path)
-        if result.code != 0:
+        survey = None
+        if assessing and result.code == 1:
+            import run_estate  # pylint: disable=import-outside-toplevel
+
+            survey = run_estate.ambiguous_assessment_survey(survey_path)
+        if result.code != 0 and survey is None:
             finish(result, 1, "FAILED")
             if assessing and not env.get("TABLEAU_SITE", ""):
                 print(DEFAULT_SITE_NOTE.format(env_file=env_path), file=sys.stderr, flush=True)
@@ -841,7 +847,7 @@ def main(
             failed = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
         try:
-            survey, _survey_rows, survey_ids = _survey_workbooks(survey_path, args)
+            survey, _survey_rows, survey_ids = _survey_workbooks(survey or _read_json(survey_path, "survey"), args)
             survey_counts = f"workbooks={len(survey_ids)} required_sources={len(survey['required_datasources'])}"
         except EvidenceError as exc:
             finish(result, 1, "CANNOT_ESTABLISH", str(exc))
@@ -849,7 +855,11 @@ def main(
                 return finalize_assessment(3, "survey_unrecognized")
             invalid = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
-        finish(result, 1, "OK", survey_counts)
+        incomplete_lineage = result.code == 1
+        if incomplete_lineage:
+            finish(result, 1, "CANNOT_ESTABLISH", f"{survey_counts} ambiguous sources; continuing assessment only")
+        else:
+            finish(result, 1, "OK", survey_counts)
 
         if assessing:
             assess_command = [
@@ -944,6 +954,8 @@ def main(
                 return finalize_assessment(1, "collector_no_result")
             if published_state["admin_insights"] not in {"available", "unavailable"}:
                 return finalize_assessment(1, "collector_no_result")
+            if incomplete_lineage:
+                return finalize_assessment(3, "lineage_incomplete")
             return finalize_assessment(0, "none")
 
         assess_command = [

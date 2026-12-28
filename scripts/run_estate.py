@@ -981,7 +981,7 @@ def _scope_unresolved_issues(nested: list[dict], declared: list) -> list[str]:
     return issues
 
 
-def _scope_dependencies(workbooks: list, required: list, unresolved: list) -> tuple[int, list[str], list[dict]]:
+def _scope_dependencies(workbooks: list, required: list) -> tuple[int, list[str], list[dict]]:
     issues = []
     dependent = 0
     resolved = set()
@@ -1022,7 +1022,6 @@ def _scope_dependencies(workbooks: list, required: list, unresolved: list) -> tu
     required_ids = {row["luid"] for row in required if isinstance(row, dict) and _scope_text(row.get("luid"))}
     if resolved != required_ids:
         issues.append("dependency_collections_disagree")
-    issues.extend(_scope_unresolved_issues(nested, unresolved))
     return dependent, issues, nested
 
 
@@ -1115,24 +1114,96 @@ def _scope_occurrences(arrays: dict[str, list], unresolved: list[dict]) -> list[
     return occurrences
 
 
-def _scope_inventory(document: ScopeDocument) -> dict:
+def _survey_rows(document: ScopeDocument) -> tuple[dict, list[dict], list[str]]:
+    """Shared discovery checks, before the migration-only occurrence identity gate."""
     survey = document.value if isinstance(document.value, dict) else {}
     issues = [f"survey_{document.issue}"] if document.issue else []
     if survey.get("schema_version") != "1.0":
         issues.append("unsupported_survey_schema")
     arrays = {}
-    counts = {}
     for collection in (*SCOPE_COLLECTIONS, "fetch_order"):
         rows = survey.get(collection)
-        counts[collection] = len(rows) if isinstance(rows, list) else None
         arrays[collection] = rows if isinstance(rows, list) else []
         if not isinstance(rows, list):
             issues.append(f"invalid_{collection}_array")
-    dependent, dependency_issues, unresolved = _scope_dependencies(
-        arrays["workbooks"], arrays["required_datasources"], arrays["unresolved_dependencies"]
-    )
+    dependent, dependency_issues, unresolved = _scope_dependencies(arrays["workbooks"], arrays["required_datasources"])
     issues.extend(dependency_issues)
     issues.extend(_scope_completeness(survey, arrays, dependent))
+    return arrays, unresolved, issues
+
+
+def _assessment_identities_match(books: list[dict], sources: list[dict]) -> bool:
+    for rows, caption in ((books, "name"), (sources, "datasource_name")):
+        if any(
+            not isinstance(row, dict)
+            or not _scope_text(row.get("luid"))
+            or not _scope_text(row.get(caption))
+            or not isinstance(row.get("project"), str)
+            for row in rows
+        ):
+            return False
+    providers = {ds["luid"]: (ds["datasource_name"].lower(), ds["project"]) for ds in sources}
+    candidates_by_name: dict[str, frozenset[str]] = {}
+    for wb in books:
+        for dep in wb["published_dependencies"]:
+            if not _scope_text(dep.get("datasource_name")) or not isinstance(dep.get("project"), str):
+                return False
+            name = dep["datasource_name"].lower()
+            luids = frozenset(item["luid"] for item in dep["candidates"])
+            if candidates_by_name.setdefault(name, luids) != luids:
+                return False
+            if dep["status"] == "resolved" and providers[dep["luid"]] != (name, dep["project"]):
+                return False
+            for item in dep["candidates"]:
+                identity = (name, item.get("project"))
+                if (
+                    not _scope_text(item.get("name"))
+                    or item["name"].lower() != name
+                    or not isinstance(item.get("project"), str)
+                    or providers.setdefault(item["luid"], identity) != identity
+                ):
+                    return False
+    return True
+
+
+def ambiguous_assessment_survey(path: Path) -> dict | None:
+    """Accept only a complete site survey whose sole gap is ambiguous published names."""
+    document = _scope_document(path)
+    arrays, unresolved, issues = _survey_rows(document)
+    survey = document.value
+    if issues or not unresolved or not isinstance(survey, dict) or survey["scope"]["scoped"]:
+        return None
+    books = arrays["workbooks"]
+    sources = arrays["required_datasources"]
+    if not _assessment_identities_match(books, sources):
+        return None
+    if any(row["status"] != "ambiguous" or row.get("luid") != "" or row.get("project") != "" for row in unresolved):
+        return None
+    # Engine 1.0 repeats a display-only summary, without parent LUIDs or ordinals.
+    # Compare its projection exactly; never use captions to assign an identity.
+    expected = [
+        {
+            "workbook": books[row["survey_workbook_index"]]["name"],
+            "datasource_name": row["datasource_name"],
+            "status": "ambiguous",
+            "candidates": row["candidates"],
+        }
+        for row in unresolved
+    ]
+    if arrays["unresolved_dependencies"] != expected:
+        return None
+    planned = [("datasource", row["luid"]) for row in sources] + [("workbook", row["luid"]) for row in books]
+    actual = [(row.get("kind"), row.get("luid")) for row in arrays["fetch_order"] if isinstance(row, dict)]
+    if len(set(planned)) != len(planned) or len(actual) != len(arrays["fetch_order"]) or actual != planned:
+        return None
+    return survey
+
+
+def _scope_inventory(document: ScopeDocument) -> dict:
+    arrays, unresolved, issues = _survey_rows(document)
+    survey = document.value if isinstance(document.value, dict) else {}
+    counts = {key: len(rows) if isinstance(survey.get(key), list) else None for key, rows in arrays.items()}
+    issues.extend(_scope_unresolved_issues(unresolved, arrays["unresolved_dependencies"]))
     occurrences = _scope_occurrences(arrays, unresolved)
     fetch_order = [
         {
