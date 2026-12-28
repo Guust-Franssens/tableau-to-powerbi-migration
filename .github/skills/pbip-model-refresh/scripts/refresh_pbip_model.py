@@ -1437,7 +1437,7 @@ def _ui_refresh_locked(
 def _preflight_hint(exc: DesktopActionError) -> None:
     """Explain only recognized structural refusals, never interpreting model or driver text."""
     if exc.reason == "unresolved_argument":
-        decision = "Resolve and confirm the allowed text literal against the trusted source."
+        decision = "Ask the model owner to check whether the trusted emission defines an allowed shared text literal."
     elif exc.reason == "connector_options":
         decision = "Keep the requested options and escalate this unsupported verification route; role unverified."
     elif isinstance(exc.reason, DirectQuery):

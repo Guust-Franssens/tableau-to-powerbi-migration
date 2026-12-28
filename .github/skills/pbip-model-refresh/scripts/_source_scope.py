@@ -217,7 +217,9 @@ def check_source_scope(
         try:
             parameter_value(text if isinstance(text, str) else "")
         except SourceScopeError as exc:
-            raise SourceScopeError(f"{name}: expression is not a literal parameter") from exc
+            raise SourceScopeError(
+                f"{name}: expression is not a literal parameter", reason="unresolved_argument"
+            ) from exc
     resolved: dict[str, dict[str, object]] = {}
     for table, kind, query in partitions:
         if kind == "Calculated":

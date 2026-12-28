@@ -53,15 +53,17 @@ def test_unresolved_argument(
     assert "literal" in _next_step(out) and "trusted" in out
 
 
-def test_nonliteral_expression_named_like_a_refusal_gets_no_hint(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("name", ["SfServer", "SfWarehouse", "unsupported partition mode: DirectQuery"])
+def test_nonliteral_expression_gets_generic_hint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
 ) -> None:
     """A model-supplied name is not evidence about any connector or mode."""
-    name = "unsupported partition mode: DirectQuery"
-    route = _scope_route(monkeypatch, tmp_path, expressions={name: "false"})
+    route = _scope_route(monkeypatch, tmp_path, expressions=_expressions() | {name: "false"})
     out = _refusal(*route, capsys)
     assert f"{name}: expression is not a literal parameter)" in out
-    assert "  next   :" not in out and "Snowflake" not in out
+    hint = _next_step(out)
+    assert "model owner" in hint and "shared text literal" in hint
+    assert not any(token in hint for token in ("Snowflake", "Sql.Database", "Databricks", "DirectQuery"))
 
 
 @pytest.mark.parametrize(
@@ -92,7 +94,8 @@ def test_recognized_snowflake_options(
     assert "Private" not in out
     if fields:
         assert f"Flights: unsupported Snowflake.Databases options: {fields})" in out
-        assert "Keep" in _next_step(out) and "escalate" in out
+        hint = _next_step(out)
+        assert "Keep" in hint and "escalate" in hint and "role unverified" in hint
     else:
         assert "Flights: not the connector template)" in out and "  next   :" not in out
 
