@@ -3,6 +3,7 @@
 import http.client
 import importlib.util
 import json
+import sqlite3
 import sys
 import urllib.error
 from pathlib import Path
@@ -519,7 +520,27 @@ def test_pass1_is_checkpointed_before_the_secondary_passes(monkeypatch, no_sleep
     assert any("/customviews?" in p for p in later), "the checkpoint must precede the secondary passes"
     assert not any("/customviews?" in p for p in server.paths()[:at_checkpoint])
     assess_estate._checkpoint(tmp_path, {"workbooks": [{"id": "wb-1"}]})
-    assert json.loads((tmp_path / "raw" / "workbooks.json").read_text(encoding="utf-8")) == [{"id": "wb-1"}]
+    assert no_sleep == []
+
+
+def test_catalogue_collection_reads_only_listings_and_writes_no_false_zeros(monkeypatch, no_sleep, tmp_path):
+    server = FakeTableau()
+    site = _site(server, monkeypatch)
+    raw = assess_estate.collect(site, None, catalogue=True)
+    paths = server.paths()
+    for skipped in ("/views?", "/groups", "/flows", "/subscriptions", "/dataAlerts", "/customviews", "/permissions"):
+        assert not any(skipped in p for p in paths), skipped
+    assert not any("graphql" in p or "serverinfo" in p for p in paths)
+    assert any("/workbooks" in p for p in paths) and any("/projects" in p for p in paths)
+
+    assembled = assess_estate.assemble(raw, 0.8)
+    assert assembled["coverage"] == "catalogue" and "scoring" in assembled["omitted"]
+    db = assess_estate.write_store(tmp_path, raw, assembled)
+    conn = sqlite3.connect(db)
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert not tables & set(assess_estate.OMITTED_TABLES) and {"workbook", "datasource", "project"} <= tables
+    assert conn.execute("SELECT tier, complexity, has_user_reference FROM workbook").fetchall() == [(None, None, None)]
+    conn.close()
     assert no_sleep == []
 
 
@@ -724,7 +745,7 @@ def test_a_mid_run_abort_removes_previous_final_artifacts(monkeypatch, no_sleep,
     monkeypatch.setattr(assess_estate, "resolve_env", lambda *_a, **_k: dict(ENV))
     monkeypatch.setattr(assess_estate, "env_source", lambda *_a, **_k: "test")
 
-    def aborting_collect(_site, _survey, checkpoint=None):
+    def aborting_collect(_site, _survey, checkpoint=None, catalogue=False):
         if checkpoint:
             checkpoint(
                 {

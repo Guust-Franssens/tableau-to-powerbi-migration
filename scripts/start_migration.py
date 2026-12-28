@@ -785,7 +785,7 @@ def main(
             "site": env.get("TABLEAU_SITE", ""),
             "selection": {"project": args.project, "workbook": args.workbook},
         },
-        "assessment_scope": "site",
+        "assessment_scope": "catalogue" if (args.project or args.workbook) and not assessing else "site",
         "attribution": attribution,
         "front_door": {
             "env": str(env_path),
@@ -1005,6 +1005,14 @@ def main(
             "--survey",
             str(survey_path),
         ]
+        if args.project or args.workbook:
+            assess_command.append("--catalogue-only")
+            print(
+                "assessment mode: catalogue only (workbook, datasource and project listings, plus survey "
+                "dependencies); usage, IAM and scoring are omitted. Site-wide listings are still read; "
+                "run `t2p assess` for the full estate assessment.",
+                flush=True,
+            )
         result = run_child("assessment", 2, assess_command, child_env, assessment)
         if result.code != 0:
             finish(result, 2, "FAILED")

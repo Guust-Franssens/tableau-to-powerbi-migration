@@ -1005,6 +1005,19 @@ def test_required_catalog_names_stop_before_harvest(monkeypatch, tmp_path, capsy
     assert "is missing a valid name" in out
 
 
+@pytest.mark.parametrize(
+    ("selectors", "catalogue"),
+    [([], False), (["--project", PROJECT], True), (["--workbook", WORKBOOK], True)],
+)
+def test_only_scoped_conversion_requests_the_catalogue_assessment(monkeypatch, tmp_path, capsys, selectors, catalogue):
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
+
+    frontdoor.main(selectors)
+
+    command = next(c for c in pipeline.commands if _script_name(c) == "assess_estate.py")
+    assert ("--catalogue-only" in command) is catalogue
+
+
 def test_project_scope_cannot_exclude_unplaced_standalone_datasource(monkeypatch, tmp_path, capsys):
     """An unlinked source could belong to the requested project even without a survey dependency."""
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
