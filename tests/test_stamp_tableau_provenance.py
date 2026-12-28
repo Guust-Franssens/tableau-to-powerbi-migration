@@ -1341,7 +1341,8 @@ def test_one_inventory_page_settles_completeness_within_the_call_budget(
 def test_malformed_or_contradictory_page_facts_never_prove_a_complete_inventory(
     row_count: int, metadata: object, status: str
 ) -> None:
-    site = RecordingSite(LIVE_ENV, inventory_document=_inventory_page(row_count, metadata))
+    # A valid next page must not rescue a malformed first one.
+    site = RecordingSite(LIVE_ENV, inventory_document=(_inventory_page(row_count, metadata), inventory_pages(1001)[1]))
     assert len(site.workbooks()) == row_count
     assert site.count("inventory") == 1
     assert site.inventory_completeness.status == status, "MALFORMED_METADATA_NOT_COMPLETE"
@@ -2847,6 +2848,11 @@ def _published_between_inputs(tmp_path: Path, monkeypatch, change: str) -> tuple
             site._site_workbooks[0]["id"] = _fixture_luid(799)
         elif change == "workbook-failed":
             site._inventory_status = 404
+        elif change == "workbook-page-two":
+            first = inventory_pages(1001)[0]
+            match = next(row for row in first["workbooks"]["workbook"] if row["id"] == P_WORKBOOK)
+            match["name"] = "Consumer"
+            site._inventory_document = (first, 503)  # pylint: disable=protected-access
         elif change == "workbook-truncated":
             site._inventory_document = {
                 "workbooks": {"workbook": site._site_workbooks},
@@ -2860,7 +2866,10 @@ def _published_between_inputs(tmp_path: Path, monkeypatch, change: str) -> tuple
     return result, messages, site, site.calls[boundary[0] :]
 
 
-@pytest.mark.parametrize("change", ["unchanged", "catalog-ambiguous", "visibility", "workbook-failed"])
+@pytest.mark.parametrize(
+    "change",
+    ["unchanged", "catalog-ambiguous", "visibility", "workbook-failed", "workbook-truncated", "workbook-page-two"],
+)
 def test_published_authority_is_reacquired_for_each_physical_input(tmp_path: Path, monkeypatch, change: str) -> None:
     result, messages, site, later_calls = _published_between_inputs(tmp_path, monkeypatch, change)
     first, second = [record["origin"]["published_dependencies"] for record in result["inputs"]]
@@ -2869,8 +2878,15 @@ def test_published_authority_is_reacquired_for_each_physical_input(tmp_path: Pat
     assert [row["state"] for row in second["rows"]] == [expected, expected], f"P_CURRENT_INPUT_AUTHORITY_{change}"
     assert second["source_match"] == ("unestablished" if change.startswith("workbook-") else "sha256")
     assert all(("datasource_luid" in row) == (expected == "resolved") for row in second["rows"])
-    assert site.count("inventory") == 3, "P_CURRENT_INPUT_INVENTORY_REQUESTS"
-    assert sum("/workbooks?" in route for _, route in later_calls) == 1
+    assert site.count("inventory") == (4 if change == "workbook-page-two" else 3), "P_CURRENT_INPUT_INVENTORY_REQUESTS"
+    assert sum("/workbooks?" in route for _, route in later_calls) == (2 if change == "workbook-page-two" else 1)
+    if change.startswith("workbook-"):
+        assert result["phase"] == {
+            "status": "partial",
+            "errors": [{"code": "published-authority-unavailable", "operation": "lookup-origin"}],
+        }
+    else:
+        assert prov.is_success(result)
     visible = not change.startswith("workbook-")
     catalog = visible and change != "visibility"
     detail = catalog and change not in ("catalog-empty", "catalog-ambiguous")

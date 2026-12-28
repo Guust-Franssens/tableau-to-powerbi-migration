@@ -1343,6 +1343,13 @@ def published_remote_agrees(current: dict | None, local: dict, origin: dict) -> 
     return True
 
 
+def published_inventory_unavailable(source_match: str, current: dict | None) -> bool:
+    """Only an established initial match requires a fresh, complete workbook listing."""
+    return source_match != "unestablished" and (
+        current is None or classify_inventory(current["inventory"]).status != "complete"
+    )
+
+
 def published_workbook_agrees(current: dict | None, identity: dict) -> bool:
     """Fresh inventory must uniquely select the same workbook as the input-bound observation."""
     return (
@@ -1458,7 +1465,9 @@ def _published_rows(lookup: TableauLookup, dependencies: list[dict], confirmed: 
     return rows, evidence
 
 
-def _attach_published_dependencies(record: dict, lookup: TableauLookup, source: _PublishedSource, index: int) -> None:
+def _attach_published_dependencies(
+    record: dict, lookup: TableauLookup, source: _PublishedSource, index: int, errors: list[dict[str, Any]]
+) -> None:
     origin, local = record["origin"], record["input"]
     if (
         not source.dependencies
@@ -1470,6 +1479,8 @@ def _attach_published_dependencies(record: dict, lookup: TableauLookup, source: 
     source_match = _dependency_source_match(lookup, source, local, origin)
     identity = workbook_identity_checkpoint(source.path, origin["workbook_luid"])
     current_workbook = lookup.current_workbook(source.path.stem) if source_match != "unestablished" else None
+    if published_inventory_unavailable(source_match, current_workbook):
+        errors.append(_error("published-authority-unavailable", "lookup-origin"))
     confirmed = published_workbook_agrees(current_workbook, identity)
     rows, evidence = _published_rows(lookup, source.dependencies, confirmed)
     current_remote = lookup.current_content(origin["workbook_luid"]) if confirmed else None
@@ -1697,7 +1708,7 @@ def _attach_origin(
         return
     record["origin"] = origin
     if origin is not None:
-        _attach_published_dependencies(record, lookup, source, index)
+        _attach_published_dependencies(record, lookup, source, index, errors)
     if origin is None:
         completeness = lookup.inventory_completeness
         record["origin_note"] = (

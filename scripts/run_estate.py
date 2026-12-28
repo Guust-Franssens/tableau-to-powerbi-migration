@@ -2012,6 +2012,7 @@ def _validated_dependency_history(record: dict, checkpoint: dict, success: bool)
     evidence = checkpoint.get("published_evidence")
     _require(evidence is not None)
     source_match = evidence["source_match"]
+    _require(not success or not prov.published_inventory_unavailable(source_match, evidence["current_workbook"]))
     if (
         not prov.published_workbook_agrees(evidence["current_workbook"], identity)
         or evidence["current_sha256"] != evidence["source_sha256"]

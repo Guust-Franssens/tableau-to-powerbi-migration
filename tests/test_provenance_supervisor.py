@@ -1735,6 +1735,7 @@ def test_r2_parent_launch_discovery_cannot_extend_the_existing_deadline(monkeypa
         "workbook-identity",
         "workbook-failed",
         "workbook-truncated",
+        "workbook-page-two",
     ],
 )
 def test_published_current_input_observations_cannot_be_overruled_by_final_fields(
@@ -1749,6 +1750,9 @@ def test_published_current_input_observations_cannot_be_overruled_by_final_field
     assert code is None and state.terminal == result, "P_CURRENT_HISTORY_WIRE_CONTROL"
     for message in messages:
         if message["kind"] in (prov.MSG_SAFE_SNAPSHOT, prov.MSG_TERMINAL):
+            if change == "workbook-page-two":
+                message["result"]["phase"] = {"status": "success", "errors": []}
+                continue
             block = message["result"]["inputs"][1]["origin"]["published_dependencies"]
             block["source_match"] = "sha256"
             for row in block["rows"]:
