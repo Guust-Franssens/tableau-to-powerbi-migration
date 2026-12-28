@@ -17,10 +17,10 @@ XML tree carrying no location, identity or secret element or attribute).
 | what | version | status |
 |---|---|---|
 | the measurements and the Desktop A/B below | canonical **2.368.0**, on **Windows** | ✅ measured locally |
-| the repository's **required** engine-integration job | pinned **2.356.0**, on **ubuntu-latest** | ⚠️ **whether this fixture reproduces there is UNVERIFIED** |
+| the repository's **required** engine-integration job | pinned **2.454.0** (rolled from 2.356.0 in #904), on **ubuntu-latest** | the engine-dependent assertions, including the offender identity, pass at 2.454.0 on Windows; this job is their Linux run |
 | scheduled / manual drift runs | current upstream `main`, on **ubuntu-latest** | not exercised here |
 
-This fixture PR deliberately does **not** roll the repository's pinned engine. The engine-dependent
+This fixture's own PR deliberately did **not** roll the repository's pinned engine (#904 rolled it later). The engine-dependent
 test is written to survive either: it asserts the **boundary** unconditionally, and asserts the
 **specific uncapped table-file offender** only at or above `2.368.0`, recording the observed version
 in both directions. `measure_repro.py` writes the observed `engine_version` into its JSON.

@@ -1,11 +1,9 @@
-# Issue #171 — parameter-driven `:Measure Names` swap
+# Issue #171: static `:Measure Names` bar chart with an unused parameter
 
 Upstream: https://github.com/Yarbrdab000/tableau-fabric-skills/issues/171
 
-This minimal `.twb` encodes a Tableau Measure Names/Measure Values view with an explicit workbook parameter `Select Measure`. It is intentionally small and text-only; it does not try to reverse-engineer the customer workbook.
+This minimal `.twb` was written to reproduce a parameter-driven `:Measure Names` swap, but it does not encode one. Its `Select Measure` parameter only feeds the calculated field `Selected Measure Value`, and that field is not on the sheet. The sheet itself is a static Measure Names (Columns) / Measure Values (Rows) Bar chart over two members (`sum:SALES`, `sum:PROFIT`) with no dimension. It is intentionally small and text-only; it does not try to reverse-engineer the customer workbook.
 
-The repro question is whether the engine emits a Power BI field parameter / equivalent selector, or instead leaves the virtual `:Measure Names` binding unresolved/deferred.
+Measured on canonical engine **2.454.0** (`e5a8a5c`): the calculated measure translates to an `IF(EXACT([Select Measure Value], ...))` measure, no field-parameter table is emitted (`NAMEOF` / `ParameterMetadata` absent), and the worksheet is deferred with `Measure Names on rows/columns splits this chart into one pane per measure (small multiples); deferred (skipped)`, leaving its dashboard zone empty. Upstream defers this shape on purpose and pins it with `test_171_static_measure_names_does_not_infer_a_parameter_link`; a clustered chart without a Category is invalid PBIR (`PBIR_ROLE_REQUIRED_MISSING`).
 
-Measured on canonical engine 2.260.0: **partially reproduces / bounds the issue**. The parameter-driven calculated measure itself translates successfully to an `IF(EXACT([Select Measure Value], ...))` measure, and a parameter table/value measure is emitted. However, no Power BI field parameter table is emitted (`NAMEOF` / `ParameterMetadata` absent in TMDL), and the Measure Names/Values worksheet is not rebuilt: `report.json` records `Measure Values shelf could not be enumerated to member measures (no member list found; skipped)` plus a dashboard zone left empty.
-
-This fixture does not prove the exact customer parameter-driven Measure Names idiom, but it does provide a small regression input for the current gap: virtual Measure Names remains a manual/deferred report binding rather than a generated field parameter.
+Engines 2.260.0, 2.368.0 and 2.450.0 reported `Measure Values shelf could not be enumerated to member measures` instead: the members did not resolve (the fixture carries no worksheet `datasource-dependencies`). The deferral wording changes between versions, so `tests/test_upstream_repro_pins.py` pins the outcome rather than a sentence: the worksheet is recorded once as `unsupported`, the `Select Measure` slicer is the only emitted visual, and no field parameter is inferred (2.371.0 produces the same structure). Our earlier upstream comments described the fixture as a partial parameter swap; that framing was wrong.
