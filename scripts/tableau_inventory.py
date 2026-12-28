@@ -14,6 +14,14 @@ INVENTORY_PAGE_SIZE = 1000
 INVENTORY_MAX_PAGES = 1000
 
 
+def inventory_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """No authority-bearing REST object may silently replace a duplicate field."""
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("duplicate REST response field")
+    return record
+
+
 class Pagination(NamedTuple):
     """Only bounded numeric facts, distinguishing absent fields from invalid ones."""
 

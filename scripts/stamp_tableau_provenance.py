@@ -69,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import parse_tableau  # noqa: E402  # pylint: disable=wrong-import-position
 from object_identity import RevisionKey, revision_key  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import pat_secret, redact, resolve_env, scrub_tree  # noqa: E402  # pylint: disable=wrong-import-position
-from tableau_inventory import INVENTORY_MAX_PAGES, INVENTORY_PAGE_SIZE, Inventory, pagination  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import INVENTORY_MAX_PAGES, INVENTORY_PAGE_SIZE, Inventory, inventory_object, pagination  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("provenance")
 
@@ -707,14 +707,6 @@ def classify_inventory(facts: dict[str, int | None]) -> InventoryCompleteness:
     return page._replace(status="complete") if page.returned_count < facts["requested_page_size"] else page
 
 
-def _inventory_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """No authority-bearing REST object may silently replace a duplicate field."""
-    record = dict(pairs)
-    if len(record) != len(pairs):
-        raise ValueError("duplicate REST response field")
-    return record
-
-
 def _finite_json_number(text: str) -> float:
     value = float(text)
     if not math.isfinite(value):
@@ -726,7 +718,7 @@ def _rest_json(payload: bytes) -> Any:
     """One strict decoder for sign-in, inventory, user visibility, catalog and detail."""
     return json.loads(
         payload,
-        object_pairs_hook=_inventory_object,
+        object_pairs_hook=inventory_object,
         parse_float=_finite_json_number,
         parse_constant=_finite_json_number,
     )

@@ -1,8 +1,9 @@
 """Synthetic REST pages exercised through the capture and assessment entry points."""
 
+import json
 import sys
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -18,31 +19,26 @@ def _page(kind: str, number: int, size: int, total: int, rows: list[dict]) -> di
     }
 
 
-def _large_site() -> Mock:
+def _large_pages() -> dict[str, dict]:
     books = [{"id": f"w{i}", "name": f"Book {i}"} for i in range(1001)]
     views = [{"id": f"v{i}", "workbook": {"id": "w0" if i < 999 else "w1000"}} for i in range(1002)]
-    site = Mock(site_id="site")
-    site.get_json.side_effect = [
-        _page("views", 1, 1000, 1002, views[:1000]),
-        _page("views", 2, 1000, 1002, views[1000:]),
-        _page("workbooks", 1, 1000, 1001, books[:1000]),
-        _page("workbooks", 2, 1000, 1001, books[1000:]),
-    ]
-    return site
+    return {
+        "/sites/site/views?pageSize=1000&pageNumber=1": _page("views", 1, 1000, 1002, views[:1000]),
+        "/sites/site/views?pageSize=1000&pageNumber=2": _page("views", 2, 1000, 1002, views[1000:]),
+        "/sites/site/workbooks?pageSize=1000&pageNumber=1": _page("workbooks", 1, 1000, 1001, books[:1000]),
+        "/sites/site/workbooks?pageSize=1000&pageNumber=2": _page("workbooks", 2, 1000, 1001, books[1000:]),
+    }
 
 
 def test_capture_joins_late_workbook_and_split_views_before_limiting() -> None:
     """The exact ID and caption both require page two, but the first match is on page one."""
-    site = _large_site()
+    pages = _large_pages()
+    site = Mock(site_id="site", get_json=Mock(side_effect=pages.__getitem__))
     selected, names = oracle.select_views(site, None, 0, ["w1000"])
     assert [v["id"] for v in selected] == ["v999", "v1000", "v1001"]
     assert names["w1000"] == "Book 1000"
-    assert site.get_json.call_args_list == [
-        call(f"/sites/site/{kind}?pageSize=1000&pageNumber={number}")
-        for kind in ("views", "workbooks")
-        for number in (1, 2)
-    ]
-    limited, _ = oracle.select_views(_large_site(), ["book 1000"], 2)
+    assert site.get_json.call_args_list == [call(url) for url in pages]
+    limited, _ = oracle.select_views(site, ["book 1000"], 2)
     assert [v["id"] for v in limited] == ["v999", "v1000"]
 
 
@@ -74,8 +70,8 @@ def test_recovery_finds_a_late_view_and_workbook_on_capped_pages() -> None:
 @pytest.mark.parametrize("defect", ["failed", "duplicate", "empty", "changed-total", "wrong-number", "missing-total"])
 def test_early_match_does_not_excuse_bad_later_page(kind: str, defect: str) -> None:
     """A successful first match must not mask an incomplete inventory, even at limit one."""
-    site = _large_site()
-    pages = list(site.get_json.side_effect)
+    site = Mock(site_id="site")
+    pages = list(_large_pages().values())
     index = 1 if kind == "views" else 3
     last = pages[index]
     rows = last[kind][kind[:-1]]
@@ -99,8 +95,8 @@ def test_early_match_does_not_excuse_bad_later_page(kind: str, defect: str) -> N
 @pytest.mark.parametrize("total", [None, True, 1_000_001])
 def test_capture_refuses_unprovable_or_unbounded_first_page(total: int | None) -> None:
     """A full first page without a usable total is not evidence of completeness."""
-    site = _large_site()
-    first = next(site.get_json.side_effect)
+    site = Mock(site_id="site")
+    first = next(iter(_large_pages().values()))
     if total is None:
         del first["pagination"]["totalAvailable"]
     else:
@@ -110,29 +106,61 @@ def test_capture_refuses_unprovable_or_unbounded_first_page(total: int | None) -
         oracle.list_views(site)
 
 
+@pytest.fixture(name="survey")
+def _survey() -> assess_estate.Site:
+    return assess_estate.Site(
+        {
+            "TABLEAU_SERVER_URL": "https://invalid.example",
+            "TABLEAU_SITE": "site",
+            "TABLEAU_PAT_NAME": "synthetic",
+            "TABLEAU_PAT_SECRET": "synthetic",
+        }
+    )
+
+
 @pytest.mark.parametrize("total", [2, 1001])
-def test_assessment_reports_short_or_over_bound_listing(total: int) -> None:
+def test_assessment_reports_short_or_over_bound_listing(survey: assess_estate.Site, total: int) -> None:
     """Preserve the usage query, accepted prefix and actual failure page under a server cap."""
-    site = Mock(spec=assess_estate.Site)
     path = "/sites/site/views?includeUsageStatistics=true"
-    site.scrub_text.return_value = path
-    site.get_checked.side_effect = [
-        (_page("views", 1, 1, total, [{"id": "v"}]), None),
-        (_page("views", 2, 1, total, []), None),
-    ]
-    rows, error = assess_estate.Site.paged(site, path, "views", "view")
+    pages = [_page("views", 1, 1, total, [{"id": "v"}]), _page("views", 2, 1, total, [])]
+    with patch.object(survey, "_raw", side_effect=[(200, json.dumps(page).encode()) for page in pages]) as fetch:
+        rows, error = survey.paged(path, "views", "view")
     assert rows == [{"id": "v"}]
     failed = 2 if total == 2 else 1
     assert error["page"] == failed and "incomplete" in error["error"]
-    assert site.get_checked.call_args_list == [
-        call(f"{path}&pageSize=1000&pageNumber={i}") for i in range(1, failed + 1)
+    assert [c.args[1] for c in fetch.call_args_list] == [
+        f"{path}&pageSize=1000&pageNumber={i}" for i in range(1, failed + 1)
     ]
 
 
-def test_assessment_follows_total_only_pages() -> None:
+def test_assessment_follows_total_only_pages(survey: assess_estate.Site) -> None:
     """A legacy survey response can omit both page number and page size."""
-    site = Mock(spec=assess_estate.Site)
-    site.get_checked.side_effect = [
-        ({"pagination": {"totalAvailable": 2}, "users": {"user": {"id": user}}}, None) for user in ("a", "b")
-    ]
-    assert assess_estate.Site.paged(site, "/groups/g/users", "users", "user") == ([{"id": "a"}, {"id": "b"}], None)
+    pages = [{"pagination": {"totalAvailable": 2}, "users": {"user": {"id": user}}} for user in ("a", "b")]
+    with patch.object(survey, "_raw", side_effect=[(200, json.dumps(page).encode()) for page in pages]):
+        assert survey.paged("/groups/g/users", "users", "user") == ([{"id": "a"}, {"id": "b"}], None)
+
+
+def test_duplicate_total_is_rejected_at_decode_not_overwritten(survey: assess_estate.Site) -> None:
+    """Both readers must see the conflicting fields before JSON turns them into one."""
+    first = b'{"views":{"view":[{"id":"a"}]},"pagination":{"pageNumber":1,"pageSize":1,"totalAvailable":2}}'
+    last = (
+        b'{"views":{"view":[{"id":"b"}]},"pagination":{"pageNumber":2,"pageSize":1,'
+        b'"totalAvailable":3,"totalAvailable":2}}'
+    )
+    capture = Mock()
+    capture.retry.max_attempts = 1
+    capture._request.return_value = (200, last, {})  # pylint: disable=protected-access
+    with pytest.raises(ValueError, match="duplicate REST response field"):
+        oracle.TableauSession.get_json(capture, "/views")
+    with patch.object(survey, "_raw", side_effect=[(200, first), (200, last)]):
+        rows, error = survey.paged("/views", "views", "view")
+    assert rows == [{"id": "a"}] and error["page"] == 2 and error["error"] == "invalid inventory JSON"
+
+
+def test_unbound_view_is_not_a_confirmed_nonmatch() -> None:
+    """A later orphan must not disappear behind a filter or limit."""
+    pages = _large_pages()
+    del pages["/sites/site/views?pageSize=1000&pageNumber=2"]["views"]["view"][0]["workbook"]
+    site = Mock(site_id="site", get_json=Mock(side_effect=pages.__getitem__))
+    with pytest.raises(ValueError, match="cannot be matched"):
+        oracle.select_views(site, None, 1, ["w0"])

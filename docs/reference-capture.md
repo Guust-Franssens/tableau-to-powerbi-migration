@@ -105,8 +105,9 @@ python scripts/capture_tableau_oracle.py --out _oracle --images \
 
 Capture and recovery read all visible view and workbook pages before exporting. Capture applies
 `--workbook-id` and `--workbook` filters first, then `--limit` in server order. A limit does not
-reduce inventory requests. Failed pages, repeated IDs, inconsistent counts or more than 1,000
-pages per listing stop capture rather than silently dropping views. The two listings are not an
+reduce inventory requests. Failed pages, repeated IDs or JSON fields, inconsistent counts, views
+without a matching workbook, or more than 1,000 pages per listing stop capture rather than
+silently dropping views. The two listings are not an
 atomic snapshot and cannot reveal items the signed-in user cannot see.
 
 `--workers N` overlaps selected views in a bounded pool inside that **one invocation** and that **one
