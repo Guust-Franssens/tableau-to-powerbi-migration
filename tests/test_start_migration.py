@@ -302,10 +302,24 @@ def _script_name(command: list[str]) -> str:
     return next(Path(part).name for part in command if part.endswith(".py"))
 
 
-class _Pipeline:
-    catalog_sql = ""
-    secondary_degradation = False
+def _mutate_assessment(monkeypatch: pytest.MonkeyPatch, sql: str, *, secondary: bool = False) -> None:
+    original = _write_assessment
 
+    def write(out: Path, **kwargs) -> None:
+        original(out, **kwargs)
+        with closing(sqlite3.connect(out / "estate.db")) as connection:
+            connection.executescript(sql)
+        if secondary:
+            path = out / "assessment.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            document["degraded"] = document["summary"]["degraded"] = True
+            document["listing_errors"] = [{"listing": "structure", "severity": "secondary"}]
+            path.write_text(json.dumps(document), encoding="utf-8")
+
+    monkeypatch.setattr(sys.modules[__name__], "_write_assessment", write)
+
+
+class _Pipeline:
     def __init__(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -458,14 +472,6 @@ class _Pipeline:
                 primary_degradation=self.primary_degradation,
                 empty_project_luid=self.empty_project_luid,
             )
-            if self.catalog_sql:
-                with closing(sqlite3.connect(output / "estate.db")) as connection:
-                    connection.executescript(self.catalog_sql)
-            if self.secondary_degradation:
-                document = json.loads((output / "assessment.json").read_text(encoding="utf-8"))
-                document["degraded"] = document["summary"]["degraded"] = True
-                document["listing_errors"] = [{"listing": "structure", "severity": "secondary"}]
-                (output / "assessment.json").write_text(json.dumps(document), encoding="utf-8")
             if self.inconsistent_assessment:
                 document = json.loads((output / "assessment.json").read_text(encoding="utf-8"))
                 document["summary"]["workbooks_total"] = 0
@@ -928,7 +934,7 @@ def test_project_only_scope_keeps_standalone_project_datasource_selection(monkey
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys, survey=survey)
     if standalone:
         survey["required_datasources"] = []
-        pipeline.catalog_sql = f"DELETE FROM dependency; UPDATE datasource SET project_luid = '{PROJECT}'"
+        _mutate_assessment(monkeypatch, f"DELETE FROM dependency; UPDATE datasource SET project_luid = '{PROJECT}'")
 
     code = frontdoor.main(["--project", PROJECT])
 
@@ -939,23 +945,31 @@ def test_project_only_scope_keeps_standalone_project_datasource_selection(monkey
     assert "--workbook-id" not in harvest_command
 
 
+_MISSING_OWNER = f"UPDATE workbook SET project_luid = NULL WHERE luid = '{EXTRA_WORKBOOK}';"
+_UNNAMED_WORKBOOK = f"UPDATE workbook SET name = NULL WHERE luid = '{EXTRA_WORKBOOK}'"
+_UNNAMED_PROJECT = f"UPDATE project SET name = NULL WHERE luid = '{OTHER_PROJECT}'"
+
+
 @pytest.mark.parametrize(
-    ("selectors", "gap"),
+    ("selectors", "sql"),
     [
-        (["--workbook", WORKBOOK], False),
-        (["--workbook", WORKBOOK], True),
-        (["--workbook", "finance"], True),
-        (["--project", PROJECT, "--workbook", WORKBOOK], True),
+        (["--workbook", WORKBOOK], ""),
+        (["--workbook", WORKBOOK], _MISSING_OWNER),
+        (["--workbook", "finance"], _MISSING_OWNER),
+        (["--workbook", WORKBOOK], _UNNAMED_WORKBOOK),
+        (["--workbook", WORKBOOK], _UNNAMED_PROJECT),
+        (["--workbook", WORKBOOK], f"UPDATE workbook SET name = '  ' WHERE luid = '{EXTRA_WORKBOOK}'"),
+        (
+            ["--project", PROJECT, "--workbook", WORKBOOK],
+            _MISSING_OWNER + f"UPDATE workbook SET name = '{WORKBOOK}' WHERE luid = '{EXTRA_WORKBOOK}'",
+        ),
     ],
 )
-def test_workbook_scope_uses_exact_survey_and_catalog_selection(monkeypatch, tmp_path, capsys, selectors, gap):
-    """Only unrelated project membership may be unknown, and the parent must disclose that gap."""
-    pipeline = _Pipeline(monkeypatch, tmp_path, capsys, extra_workbook_project=PROJECT)
-    if gap:
-        pipeline.catalog_sql = f"UPDATE workbook SET project_luid = NULL WHERE luid = '{EXTRA_WORKBOOK}';"
-    if "--project" in selectors:
-        pipeline.catalog_sql += f"UPDATE workbook SET name = '{WORKBOOK}' WHERE luid = '{EXTRA_WORKBOOK}'"
-        pipeline.secondary_degradation = True
+def test_workbook_scope_uses_exact_survey_and_catalog_selection(monkeypatch, tmp_path, capsys, selectors, sql):
+    """Unrelated gaps must be disclosed without changing the exact harvest selection."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys, extra_workbook_project=OTHER_PROJECT)
+    secondary = "--project" in selectors
+    _mutate_assessment(monkeypatch, sql, secondary=secondary)
 
     code = frontdoor.main(selectors)
 
@@ -964,9 +978,49 @@ def test_workbook_scope_uses_exact_survey_and_catalog_selection(monkeypatch, tmp
     harvest_command = next(cmd for cmd in pipeline.commands if _script_name(cmd) == "harvest_estate_assets.py")
     assert harvest_command[harvest_command.index("--db") + 2 :] == ["--workbook-id", WORKBOOK]
     detail = next(line.split(" out=")[0] for line in out.splitlines() if "assessment - OK exit=0" in line)
-    assert ("incomplete catalog: unrelated workbook project_luid missing" in detail) is gap
-    assert ("secondary assessment degradation" in detail) is pipeline.secondary_degradation
-    assert all(value not in detail for value in (WORKBOOK, EXTRA_WORKBOOK, "Finance", "Extra workbook"))
+    assert detail.count("incomplete catalog") == int(bool(sql))
+    assert ("secondary assessment degradation" in detail) is secondary
+    assert all(value not in detail for value in (WORKBOOK, EXTRA_WORKBOOK, OTHER_PROJECT, "Finance", "Extra workbook"))
+
+
+@pytest.mark.parametrize(
+    ("selectors", "sql"),
+    [
+        (["--workbook", "Finance"], _UNNAMED_WORKBOOK),
+        (["--project", "Finance", "--workbook", WORKBOOK], _UNNAMED_PROJECT),
+        (["--workbook", WORKBOOK], f"UPDATE workbook SET name = NULL WHERE luid = '{WORKBOOK}'"),
+        (["--workbook", WORKBOOK], f"UPDATE project SET name = NULL WHERE luid = '{PROJECT}'"),
+        (["--workbook", WORKBOOK], f"UPDATE workbook SET name = x'41' WHERE luid = '{EXTRA_WORKBOOK}'"),
+    ],
+)
+def test_required_catalog_names_stop_before_harvest(monkeypatch, tmp_path, capsys, selectors, sql):
+    """Name lookups need all candidates; exact IDs still need the selected names and valid text types."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys, extra_workbook_project=OTHER_PROJECT)
+    _mutate_assessment(monkeypatch, sql)
+
+    assert frontdoor.main(selectors) == 3
+
+    out, _err = _captured(capsys, pipeline)
+    assert [_script_name(command) for command in pipeline.commands] == ["run_engine_survey.py", "assess_estate.py"]
+    assert "is missing a valid name" in out
+
+
+def test_project_scope_cannot_exclude_unplaced_standalone_datasource(monkeypatch, tmp_path, capsys):
+    """An unlinked source could belong to the requested project even without a survey dependency."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
+    _mutate_assessment(
+        monkeypatch,
+        "INSERT INTO datasource (luid, name, project_luid) VALUES ('extra', 'Standalone', NULL)",
+        secondary=True,
+    )
+
+    assert frontdoor.main(["--project", PROJECT]) == 3
+
+    out, _err = _captured(capsys, pipeline)
+    assert [_script_name(command) for command in pipeline.commands] == ["run_engine_survey.py", "assess_estate.py"]
+    detail = next(line.split(" out=")[0] for line in out.splitlines() if "assessment - CANNOT_ESTABLISH exit=0" in line)
+    assert "datasource is missing a valid project_luid" in detail
+    assert "secondary assessment degradation" in detail
 
 
 @pytest.mark.parametrize(
@@ -985,7 +1039,7 @@ def test_workbook_scope_uses_exact_survey_and_catalog_selection(monkeypatch, tmp
 def test_incomplete_workbook_scope_stops_before_harvest(monkeypatch, tmp_path, capsys, sql, reason):
     """The assessment child succeeded, but its catalog cannot support the requested workbook."""
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
-    pipeline.catalog_sql = sql
+    _mutate_assessment(monkeypatch, sql)
 
     assert frontdoor.main(["--workbook", "Finance"]) == 3
 
@@ -1001,7 +1055,7 @@ def test_catalog_member_missing_from_survey_blocks_broad_scope(monkeypatch, tmp_
     """The site needs every workbook, and an unknown owner might belong to the requested project."""
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys, extra_workbook_project=PROJECT)
     if selectors:
-        pipeline.catalog_sql = f"UPDATE workbook SET project_luid = NULL WHERE luid = '{EXTRA_WORKBOOK}'"
+        _mutate_assessment(monkeypatch, _MISSING_OWNER)
 
     assert frontdoor.main(selectors) == 3
 
