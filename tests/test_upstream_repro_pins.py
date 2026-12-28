@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,8 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
+from check_field_bindings import FieldRef, parse_model, resolve_reference  # noqa: E402  # pylint: disable=wrong-import-position
+from check_stub_measures import strip_comments  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXTURES = REPO / "fixtures" / "upstream-repros"
 RUN_ROOT = REPO / ".pytest_cache" / "upstream-repro-pins"
@@ -118,6 +121,16 @@ def _model_root(slug: str) -> Path:
     return next((run_root / "pbip" / slug).glob("*.SemanticModel"))
 
 
+def _bound_model_root(slug: str) -> Path:
+    """The model the report actually binds: a relative sibling `byPath`, with no glob fallback."""
+    report = _run_engine_once()["root"] / "pbip" / slug / f"{slug}.Report"
+    target = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]["path"]
+    assert re.fullmatch(r"\.\./[^/\\]+\.SemanticModel", target), f"expected a relative sibling byPath, got {target!r}"
+    model = report.parent / target[3:]
+    assert (model / "definition.pbism").is_file(), f"byPath {target!r} does not name an emitted model"
+    return model
+
+
 def _model_table_text(slug: str, table_name: str) -> str:
     return (_model_root(slug) / "definition" / "tables" / f"{table_name}.tmdl").read_text(encoding="utf-8")
 
@@ -211,7 +224,7 @@ def test_issue_166_pins_negative_custom_sql_binding_shape() -> None:
 
 
 @requires_engine
-def test_issue_171_pins_static_measure_names_without_dimension_stays_deferred() -> None:
+def test_issue_171_pins_static_measure_names_without_dimension_stays_deferred(tmp_path: Path) -> None:
     """Deferral pin: the fixture is a static Measure Names bar chart with no dimension.
 
     Its `Select Measure` parameter only feeds `Selected Measure Value`, which is not on the sheet, so
@@ -246,4 +259,31 @@ def test_issue_171_pins_static_measure_names_without_dimension_stays_deferred() 
         "#171",
         "no field-parameter table is inferred for a parameter that drives nothing on the sheet",
         "this failing may mean upstream now infers a parameter link the sheet does not have; compare with Tableau",
+    )
+    fields = visuals[0]["query"]["queryState"]["Values"]["projections"]
+    assert [projection["field"]["Column"] for projection in fields] == [
+        {"Expression": {"SourceRef": {"Entity": "Select Measure"}}, "Property": "Select Measure"}
+    ], _pin_message(
+        "#171",
+        "the surviving slicer is bound to the original parameter column",
+        "inspect the shipped slicer's binding rather than assuming it still works",
+    )
+    # The field reader expects lowercase keywords and does not lex DAX comments.
+    selector = _bound_model_root(slug) / "definition" / "tables" / "Select Measure.tmdl"
+    table = strip_comments(selector.read_text(encoding="utf-8"))
+    assert "/*" not in table, "unverified block comment in the generated selector table"
+    table = re.sub(
+        r"^([ \t]*)(table|column|measure|hierarchy|level)\b",
+        lambda match: match[1] + match[2].lower(),
+        table,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+    (tmp_path / "parameter.tmdl").write_text(table, encoding="utf-8")
+    column = fields[0]["field"]["Column"]
+    reference = FieldRef("Column", column["Expression"]["SourceRef"]["Entity"], column["Property"], selector)
+    finding = resolve_reference(parse_model(tmp_path), reference)
+    assert finding["status"] == "resolved", _pin_message(
+        "#171",
+        f"the slicer's table and column resolve exactly in the report's bound model (got {finding['status']})",
+        "inspect the model target rather than trusting the serialized report reference alone",
     )

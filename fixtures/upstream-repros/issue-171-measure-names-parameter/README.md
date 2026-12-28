@@ -1,4 +1,4 @@
-# Issue #171: static `:Measure Names` bar chart with an unused parameter
+# Yarbrdab000/tableau-fabric-skills#171: static `:Measure Names` bar chart with an unused parameter
 
 Upstream: https://github.com/Yarbrdab000/tableau-fabric-skills/issues/171
 
