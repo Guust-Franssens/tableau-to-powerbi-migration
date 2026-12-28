@@ -1692,8 +1692,13 @@ def _validated_error(error: object) -> None:
         _require(_is_count(error["http_status"]) and (error["http_status"] == 0 or 100 <= error["http_status"] <= 599))
 
 
-def _validated_inventory_facts(facts: object) -> None:
-    _require(type(facts) is dict and facts.keys() == prov.INVENTORY_RAW_FACT_KEYS)
+def _validated_inventory_facts(facts: object, *, catalog: bool = False) -> None:
+    _require(type(facts) is dict)
+    keys = prov.INVENTORY_RAW_FACT_KEYS
+    if "pages_read" in facts:
+        _require(not catalog and _is_count(facts["pages_read"]))
+        keys = keys | {"pages_read"}
+    _require(facts.keys() == keys)
     for key in ("returned_count", "requested_page_size", "invalid_fields"):
         _require(_is_count(facts[key]))
     _require(facts["requested_page_size"] == prov.INVENTORY_PAGE_SIZE)
@@ -1826,7 +1831,7 @@ def _validated_dependency_acquisition(row: dict) -> None:
     )
     _require(type(acquired["visible"]) is bool)
     if acquired["catalog"] is not None:
-        _validated_inventory_facts(acquired["catalog"])
+        _validated_inventory_facts(acquired["catalog"], catalog=True)
     for key in ("candidate_luid_sha256", "candidate_sha256", "detail_sha256"):
         if acquired[key] is not None:
             _digest(acquired[key])

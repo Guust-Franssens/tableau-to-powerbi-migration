@@ -420,12 +420,15 @@ class RecordingSite(prov.TableauLookup):
             return 200, payload
         if self._inventory_error is not None:
             raise self._inventory_error
-        if self._inventory_status != 200:
-            return self._inventory_status, b"{}"
-        if self._inventory_document is not ...:
-            document = self._inventory_document
-            return 200, document if isinstance(document, bytes) else json.dumps(document).encode()
-        return 200, json.dumps({"workbooks": {"workbook": self._site_workbooks}}).encode()
+        document = self._inventory_document
+        if isinstance(document, tuple):
+            number = int(parse_qs(urlsplit(path).query).get("pageNumber", ["1"])[0])
+            document = document[number - 1]
+        if isinstance(document, int):
+            return document, b"private-response"
+        if document is ...:
+            document = {"workbooks": {"workbook": self._site_workbooks}}
+        return self._inventory_status, document if isinstance(document, bytes) else json.dumps(document).encode()
 
     def count(self, kind: str) -> int:
         """How many times the site was asked for ``signin`` / ``signout`` / ``inventory`` / ``content``."""
@@ -1115,7 +1118,7 @@ def test_production_sign_in_refusal_needs_no_inapplicable_inventory_or_cleanup(t
     assert not reporter.operations("inventory") and not reporter.operations("sign-out")
 
 
-# ------------------------------------------------ single-page completeness (issue #576)
+# ------------------------------------------------ inventory completeness (#576, #899)
 
 
 def _inventory_page(row_count: int, pagination: object = ...) -> dict:
@@ -1128,6 +1131,112 @@ def _inventory_page(row_count: int, pagination: object = ...) -> dict:
     if pagination is not ...:
         document["pagination"] = pagination
     return document
+
+
+def inventory_pages(total: int) -> tuple[dict, ...]:
+    """Fictitious Tableau pages with globally distinct IDs and a known total."""
+    rows = _inventory_page(total)["workbooks"]["workbook"]
+    return tuple(
+        {
+            "pagination": {"pageNumber": str(number), "pageSize": "1000", "totalAvailable": str(total)},
+            "workbooks": {"workbook": rows[start : start + 1000]},
+        }
+        for number, start in enumerate(range(0, total, 1000), 1)
+    )
+
+
+@pytest.mark.parametrize("total,numbers", [(1001, [1, 2]), (2000, [1, 2]), (2001, [1, 2, 3])])
+def test_inventory_walk_is_cached_but_current_workbook_walks_again(total: int, numbers: list[int]) -> None:
+    """A fresh lookup must see later-page changes without corrupting the cached listing."""
+    pages = inventory_pages(total)
+    site = RecordingSite(LIVE_ENV, inventory_document=pages)
+    rows = site.workbooks()
+    assert [row["id"] for row in rows] == [_fixture_luid(i) for i in range(total)]
+    assert site.workbooks() is rows
+    facts = site.inventory_completeness.facts()
+    assert facts == {
+        "returned_count": total,
+        "requested_page_size": 1000,
+        "page_size": 1000,
+        "total_available": total,
+        "page_number": len(numbers),
+        "pages_read": len(numbers),
+        "invalid_fields": 0,
+    }
+    assert site.inventory_completeness.status == "complete"
+    target = _fixture_luid(total - 1)
+    current = site.current_workbook(f"{target}_Fixture")
+    assert current["inventory"] == facts and current["candidate_count"] == current["luid_count"] == 1
+    assert current["workbook_luid_sha256"] == prov.workbook_luid_digest(target)
+    assert [parse_qs(urlsplit(path).query) for _, path in site.calls] == [
+        {"pageSize": ["1000"], "pageNumber": [str(number)]} for number in numbers * 2
+    ]
+    pages[-1]["pagination"]["totalAvailable"] = total + 1
+    assert site.current_workbook(f"{target}_Fixture") is None
+    assert site.workbooks() is rows and site.inventory_completeness.facts() == facts
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["number", "size", "missing-total", "short", "extra", "duplicate", "repeated", "http", "limit"],
+)
+def test_broken_inventory_walk_latches_failure_without_partial_rows(defect: str) -> None:
+    """Every input must see one failed listing, never a partial cache or another attempt."""
+    first, last = inventory_pages(1002)
+    rows = last["workbooks"]["workbook"]
+    if defect == "number":
+        last["pagination"]["pageNumber"] = 3
+    elif defect == "size":
+        last["pagination"]["pageSize"] = 2
+    elif defect == "missing-total":
+        del last["pagination"]["totalAvailable"]
+    elif defect == "short":
+        rows.pop()
+    elif defect == "extra":
+        rows.append({"id": "unexpected"})
+    elif defect == "duplicate":
+        rows[1]["id"] = _fixture_luid(10).upper()
+    elif defect == "repeated":
+        last = first
+    elif defect == "http":
+        last = 503
+    elif defect == "limit":
+        first["pagination"]["totalAvailable"] = 1_000_001
+    site = RecordingSite(LIVE_ENV, inventory_document=(first, last))
+    site.reporter = RecordingReporter()
+    for _ in range(2):
+        with pytest.raises(RuntimeError if defect == "http" else ValueError):
+            site.workbooks()
+    assert site.count("inventory") == (1 if defect == "limit" else 2)
+    assert site.inventory_completeness is None and site.reporter.kinds() == ["inventory-failed"]
+
+
+@pytest.mark.parametrize("invalid", ["  ", None, 123, "ABC"])
+def test_invalid_single_page_identity_refuses_the_whole_listing(invalid: object) -> None:
+    """ID uniqueness, not display name uniqueness or GUID syntax, governs completeness."""
+    site = RecordingSite(LIVE_ENV, workbooks=[{"id": "abc", "name": "One"}, {"id": invalid, "name": "Two"}])
+    with pytest.raises(ValueError):
+        site.workbooks()
+    assert site.inventory_completeness is None
+    namesakes = [{"id": "abc", "name": "Same"}, {"id": "xyz", "name": "Same"}]
+    assert RecordingSite(LIVE_ENV, workbooks=namesakes).workbooks() == namesakes
+
+
+def test_inventory_cancellation_between_requests_stops_before_page_two(monkeypatch) -> None:
+    """Cancellation after a good first response must prevent the next network call."""
+    site = RecordingSite(LIVE_ENV, inventory_document=inventory_pages(1001))
+    site.reporter = RecordingReporter()
+    request = site._call  # pylint: disable=protected-access
+
+    def cancel_after_response(*args, **kwargs) -> tuple[int, bytes]:
+        response = request(*args, **kwargs)
+        site.reporter.cancelled = True
+        return response
+
+    monkeypatch.setattr(site, "_call", cancel_after_response)
+    with pytest.raises(RuntimeError, match="^cancelled$"):
+        site.workbooks()
+    assert site.count("inventory") == 1 and site.inventory_completeness is None
 
 
 def _build_inventory_page(tmp_path: Path, monkeypatch, row_count: int, pagination: object = ...) -> tuple:
@@ -1188,6 +1297,9 @@ def test_one_inventory_page_settles_completeness_within_the_call_budget(
 ) -> None:
     """Only a complete first page lets an absent LUID read as local-only; anything else is a finding."""
     site, result = _build_inventory_page(tmp_path, monkeypatch, row_count, pagination)
+    assert [parse_qs(urlsplit(path).query) for _, path in site.calls if "/workbooks?" in path] == [
+        {"pageSize": ["1000"], "pageNumber": ["1"]}
+    ]
     assert result["phase"] == {"status": "partial" if errors else "success", "errors": errors}
     assert prov.is_success(result) is not errors
     note = prov.INCOMPLETE_INVENTORY_NOTE if errors else prov.NO_ORIGIN_NOTE
@@ -1810,7 +1922,12 @@ def test_published_real_producer_messages_reconcile_with_supervisor(tmp_path: Pa
     import run_estate as estate  # pylint: disable=import-outside-toplevel
 
     path, site = _published_setup(tmp_path, monkeypatch)
-    if case == "ambiguous":
+    if case == "resolved":
+        pages = inventory_pages(1001)
+        pages[0]["workbooks"]["workbook"] = [{"id": _fixture_luid(i)} for i in range(1001, 2001)]
+        pages[1]["workbooks"]["workbook"] = [{"id": P_WORKBOOK, "name": "Consumer"}]
+        site._inventory_document = pages  # pylint: disable=protected-access
+    elif case == "ambiguous":
         site.catalog["datasources"]["datasource"] *= 2
         site.catalog["pagination"]["totalAvailable"] = 2
     elif case == "cannot_establish":
@@ -1825,7 +1942,10 @@ def test_published_real_producer_messages_reconcile_with_supervisor(tmp_path: Pa
     assert supervisor.checkpoints[0]["published_occurrences"] == [
         {"source_ordinal": 1, "published_key_sha256": hashlib.sha256(b'"site/salesfeed"').hexdigest()}
     ]
-    assert "published_occurrences" not in json.dumps(result)
+    assert "published_occurrences" not in json.dumps(result) and "pages_read" not in json.dumps(result)
+    if case == "resolved":
+        assert site.count("inventory") == 4
+        assert supervisor.inventory.returned_count == 1001
 
 
 class PublishedMessages(list[dict]):

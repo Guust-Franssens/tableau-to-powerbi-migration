@@ -5612,7 +5612,8 @@ def _assert_protocol_refused(run: tuple[int, dict, Path], total: int) -> None:
         (1, ..., "success", None),
         (999, ..., "success", None),
         (1000, {"pageNumber": "1", "pageSize": "1000", "totalAvailable": "1000"}, "success", None),
-        (1000, {"pageNumber": "1", "pageSize": "1000", "totalAvailable": "1001"}, "partial", "inventory-truncated"),
+        (1001, ..., "success", None),
+        (1000, {"pageNumber": "1", "pageSize": "1000", "totalAvailable": "1001"}, "partial", "inventory-failed"),
         (1, {"pageNumber": "1", "pageSize": "1000", "totalAvailable": "2"}, "partial", "inventory-truncated"),
         (1000, ..., "partial", "inventory-cannot-establish"),
         (1, {"totalAvailable": True}, "partial", "inventory-cannot-establish"),
@@ -5623,7 +5624,8 @@ def _assert_protocol_refused(run: tuple[int, dict, Path], total: int) -> None:
         "one",
         "999",
         "full-proven",
-        "full-truncated",
+        "second-page-match",
+        "repeated-first-page",
         "short-truncated",
         "full-ambiguous",
         "malformed",
@@ -5639,9 +5641,13 @@ def test_real_inventory_result_publishes_once_and_binds_later_phases(
     source.mkdir()
     original = b"<workbook />"
     (source / "unit.twb").write_bytes(original)
-    document = fixtures._inventory_page(row_count or 0, pagination)
-    if row_count:
-        document["workbooks"]["workbook"][0]["name"] = "unit"
+    if row_count == 1001:
+        document = fixtures.inventory_pages(row_count)
+        document[1]["workbooks"]["workbook"][0]["name"] = "unit"
+    else:
+        document = fixtures._inventory_page(row_count or 0, pagination)
+        if row_count:
+            document["workbooks"]["workbook"][0]["name"] = "unit"
     site = fixtures._install(monkeypatch, fixtures.RecordingSite(fixtures.LIVE_ENV, inventory_document=document))
     reporter = fixtures.RecordingReporter()
     result = fixtures.prov.build(source, fixtures.LIVE_ENV if row_count is not None else {}, reporter)
@@ -5652,11 +5658,16 @@ def test_real_inventory_result_publishes_once_and_binds_later_phases(
 
     assert artifact == result, "PAGINATION_PROTOCOL_RESULT: the typed result was replaced or lost"
     assert artifact["phase"]["status"] == status
-    assert [error["code"] for error in artifact["phase"]["errors"]] == ([error_code] if error_code else [])
+    expected_errors = [error_code] if error_code else []
+    if error_code == "inventory-failed":
+        expected_errors.append("live-lookup-failed")
+    assert [error["code"] for error in artifact["phase"]["errors"]] == expected_errors
     assert artifact["input_count"] == len(artifact["inputs"]) == 1
     assert artifact["inputs"][0]["input"]["sha256"] == hashlib.sha256(original).hexdigest()
-    assert site.count("inventory") == int(row_count is not None)
-    assert site.count("content") == int(bool(row_count))
+    assert site.count("inventory") == (
+        2 if row_count == 1001 or error_code == "inventory-failed" else int(row_count is not None)
+    )
+    assert site.count("content") == int(bool(row_count) and error_code != "inventory-failed")
     assert not list(out.glob("source-provenance.json.*.tmp"))
     phases = set(_phase_names(out))
     if error_code:

@@ -133,6 +133,8 @@ def test_raw_inventory_facts_are_numeric_bounded_and_never_coerced(field: str, v
         {"returned_count": None},
         {"invalid_fields": 4},
         {"invalid_fields": 1, "page_number": 1, "page_size": 1000, "total_available": 1000},
+        {"pages_read": True},
+        {"pages_read": None},
         {"requested_page_size": 999},
         {"url": "https://private.invalid"},
     ],
@@ -168,6 +170,30 @@ def test_parent_classifies_at_the_raw_event_before_any_result(changes: dict, exp
     state.accept(_facts(**changes))
     assert state.inventory.status == expected, "PARENT_RAW_EVENT_CLASSIFICATION"
     assert state.snapshot is None and state.terminal is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"pages_read": 1},
+        {"page_number": 1},
+        {"page_size": None},
+        {"total_available": None},
+        {"total_available": 1002},
+        {"page_number": 3, "pages_read": 3},
+        {"page_number": 1001, "pages_read": 1001, "total_available": 1_000_001, "returned_count": 1_000_001},
+    ],
+)
+def test_parent_cannot_certify_inconsistent_aggregate_counts(changes: dict) -> None:
+    """Reject inconsistent wire facts even when the worker claims every page arrived."""
+    state = _inventory_started()
+    message = _facts(returned_count=1001, page_number=2, page_size=1000, total_available=1001, pages_read=2)
+    message["facts"].update(changes)
+    try:
+        state.accept(message)
+    except estate.ProvenanceProtocolError:
+        return
+    assert state.inventory.status != "complete"
 
 
 @pytest.mark.parametrize("code", [estate.PROVENANCE_DEADLINE_CODE, estate.PROVENANCE_CRASH_CODE])
