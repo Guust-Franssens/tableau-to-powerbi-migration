@@ -98,6 +98,7 @@ from _desktop_actions import (
     ActionResult,
     CompletionResult,
     DesktopActionError,
+    DirectQuery,
     PartitionSnapshot,
     _scope_reads,
     check_automatic_source_scope,
@@ -1433,6 +1434,19 @@ def _ui_refresh_locked(
         return _ui_refresh_steps(context, cache, args, deadline, progress)
 
 
+def _preflight_hint(exc: DesktopActionError) -> None:
+    """Explain only recognized structural refusals, never interpreting model or driver text."""
+    if exc.reason == "unresolved_argument":
+        decision = "Ask the model owner to check whether the trusted emission defines an allowed shared text literal."
+    elif exc.reason == "connector_options":
+        decision = "Keep the requested options and escalate this unsupported verification route; role unverified."
+    elif isinstance(exc.reason, DirectQuery):
+        decision = "Request separate DirectQuery verification; Import is not proof."
+    else:
+        return
+    print(f"  next   : No Refresh, canaries or Save; data unvalidated. {decision}")
+
+
 def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-branches,too-many-locals,too-many-statements
     context: UIRefreshContext,
     cache: Path,
@@ -1461,6 +1475,8 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
         check_baseline(baseline)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         print(f"REFRESH: UI_PREFLIGHT_REFUSED ({type(exc).__name__}: {exc})")
+        if isinstance(exc, DesktopActionError):
+            _preflight_hint(exc)
         return 2
 
     try:
