@@ -27,7 +27,8 @@ for the routes linked from `docs/INDEX.md`.
    substitute for its package, source, data-access and binding authorities. The
    [final package consumer](#final-package-start_ready-562-622) now consumes those authorities:
    ordinary reference `READY` or engine-earned `NOT_APPLICABLE` is not final package `START_READY`
-   or permission to dispatch that package.
+   or permission to dispatch that package. For a package already admitted and edited in place, see
+   [resuming package review](#resuming-package-review).
 3. **Fidelity claims require comparison, not just readiness.** Claims are limited to the accepted
    evidence's capabilities and provider ceiling for each relevant page/state, plus the actual
    comparison and remaining validation obligations. Reference `READY`, even at validation grade,
@@ -184,6 +185,33 @@ round-1 review of PR #428 measured it returning exit **0** on a bundle whose own
 and a dispatch decision reading that exit code would launch an agent to build blind — the exact
 outcome this exists to prevent, delivered by a flag. Advisory consumers read `--json -`, whose `status`
 always carries the true verdict.
+
+### Resuming package review
+
+**First package dispatch requires current `START_READY` and process exit 0.** A later integrity
+refusal still stands. To resume, the operator must know the original check returned both before
+authoring for this same run, exact package roots, provider/consumer cohort, unit, v2 brief and
+original seal. Never infer admission from run status, redacted JSON, a stored flag or a new
+receipt. Unknown or different admission is a human stop.
+
+This guidance applies **only** to `package_file_digest_mismatch` and/or `package_file_undeclared`
+from intentional `fabric/` edits or retained repair evidence. Privately reconcile **every** path
+and hash across the cohort against the preserved original seal, not just the possibly truncated
+tamper listing. Check the owner's before/after hashes and replay records. Confirm protected inputs
+(brief, source, data, references and other non-working files) are unchanged. **Stop for a human**
+on any missing or unreadable file, damaged or changed manifest, unexplained change, altered
+protected input or other failure. Do not rerun the engine, reseal or delete evidence.
+
+Preserve any dirty Desktop session and stop for a human; do not reload, save or discard it.
+Disk hashes do not establish live state. Once reconciled and all human stops resolved, record
+the human's inspection approval and scope privately **outside the package**, tied to the original
+admission and the exact current paths and hashes. Any further change voids that review; no tool
+verifies intent or the note.
+
+Hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
+inspection, not a new entry check. Inspection neither grants `START_READY` nor establishes
+receipt acceptance, numeric parity, `COMPLETE` or promotion. Retained extra files still block
+exact namespace checks. DAX and refresh rules are unchanged.
 
 ---
 
