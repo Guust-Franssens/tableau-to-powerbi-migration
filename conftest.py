@@ -241,7 +241,7 @@ EXPECTED_ENGINE_SKIP_REASONS_BY_NODEID: dict[str, str] = {
     "tests/test_upstream_repro_pins.py::test_issue_168_pins_partial_dispatcher_with_disclosure": (
         "deterministic tier not installed"
     ),
-    "tests/test_upstream_repro_pins.py::test_issue_171_pins_partial_measure_names_parameter_gap": (
+    "tests/test_upstream_repro_pins.py::test_issue_171_pins_static_measure_names_without_dimension_stays_deferred": (
         "deterministic tier not installed"
     ),
 }

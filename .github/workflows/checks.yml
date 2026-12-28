@@ -102,8 +102,8 @@ jobs:
   engine-integration:
     runs-on: ubuntu-latest
     env:
-      EXPECTED_ENGINE_VERSION: '2.356.0'
-      PINNED_ENGINE_REF: '962d16cfe6f711622d419a567f992da8d90c8781'
+      EXPECTED_ENGINE_VERSION: '2.454.0'
+      PINNED_ENGINE_REF: 'e5a8a5c4aadcde2fd7b05c7780ffcf08e0c39d2a'
     steps:
       - uses: actions/checkout@v4
 

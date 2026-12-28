@@ -10,6 +10,7 @@ import sys
 import warnings
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 
@@ -22,7 +23,7 @@ import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXTURES = REPO / "fixtures" / "upstream-repros"
 RUN_ROOT = REPO / ".pytest_cache" / "upstream-repro-pins"
-PINNED_ENGINE_VERSION = "2.368.0"
+PINNED_ENGINE_VERSION = "2.454.0"
 SIMULATE_ENGINE_ABSENT = "T2P_SIMULATE_ENGINE_ABSENT_FOR_TESTS"
 
 _ENGINE_RUN: dict[str, Any] | None = None
@@ -210,25 +211,39 @@ def test_issue_166_pins_negative_custom_sql_binding_shape() -> None:
 
 
 @requires_engine
-def test_issue_171_pins_partial_measure_names_parameter_gap() -> None:
-    """Partial-gap pin: generated field-parameter support should make this fail for review."""
-    slug = "issue-171-measure-names-parameter"
-    measures = _model_table_text(slug, "_Measures")
-    semantic = _semantic_text(slug)
-    reasons = "\n".join(item["reason"] for item in _workbook(slug)["viz_fidelity"])
+def test_issue_171_pins_static_measure_names_without_dimension_stays_deferred() -> None:
+    """Deferral pin: the fixture is a static Measure Names bar chart with no dimension.
 
-    assert "measure 'Selected Measure Value' = IF(EXACT([Select Measure Value]" in measures, _pin_message(
+    Its `Select Measure` parameter only feeds `Selected Measure Value`, which is not on the sheet, so
+    this is not a parameter-driven swap. Upstream defers this shape by design and pins it with
+    `test_171_static_measure_names_does_not_infer_a_parameter_link`. The pin asserts the outcome (the
+    worksheet is recorded as unsupported, no chart is emitted, no field parameter is inferred); the
+    engine's wording of the deferral changes between versions and is only shown for diagnosis.
+    """
+    slug = "issue-171-measure-names-parameter"
+    authored = [
+        ws.get("name") for ws in ElementTree.parse(next((FIXTURES / slug).glob("*.twb"))).getroot().iter("worksheet")
+    ]
+    assert len(authored) == 1, f"the #171 fixture must author exactly one worksheet, found {authored}"
+    worksheet = authored[0]
+    entries = [item for item in _workbook(slug)["viz_fidelity"] if item.get("worksheet") == worksheet]
+    reasons = "; ".join(str(item.get("reason")) for item in entries) or "none"
+    visuals = [visual["visual"] for visual in _report_visual_json(slug)]
+    emitted = [(visual.get("visualType"), sorted(set(_source_ref_entities(visual.get("query"))))) for visual in visuals]
+
+    assert len(entries) == 1 and entries[0].get("visual_type") == "unsupported", _pin_message(
         "#171",
-        "the parameter-driven calculated measure still translates successfully",
-        "this failing may mean the partial #171 baseline changed; inspect the generated TMDL",
+        f"worksheet {worksheet!r} is recorded exactly once as unsupported (observed reasons: {reasons})",
+        "this failing may mean upstream now rebuilds the sheet or no longer reports it; open the shipped pbip "
+        "and compare it with Tableau",
     )
-    assert "NAMEOF(" not in semantic and "ParameterMetadata" not in semantic, _pin_message(
+    assert emitted == [("slicer", ["Select Measure"])], _pin_message(
         "#171",
-        "no Power BI field-parameter table is emitted for virtual Measure Names",
-        "this failing may mean upstream added field-parameter support; verify, then update the pin",
+        f"the `Select Measure` parameter slicer is the only emitted visual (found {emitted}; reasons: {reasons})",
+        "this failing may mean upstream now rebuilds the sheet; open the shipped pbip and compare it with Tableau",
     )
-    assert "Measure Values shelf could not be enumerated to member measures" in reasons, _pin_message(
+    assert "NAMEOF(" not in _semantic_text(slug) and "ParameterMetadata" not in _semantic_text(slug), _pin_message(
         "#171",
-        "the Measure Names/Values worksheet remains skipped/deferred",
-        "this failing may mean upstream can now enumerate/rebuild the Measure Values shelf",
+        "no field-parameter table is inferred for a parameter that drives nothing on the sheet",
+        "this failing may mean upstream now infers a parameter link the sheet does not have; compare with Tableau",
     )
