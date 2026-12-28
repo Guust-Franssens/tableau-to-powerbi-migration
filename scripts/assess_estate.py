@@ -101,6 +101,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import resolve_datasource_target as target_resolution  # noqa: E402  # pylint: disable=wrong-import-position
 import tableau_render_capability as render_capability  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import env_source, pat_secret, redact, require, resolve_env, scrub_tree  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import Inventory  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("assess")
 
@@ -478,22 +479,23 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
         fatal: the rows read so far are returned WITH the error, so the caller reports a partial
         listing loudly instead of passing a truncated list off as complete.
         """
-        out: list[dict] = []
-        page = 1
-        while page <= 1000:
-            sep = "&" if "?" in path else "?"
-            payload, error = self._request_json("GET", f"{path}{sep}pageSize=1000&pageNumber={page}")
-            if error:
-                return out, {**error, "page": page}
-            block = (payload or {}).get(collection) or {}
-            rows = block.get(item) or []
-            rows = [rows] if isinstance(rows, dict) else rows
-            out.extend(rows)
-            total = int(((payload or {}).get("pagination") or {}).get("totalAvailable", 0))
-            if not rows or len(out) >= total:
-                break
-            page += 1
-        return out, None
+        error = None
+        started = time.monotonic()
+
+        def fetch(url: str) -> dict:
+            nonlocal error
+            payload, error = self.get_checked(url)
+            if payload is None:
+                raise ValueError("inventory request failed")
+            return payload
+
+        inventory = Inventory(fetch, path, collection, item)
+        try:
+            return inventory.read(allow_implicit_size=True), None
+        except ValueError:
+            if error is None:
+                error = _record(self.scrub_text(path), 200, "invalid or incomplete inventory", 1, started)
+            return inventory.rows, {**error, "page": inventory.number}
 
     def graphql(self, query: str) -> tuple[dict[str, Any], dict | None]:
         """One Metadata API call -> ``(payload, error)``. Used for STRUCTURE only (see module doc).

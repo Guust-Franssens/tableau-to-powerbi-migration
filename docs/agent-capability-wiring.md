@@ -143,6 +143,7 @@ appear only where the tier is not obvious. `scripts/README.md` remains the advan
 | `scripts/tableau_capture_policy.py` | `internal` | |
 | `scripts/tableau_env.py` | `internal` | |
 | `scripts/tableau_http.py` | `internal` | |
+| `scripts/tableau_inventory.py` | `internal` | |
 | `scripts/tableau_oracle_manifest.py` | `internal` | |
 | `scripts/tableau_payload_facts.py` | `internal` | |
 | `scripts/tableau_view_types.py` | `internal` | |

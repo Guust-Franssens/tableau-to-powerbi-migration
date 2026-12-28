@@ -145,6 +145,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tableau_render_capability as capability  # noqa: E402  # pylint: disable=wrong-import-position
 import tableau_view_types  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import Inventory  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_payload_facts import (  # noqa: E402  # pylint: disable=wrong-import-position
     CSV_CERTIFIED,
     CSV_REFUSAL_DETAIL,
@@ -871,8 +872,7 @@ class TableauSession:  # pylint: disable=too-many-instance-attributes
 
 def list_views(session: TableauSession) -> list[dict[str, Any]]:
     """Every view on the site, with the identity fields the oracle needs to bind results back."""
-    payload = session.get_json(f"/sites/{session.site_id}/views?pageSize=1000")
-    return payload.get("views", {}).get("view", [])
+    return Inventory(session.get_json, f"/sites/{session.site_id}/views", "views", "view").read()
 
 
 def artifact_stem(view_luid: str) -> str:
@@ -1739,8 +1739,8 @@ def select_views(
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Resolve the views to capture, plus a workbook-LUID -> name index for the manifest."""
     views = list_views(session)
-    payload = session.get_json(f"/sites/{session.site_id}/workbooks?pageSize=1000")
-    names = {wb["id"]: wb["name"] for wb in payload.get("workbooks", {}).get("workbook", [])}
+    inventory = Inventory(session.get_json, f"/sites/{session.site_id}/workbooks", "workbooks", "workbook")
+    names = {wb["id"]: wb["name"] for wb in inventory.read()}
     if workbook_ids:
         missing = [luid for luid in dict.fromkeys(workbook_ids) if luid not in names]
         if missing:
