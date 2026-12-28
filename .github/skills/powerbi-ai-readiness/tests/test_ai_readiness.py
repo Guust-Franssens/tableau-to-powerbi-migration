@@ -708,3 +708,27 @@ def test_expression_text_cannot_declare_schema_objects(tmp_path: Path, indent: s
     md.write_text("Use `'A'[Y]`.", encoding="utf-8")
     assert set_ai_instructions.main(["--model", str(model), "--md", str(md)]) == 0
     assert cmd_check(tmp_path, True, model, md) == 0
+
+
+def _skill_example(tmp_path: Path) -> str:
+    """The SKILL.md description-edit example, retargeted at a synthetic file."""
+    block = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8").split("```python\n", 1)[1].split("```", 1)[0]
+    return block.replace("<Model>.SemanticModel/definition/tables/Sales.tmdl", (tmp_path / "Sales.tmdl").as_posix())
+
+
+def test_skill_description_edit_refuses_stale_and_preserves_unrelated(tmp_path):
+    sales, other = tmp_path / "Sales.tmdl", tmp_path / "Other.tmdl"
+    other.write_bytes(b"table Other\n")
+    sales.write_bytes(b"table Sales\n\n\tmeasure Total = SUM(Sales[x])\n\t/* newer edit */\n")
+    code = _skill_example(tmp_path)
+
+    exec(code, {})  # pylint: disable=exec-used
+    assert sales.read_bytes() == (
+        b"table Sales\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])\n\t/* newer edit */\n"
+    )
+    assert other.read_bytes() == b"table Other\n"
+
+    after = sales.read_bytes()
+    with pytest.raises(SystemExit):  # stale target: already edited, so the preimage is gone
+        exec(code, {})  # pylint: disable=exec-used
+    assert sales.read_bytes() == after

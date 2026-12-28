@@ -217,15 +217,41 @@ the model properly and cannot corrupt TMDL the way a text substitution can.
 2. **Learn the real domains before you describe them.** Read the extracted data, or run
    `dax_query_operations` **Execute** → `EVALUATE VALUES('Table'[Col])` per categorical column. Never
    invent a domain list; an enumerated domain that does not match the data is worse than none.
-3. Set descriptions in batch via `table_operations` / `column_operations` / `measure_operations`
-   **Update** with the `description` field. Lead with business meaning, then unit/grain, then the enum
-   domain for categoricals: `"Latest recorded Body Mass Index (kg/m²), as of the most recent date."` —
-   not a raw formula dump. Remember only the first ~200 chars are read (§1).
-4. Persist with `database_operations` **ExportToTmdlFolder**, `tmdlFolderPath` = the model's
-   **`definition`** subfolder — **not** the `.SemanticModel` root, which flattens the PBIP layout.
-   The export normalizes identifier quoting/whitespace model-wide: expect a one-time cosmetic reformat
-   diff; content, lineageTags and DAX are preserved.
+3. Write each description as a `///` line directly above its object, by an exact-context edit of the
+   **current on-disk** TMDL. Lead with business meaning, then unit/grain, then the enum domain for
+   categoricals: `"Latest recorded Body Mass Index (kg/m²), as of the most recent date."` — not a raw
+   formula dump. Remember only the first ~200 chars are read (§1).
+4. Do **not** persist with `database_operations` **ExportToTmdlFolder** onto the working `definition`
+   folder: it writes the whole in-memory model back and clobbers any newer on-disk edit. The MCP above
+   is for reading and verifying only. If a separate export is ever unavoidable, write it to a fresh
+   staging folder, never the working tree. (This skill cannot intercept an MCP call an agent makes anyway.)
 5. Audit with `check_ai_readiness.py` (§3) before claiming done.
+
+The edit, as a runnable example (the preimage includes the declaration and the blank line above it, so a missing, stale
+or ambiguous target writes nothing; unrelated text is never touched). On a bundle, run it as the
+`--script` of the `declare_generated_edit.py` wrapper above, naming the TMDL file as the target:
+
+```python
+from pathlib import Path
+
+
+def replace_exact(path, old, new):
+    p = Path(path)
+    text = p.read_bytes().decode("utf-8")
+    if text.count(old) != 1:
+        raise SystemExit(f"{p}: expected exactly one match, found {text.count(old)}; nothing written")
+    p.write_bytes(text.replace(old, new).encode("utf-8"))
+
+
+replace_exact(
+    "<Model>.SemanticModel/definition/tables/Sales.tmdl",
+    "\n\n\tmeasure Total = SUM(Sales[x])",
+    "\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])",
+)
+```
+
+Match the file's line endings in `old`/`new`. Re-running after success refuses (the preimage now has
+a description above it), so the replay is safe to repeat.
 
 ## 4. How to write good AI instructions
 
