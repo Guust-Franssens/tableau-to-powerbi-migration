@@ -1039,29 +1039,43 @@ def test_misnamed_handover_and_corrupt_handover_are_not_assumed_present(tmp_path
     assert payload["units"][0]["handover"].startswith("unassessable:")
 
 
-@pytest.mark.parametrize("condition", ["unbound", "references", "edited"])
+@pytest.mark.parametrize("condition", ["unbound", "references", "edited", "edited_with_evidence"])
 def test_known_pending_or_changed_work_remains_actionable_without_certification(tmp_path: Path, condition: str) -> None:
     run = _run(tmp_path)
     _report(run)
+    root = run / "packages" / "Book"
     _package(
-        run / "packages" / "Book",
+        root,
         data_sources={"binding": {"state": "unbound" if condition == "unbound" else "bound"}},
         complete={"status": "COMPLETE", "recorded_at": "2026-01-01T00:00:00Z"},
     )
-    if condition == "edited":
-        (run / "packages" / "Book" / "README.md").write_text("retained edits", encoding="utf-8")
+    edited = condition in {"edited", "edited_with_evidence"}
+    if edited:
+        (root / "README.md").write_text("retained edits", encoding="utf-8")
+    if condition == "edited_with_evidence":
+        _write_json(root / "_build" / "repair.json", {"note": "retained replay evidence"})
     payload = _both(run, 0)
     package = payload["units"][0]["package"]
     assert package["stored_readiness"][-1]["last_observed"]["status"] == "COMPLETE"
     action = payload["next_action"]
     assert action["affected_units"] == ["Book"]
     assert not any(word in action["headline"].lower() for word in ("delete", "rebuild", "reharvest"))
+    pointer = "docs/reference-readiness.md#resuming-package-review"
+    assert (pointer in action["headline"]) == edited
     if condition == "unbound":
         assert "set_data_folder.py --package <absolute-package>" in action["headline"]
     elif condition == "references":
         assert "check_reference_readiness.py <provider-package> <consumer-package>" in action["headline"]
     else:
-        assert package["integrity_codes"] == ["package_file_digest_mismatch"]
+        codes = {"package_file_digest_mismatch"}
+        if condition == "edited_with_evidence":
+            codes.add("package_file_undeclared")
+        assert set(package["integrity_codes"]) == codes
+        assert action["kind"] == "human" and action["command"] is None
+        assert action["gate"] == "package_integrity" and action["owner"] == "package_unit.py"
+        assert "Only if resuming already-admitted work" in action["headline"]
+        guide = (REPO_ROOT / "docs" / "reference-readiness.md").read_text(encoding="utf-8")
+        assert "### Resuming package review" in guide.splitlines()
 
 
 def test_moved_or_malformed_run_never_reads_children(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
