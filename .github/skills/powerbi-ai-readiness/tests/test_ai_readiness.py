@@ -732,3 +732,16 @@ def test_skill_description_edit_refuses_stale_and_preserves_unrelated(tmp_path):
     with pytest.raises(SystemExit):  # stale target: already edited, so the preimage is gone
         exec(code, {})  # pylint: disable=exec-used
     assert sales.read_bytes() == after
+
+
+def test_skill_description_edit_refuses_changed_or_duplicate_target(tmp_path):
+    sales = tmp_path / "Sales.tmdl"
+    code = _skill_example(tmp_path)
+    for body in (
+        b"table Sales\n\n\tmeasure Total = SUM(Sales[x]) * 100\n",
+        b"table Sales\n\n\tmeasure Total = SUM(Sales[x])\n\n\tmeasure Total = SUM(Sales[x])\n",
+    ):
+        sales.write_bytes(body)
+        with pytest.raises(SystemExit):
+            exec(code, {})  # pylint: disable=exec-used
+        assert sales.read_bytes() == body

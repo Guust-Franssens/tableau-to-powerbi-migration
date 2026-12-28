@@ -227,7 +227,7 @@ the model properly and cannot corrupt TMDL the way a text substitution can.
    staging folder, never the working tree. (This skill cannot intercept an MCP call an agent makes anyway.)
 5. Audit with `check_ai_readiness.py` (§3) before claiming done.
 
-The edit, as a runnable example (the preimage includes the declaration and the blank line above it, so a missing, stale
+The edit, as a runnable example (the preimage includes the declaration, its line ending and the blank line above it, so a missing, stale
 or ambiguous target writes nothing; unrelated text is never touched). On a bundle, run it as the
 `--script` of the `declare_generated_edit.py` wrapper above, naming the TMDL file as the target:
 
@@ -245,8 +245,8 @@ def replace_exact(path, old, new):
 
 replace_exact(
     "<Model>.SemanticModel/definition/tables/Sales.tmdl",
-    "\n\n\tmeasure Total = SUM(Sales[x])",
-    "\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])",
+    "\n\n\tmeasure Total = SUM(Sales[x])\n",
+    "\n\n\t/// Sum of x.\n\tmeasure Total =     SUM(Sales[x])\n",
 )
 ```
 
