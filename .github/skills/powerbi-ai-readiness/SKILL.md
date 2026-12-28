@@ -246,7 +246,7 @@ def replace_exact(path, old, new):
 replace_exact(
     "<Model>.SemanticModel/definition/tables/Sales.tmdl",
     "\n\n\tmeasure Total = SUM(Sales[x])\n",
-    "\n\n\t/// Sum of x.\n\tmeasure Total =     SUM(Sales[x])\n",
+    "\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])\n",
 )
 ```
 
