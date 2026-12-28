@@ -156,9 +156,11 @@ cannot run without it** ✅ verified — `deploy_estate.py` mints its token by s
 `az account get-access-token`. A green preflight is not a green light for the deploy; §1.3b is.
 
 `adomd_client` loads `Microsoft.PowerBI.AdomdClient.dll` from beside the installed Desktop through
-`pythonnet`. It misses with `pythonnet_missing` (install `pythonnet` into the venv) or
-`assembly_missing` (install or repair Desktop); there is no separate client download. It gates
-**nothing in steps 1 to 6**. `PBI_DESKTOP_PATH` is an optional override, not a pin: unset is fine, a
+`pythonnet`. The `desktop` extra installs `pythonnet` only on Windows and is included in
+`uv sync --all-extras --no-editable`. For `pythonnet_missing`, rerun that sync in the toolkit
+checkout and use its `.venv`. For `assembly_missing`, install or repair Desktop; there is no
+separate client download. The check gates **nothing in steps 1 to 6**.
+`PBI_DESKTOP_PATH` is an optional override, not a pin: unset is fine, a
 valid path is used, and a dead path is a WARN (ignored; the installed Desktop is used). See §1.4.
 
 `-CheckUpstream` costs ~3s of network and is **advisory only**. It is the only check that asks *"has

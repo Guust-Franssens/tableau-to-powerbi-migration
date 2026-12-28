@@ -118,9 +118,11 @@ a single pass does.
 - **Tableau Set support depends on the set and its reference shape.** Upstream engine 2.448.0
   added member-list and condition Sets alongside existing Top-N support. Its regression tests
   cover boolean model columns and PBIR filter bindings; range Sets remain unsupported. On
-  **2.450.0**, our public `tests/fixtures/issue-185-set-filter.twb` still emits its chart with
-  `Technology Set` unresolved through the `InOut` reference. Verify landed filter bindings
-  and compare values; a chart can otherwise render over an unfiltered superset.
+  **2.454.0**, our public `tests/fixtures/issue-185-set-filter.twb` gets a boolean
+  `Technology Set` model column (`NOT(EXACT('tails.csv'[Technology], "NC"))`), but the emitted
+  chart carries no filter on it, and `viz_fidelity` records `could not resolve field 'Technology Set'`
+  for the `InOut` reference. A Set column in the model is not a working chart filter: verify landed
+  filter bindings and compare values; a chart can otherwise render over an unfiltered superset.
 
   **Historical evidence (2.339.0 through 2.356.0):** none of the tested Set forms translated.
   Disclosure varied by reference shape starting in 2.349.0:

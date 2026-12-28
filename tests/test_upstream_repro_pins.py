@@ -11,6 +11,7 @@ import sys
 import warnings
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 
@@ -25,7 +26,7 @@ from check_stub_measures import strip_comments  # noqa: E402  # pylint: disable=
 
 FIXTURES = REPO / "fixtures" / "upstream-repros"
 RUN_ROOT = REPO / ".pytest_cache" / "upstream-repro-pins"
-PINNED_ENGINE_VERSION = "2.450.0"
+PINNED_ENGINE_VERSION = "2.454.0"
 SIMULATE_ENGINE_ABSENT = "T2P_SIMULATE_ENGINE_ABSENT_FOR_TESTS"
 
 _ENGINE_RUN: dict[str, Any] | None = None
@@ -115,16 +116,18 @@ def _workbook(slug: str) -> dict[str, Any]:
     return _run_engine_once()["workbooks"][slug]
 
 
-def _report_root(slug: str) -> Path:
-    run_root = _run_engine_once()["root"]
-    return run_root / "pbip" / slug / f"{slug}.Report"
-
-
 def _model_root(slug: str) -> Path:
-    report = _report_root(slug)
-    definition = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))
-    model = (report / definition["datasetReference"]["byPath"]["path"]).resolve()
-    assert model.parent == report.parent.resolve(), f"expected a sibling model bound by {report}"
+    run_root = _run_engine_once()["root"]
+    return next((run_root / "pbip" / slug).glob("*.SemanticModel"))
+
+
+def _bound_model_root(slug: str) -> Path:
+    """The model the report actually binds: a relative sibling `byPath`, with no glob fallback."""
+    report = _run_engine_once()["root"] / "pbip" / slug / f"{slug}.Report"
+    target = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]["path"]
+    assert re.fullmatch(r"\.\./[^/\\]+\.SemanticModel", target), f"expected a relative sibling byPath, got {target!r}"
+    model = report.parent / target[3:]
+    assert (model / "definition.pbism").is_file(), f"byPath {target!r} does not name an emitted model"
     return model
 
 
@@ -139,7 +142,8 @@ def _semantic_text(slug: str) -> str:
 
 
 def _report_visual_json(slug: str) -> list[dict[str, Any]]:
-    report_root = _report_root(slug) / "definition" / "pages"
+    run_root = _run_engine_once()["root"]
+    report_root = run_root / "pbip" / slug / f"{slug}.Report" / "definition" / "pages"
     return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(report_root.rglob("visual.json"))]
 
 
@@ -220,38 +224,43 @@ def test_issue_166_pins_negative_custom_sql_binding_shape() -> None:
 
 
 @requires_engine
-def test_issue_171_pins_partial_measure_names_parameter_gap(tmp_path: Path) -> None:
-    """The raw aggregate-member fixture is not the supported single swap-calc shape."""
-    slug = "issue-171-measure-names-parameter"
-    measures = _model_table_text(slug, "_Measures")
-    semantic = _semantic_text(slug)
-    worksheet = "Parameter Measure Names Swap"
+def test_issue_171_pins_static_measure_names_without_dimension_stays_deferred(tmp_path: Path) -> None:
+    """Deferral pin: the fixture is a static Measure Names bar chart with no dimension.
 
-    assert "measure 'Selected Measure Value' = IF(EXACT([Select Measure Value]" in measures, _pin_message(
+    Its `Select Measure` parameter only feeds `Selected Measure Value`, which is not on the sheet, so
+    this is not a parameter-driven swap. Upstream defers this shape by design and pins it with
+    `test_171_static_measure_names_does_not_infer_a_parameter_link`. The pin asserts the outcome (the
+    worksheet is recorded as unsupported, no chart is emitted, no field parameter is inferred); the
+    engine's wording of the deferral changes between versions and is only shown for diagnosis.
+    """
+    slug = "issue-171-measure-names-parameter"
+    authored = [
+        ws.get("name") for ws in ElementTree.parse(next((FIXTURES / slug).glob("*.twb"))).getroot().iter("worksheet")
+    ]
+    assert len(authored) == 1, f"the #171 fixture must author exactly one worksheet, found {authored}"
+    worksheet = authored[0]
+    entries = [item for item in _workbook(slug)["viz_fidelity"] if item.get("worksheet") == worksheet]
+    reasons = "; ".join(str(item.get("reason")) for item in entries) or "none"
+    visuals = [visual["visual"] for visual in _report_visual_json(slug)]
+    emitted = [(visual.get("visualType"), sorted(set(_source_ref_entities(visual.get("query"))))) for visual in visuals]
+
+    assert len(entries) == 1 and entries[0].get("visual_type") == "unsupported", _pin_message(
         "#171",
-        "the parameter-driven calculated measure still translates successfully",
-        "this failing may mean the partial #171 baseline changed; inspect the generated TMDL",
+        f"worksheet {worksheet!r} is recorded exactly once as unsupported (observed reasons: {reasons})",
+        "this failing may mean upstream now rebuilds the sheet or no longer reports it; open the shipped pbip "
+        "and compare it with Tableau",
     )
-    assert "NAMEOF(" not in semantic and "ParameterMetadata" not in semantic, _pin_message(
+    assert emitted == [("slicer", ["Select Measure"])], _pin_message(
         "#171",
-        "no Power BI field-parameter table is emitted for virtual Measure Names",
-        "this failing may mean upstream now supports this aggregate-member shape; verify, then update the pin",
+        f"the `Select Measure` parameter slicer is the only emitted visual (found {emitted}; reasons: {reasons})",
+        "this failing may mean upstream now rebuilds the sheet; open the shipped pbip and compare it with Tableau",
     )
-    assert any(
-        row["worksheet"] == worksheet and row["status"] == "warned" and row["visual_type"] == "unsupported"
-        for row in _workbook(slug)["viz_fidelity"]
-    ), _pin_message(
+    assert "NAMEOF(" not in _semantic_text(slug) and "ParameterMetadata" not in _semantic_text(slug), _pin_message(
         "#171",
-        "the engine explicitly reports the aggregate-member worksheet as unsupported",
-        "verify whether the report now rebuilds this shape or stopped disclosing the gap",
+        "no field-parameter table is inferred for a parameter that drives nothing on the sheet",
+        "this failing may mean upstream now infers a parameter link the sheet does not have; compare with Tableau",
     )
-    visuals = _report_visual_json(slug)
-    assert [visual["visual"]["visualType"] for visual in visuals] == ["slicer"], _pin_message(
-        "#171",
-        "the shipped PBIP contains only the original parameter slicer, not a chart for the unsupported worksheet",
-        "inspect any newly shipped visual and its bindings before changing this negative control",
-    )
-    fields = visuals[0]["visual"]["query"]["queryState"]["Values"]["projections"]
+    fields = visuals[0]["query"]["queryState"]["Values"]["projections"]
     assert [projection["field"]["Column"] for projection in fields] == [
         {"Expression": {"SourceRef": {"Entity": "Select Measure"}}, "Property": "Select Measure"}
     ], _pin_message(
@@ -260,7 +269,8 @@ def test_issue_171_pins_partial_measure_names_parameter_gap(tmp_path: Path) -> N
         "inspect the shipped slicer's binding rather than assuming it still works",
     )
     # The field reader expects lowercase keywords and does not lex DAX comments.
-    table = strip_comments(_model_table_text(slug, "Select Measure"))
+    selector = _bound_model_root(slug) / "definition" / "tables" / "Select Measure.tmdl"
+    table = strip_comments(selector.read_text(encoding="utf-8"))
     assert "/*" not in table, "unverified block comment in the generated selector table"
     table = re.sub(
         r"^([ \t]*)(table|column|measure|hierarchy|level)\b",
@@ -270,7 +280,7 @@ def test_issue_171_pins_partial_measure_names_parameter_gap(tmp_path: Path) -> N
     )
     (tmp_path / "parameter.tmdl").write_text(table, encoding="utf-8")
     column = fields[0]["field"]["Column"]
-    reference = FieldRef("Column", column["Expression"]["SourceRef"]["Entity"], column["Property"], _report_root(slug))
+    reference = FieldRef("Column", column["Expression"]["SourceRef"]["Entity"], column["Property"], selector)
     finding = resolve_reference(parse_model(tmp_path), reference)
     assert finding["status"] == "resolved", _pin_message(
         "#171",

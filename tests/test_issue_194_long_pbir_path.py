@@ -5,9 +5,9 @@ restate what `tests/test_datasource_path_envelope.py` already owns.
 
 ⚠️ **Engine-version and HOST provenance, stated rather than implied.** The Desktop A/B and the
 numbers in `fixtures/upstream-repros/issue-194-long-pbir-path/README.md` were measured locally on
-Windows with canonical engine **2.368.0**. The repository's required job (`engine-integration` in
-`.github/workflows/checks.yml`) runs on **ubuntu-latest**, so the engine-dependent
-assertions below are written to hold on either:
+Windows with canonical engine **2.368.0**. The repository's required engine-integration job pins
+**2.454.0** (`.github/workflows/checks.yml`, rolled from 2.356.0 in #904) and runs on **ubuntu-latest**;
+these assertions pass at 2.454.0 on Windows, and that job is their Linux run. They are written to hold on either host:
 
 * the **boundary and offender** claims are properties of the unshortened relative paths. The
   census builds at a root too deep for automatic shortening, then measures those tails at the
@@ -15,6 +15,8 @@ assertions below are written to hold on either:
 * the engine's **MAX_PATH warning** is not an engine invariant at all - canonical 2.368.0 guards it
   with `if os.name == "nt" and len(projected) >= MAX_PATH:`, so it cannot appear on a Linux runner.
   It is asserted only on Windows at or above the measured version, and merely recorded elsewhere.
+
+This fixture's own PR did **not** roll the repository's pinned engine; #904 rolled it later.
 
 ⚠️ Two safety rules this module exists to keep, both learned the hard way:
 
@@ -613,6 +615,8 @@ def _bound_model_definition(out: Path, pbip_tail: str) -> dict[str, bytes]:
     pointer = json.loads(pbip.read_text(encoding="utf-8"))
     report = pbip.parent / pointer["artifacts"][0]["report"]["path"]
     binding = json.loads((report / "definition.pbir").read_text(encoding="utf-8"))["datasetReference"]["byPath"]
+    # A relative sibling reference keeps the bundle relocatable; an absolute one binds this machine only.
+    assert re.fullmatch(r"\.\./[^/\\]+\.SemanticModel", binding["path"]), f"byPath is not a relative sibling: {binding}"
     model = (report / binding["path"]).resolve()
     assert model.parent == pbip.parent.resolve()
     manifest_path = model / "definition.pbism"
