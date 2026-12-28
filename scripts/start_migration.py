@@ -162,7 +162,18 @@ def _survey_workbooks(survey: dict, args: argparse.Namespace) -> tuple[dict, lis
     return survey, rows, ids
 
 
-def _catalog(database: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+def _nonblank(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _require_identity(kind: str, luid: object, name: object) -> None:
+    if not _nonblank(luid):
+        raise EvidenceError(f"assessment {kind} is missing a valid LUID")
+    if not _nonblank(name):
+        raise EvidenceError(f"assessment {kind} is missing a valid name")
+
+
+def _catalog(database: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str, str | None]]]:
     try:
         connection = _read_only_database(database)
         try:
@@ -172,14 +183,16 @@ def _catalog(database: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str
             connection.close()
     except (OSError, sqlite3.Error) as exc:
         raise EvidenceError(f"assessment catalog is unavailable: {type(exc).__name__}") from exc
-    if any(not all(isinstance(value, str) and value for value in row) for row in projects + workbooks):
-        raise EvidenceError("assessment catalog contains incomplete project/workbook identities")
+    for luid, name in projects:
+        _require_identity("project", luid, name)
+    for luid, name, _owner in workbooks:
+        _require_identity("workbook", luid, name)
     return projects, workbooks
 
 
-def _resolve_named(token: str, rows: list[tuple[str, ...]], label: str, *, name_index: int) -> tuple[str, ...]:
+def _resolve_named(token: str, rows: list[tuple], label: str) -> tuple:
     luid_matches = [row for row in rows if row[0] == token]
-    matches = luid_matches or [row for row in rows if row[name_index].casefold() == token.casefold()]
+    matches = luid_matches or [row for row in rows if row[1].casefold() == token.casefold()]
     if not matches:
         raise EvidenceError(f"requested {label} did not match the assessment catalog")
     if len(matches) != 1:
@@ -189,33 +202,38 @@ def _resolve_named(token: str, rows: list[tuple[str, ...]], label: str, *, name_
 
 def _resolve_selection(
     database: Path, survey_ids: list[str], args: argparse.Namespace
-) -> tuple[list[str], str | None, str | None]:
+) -> tuple[list[str], str | None, str | None, bool]:
     projects, workbooks = _catalog(database)
     catalog_ids = {row[0] for row in workbooks}
-    if not set(survey_ids).issubset(catalog_ids):
+    surveyed = set(survey_ids)
+    if not surveyed.issubset(catalog_ids):
         raise EvidenceError("survey workbook LUIDs do not join to the assessment catalog")
-    project_luid = None
-    if args.project:
-        project_luid = _resolve_named(args.project, projects, "project", name_index=1)[0]
-    requested_workbook = None
-    if args.workbook:
-        requested_workbook = _resolve_named(args.workbook, workbooks, "workbook", name_index=1)
-        if project_luid and requested_workbook[2] != project_luid:
+    project_luid = _resolve_named(args.project, projects, "project")[0] if args.project else None
+    # Resolve against every candidate before tolerating any unrelated membership gaps.
+    requested = _resolve_named(args.workbook, workbooks, "workbook") if args.workbook else None
+    gaps = {luid for luid, _name, owner in workbooks if not _nonblank(owner)}
+    if gaps and (not requested or requested[0] in gaps):
+        raise EvidenceError("assessment workbook is missing a valid project_luid")
+    if requested:
+        if project_luid and requested[2] != project_luid:
             raise EvidenceError("requested workbook is outside the selected project")
-    if project_luid and not args.workbook:
-        project_workbooks = [row[0] for row in workbooks if row[2] == project_luid]
-        if not project_workbooks:
+        selected = [requested[0]]
+    elif project_luid:
+        selected = [row[0] for row in workbooks if row[2] == project_luid]
+        if not selected:
             raise EvidenceError("selected project has no workbooks; datasource-only projects are not supported")
-        selected = project_workbooks
-    elif requested_workbook:
-        selected = [requested_workbook[0]]
     else:
+        if surveyed != catalog_ids:
+            raise EvidenceError("survey workbook LUIDs do not equal the site catalog")
         selected = survey_ids
     if not selected:
         raise EvidenceError("requested scope contains no workbooks")
-    if set(selected) != set(survey_ids):
+    if set(selected) != surveyed:
         raise EvidenceError("survey workbook LUIDs do not equal the requested scope")
-    return selected, project_luid, requested_workbook[0] if requested_workbook else None
+    project_ids = {row[0] for row in projects}
+    if any(owner not in project_ids for luid, _name, owner in workbooks if luid in surveyed):
+        raise EvidenceError("selected workbook project_luid does not match an assessment project")
+    return selected, project_luid, requested[0] if requested else None, bool(gaps)
 
 
 def _expected_harvest(database: Path, project_luid: str | None, workbook_luid: str | None) -> set[tuple[str, str]]:
@@ -231,8 +249,13 @@ def _expected_harvest(database: Path, project_luid: str | None, workbook_luid: s
             todo, _projects, _workbooks, _in_project, _pulled = harvest.scoped_todo(*args)
         finally:
             connection.close()
+    except TypeError as exc:
+        # Project scope sorts providers by name and LUID before returning the selected rows.
+        raise EvidenceError("assessment datasource name or LUID is invalid for harvest selection") from exc
     except (OSError, sqlite3.Error, ValueError) as exc:
         raise EvidenceError(f"assessment harvest scope is unavailable: {type(exc).__name__}") from exc
+    for kind, luid, name in todo:
+        _require_identity(kind, luid, name)
     return {(kind, luid) for kind, luid, _name in todo}
 
 
@@ -977,14 +1000,24 @@ def main(
             assessment_doc = _read_json(assessment / "assessment.json", "assessment")
             if not isinstance(assessment_doc, dict) or not (assessment / "estate.db").is_file():
                 raise EvidenceError("assessment JSON or database is absent")
-            selected_workbooks, project_luid, workbook_luid = _resolve_selection(
+            selected_workbooks, project_luid, workbook_luid, catalog_gaps = _resolve_selection(
                 assessment / "estate.db", survey_ids, args
             )
+            expected = _expected_harvest(assessment / "estate.db", project_luid, workbook_luid)
+            if {luid for kind, luid in expected if kind == "workbook"} != set(survey_ids):
+                raise EvidenceError("harvest workbook LUIDs do not equal the survey scope")
+            required = {("datasource", row["luid"]) for row in survey["required_datasources"]}
+            if not required.issubset(expected):
+                raise EvidenceError("harvest scope is missing a survey-required datasource LUID")
             db_counts = (
                 f"workbooks={len(assessment_doc['workbooks'])}"
                 if isinstance(assessment_doc.get("workbooks"), list)
                 else "workbooks=unavailable"
             )
+            if catalog_gaps:
+                db_counts += "; incomplete catalog: unrelated workbook project_luid missing"
+            if assessment_doc.get("degraded") is True and assessment_doc.get("degraded_primary") is False:
+                db_counts += "; secondary assessment degradation"
         except (EvidenceError, KeyError) as exc:
             finish(result, 2, "CANNOT_ESTABLISH", str(exc))
             invalid = True
@@ -1011,7 +1044,6 @@ def main(
             failed = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
         try:
-            expected = _expected_harvest(assessment / "estate.db", project_luid, workbook_luid)
             totals = _verify_harvest(asset_root / "parse-sweep.json", asset_root / "parse-sweep-totals.json", expected)
         except EvidenceError as exc:
             finish(result, 3, "CANNOT_ESTABLISH", str(exc))
