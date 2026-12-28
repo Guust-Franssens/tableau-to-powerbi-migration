@@ -54,6 +54,11 @@ assessment run, surveys and assesses the site, attempts Admin Insights aggregate
 offline HTML report. It stops before harvest, reference capture, packaging or conversion; it is not
 migration readiness. `t2p start --project <name>` creates a new run and repeats survey/assessment.
 
+If survey exit 1 is due only to ambiguous published datasource names, `t2p assess` still writes
+the inventory report, marks lineage incomplete and exits 3. Do not use it for migration order.
+Failed reads, missing sources and inconsistent survey evidence still block assessment. `t2p start`
+continues to stop on any nonzero survey exit.
+
 ### Expert and recovery setup
 
 For new local folders, workbooks or datasources, before stage writes run

@@ -1564,7 +1564,10 @@ def _render_sequencing(assembled: dict[str, Any], rows: list[dict]) -> list[str]
             "Size them after the datasource is in scope."
         )
         out.append("")
-    if assembled["dependencies"]:
+    ambiguous = sum(row.get("source") == "sqlproxy/ambiguous" for row in assembled["dependencies"])
+    if ambiguous:
+        out.append(f"**Migration ORDER is unknown** - {ambiguous} published datasource reference(s) are ambiguous.")
+    elif assembled["dependencies"]:
         out.append(f"**{len(assembled['dependencies'])} hard dependency edge(s)** - those datasources migrate first.")
     elif assembled.get("survey_supplied"):
         out.append(

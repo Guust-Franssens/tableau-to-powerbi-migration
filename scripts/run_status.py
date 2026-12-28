@@ -1070,6 +1070,8 @@ def _assessment_observations(
 
     if evidence["assessment"] == "degraded_primary":
         _problem(findings, "assessment/assessment.json", "assessment_degraded_primary")
+    elif evidence["assessment_reason"] == "lineage_incomplete":
+        _problem(findings, "assessment/estate_survey.json", "lineage_incomplete")
     elif evidence["assessment"] == "missing":
         _problem(findings, "assessment", "evidence_missing")
     elif evidence["assessment"] == "unrecognized":
