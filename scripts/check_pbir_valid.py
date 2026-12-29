@@ -96,9 +96,10 @@ SCHEMA_GAP_DETAIL = (
 _RANK = {"OK": 0, "ERROR": 1, "INVALID": 2}
 
 _HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)[ \t]+\[([^\]\r\n]*)\]", re.MULTILINE)
-_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _SUMMARY_RE = re.compile(
-    r"^(\d+) error\(s\), (\d+) warning\(s\); result=(succeeded|succeededWithWarnings|failed)[ \t]*$", re.MULTILINE
+    r"^(\d{1,6}) error\(s\), (\d{1,6}) warning\(s\); result=(succeeded|succeededWithWarnings|failed)[ \t]*$",
+    re.MULTILINE,
 )
 
 
