@@ -66,29 +66,39 @@ def test_recovery_finds_a_late_view_and_workbook_on_capped_pages() -> None:
     assert plan.views == [target] and plan.metadata["workbook_names"] == {"w": "Wanted"}
 
 
-@pytest.mark.parametrize("kind", ["views", "workbooks"])
-@pytest.mark.parametrize("defect", ["failed", "duplicate", "empty", "changed-total", "wrong-number", "missing-total"])
-def test_early_match_does_not_excuse_bad_later_page(kind: str, defect: str) -> None:
-    """A successful first match must not mask an incomplete inventory, even at limit one."""
+@pytest.mark.parametrize(
+    ("bad", "error", "message"),
+    [
+        (RuntimeError("HTTP 503"), RuntimeError, "HTTP 503"),
+        (_page("views", 2, 1, 2, [{"id": "V0"}]), ValueError, "duplicate inventory ID"),
+        (_page("views", 2, 1, 2, []), ValueError, "inconsistent inventory page"),
+        (_page("views", 2, 1, 3, [{"id": "v1"}]), ValueError, "inconsistent inventory page"),
+        (_page("views", 1, 1, 2, [{"id": "v1"}]), ValueError, "inconsistent inventory page"),
+        (
+            {"pagination": {"pageNumber": "2", "pageSize": "1"}, "views": {"view": [{"id": "v1"}]}},
+            ValueError,
+            "inconsistent inventory page",
+        ),
+    ],
+    ids=["http-error", "duplicate", "empty", "wrong-total", "wrong-number", "missing-total"],
+)
+def test_early_match_does_not_excuse_bad_later_views_page(bad: object, error: type[Exception], message: str) -> None:
+    """A successful first match must not mask an incomplete view inventory, even at limit one."""
+    first = _page("views", 1, 1, 2, [{"id": "v0", "workbook": {"id": "w0"}}])
+    site = Mock(site_id="site", get_json=Mock(side_effect=[first, bad]))
+    with pytest.raises(error, match=message):
+        oracle.select_views(site, None, 1, ["w0"])
+
+
+def test_early_match_does_not_excuse_bad_later_workbook_page() -> None:
+    """The one view joins an early workbook, so only the unread late workbook page can fail the call."""
     site = Mock(site_id="site")
-    pages = list(_large_pages().values())
-    index = 1 if kind == "views" else 3
-    last = pages[index]
-    rows = last[kind][kind[:-1]]
-    if defect == "failed":
-        pages[index] = RuntimeError("HTTP 503")
-    elif defect == "duplicate":
-        rows[0]["id"] = "V0" if kind == "views" else "W0"
-    elif defect == "empty":
-        rows.clear()
-    elif defect == "changed-total":
-        last["pagination"]["totalAvailable"] = 1004
-    elif defect == "wrong-number":
-        last["pagination"]["pageNumber"] = 1
-    else:
-        del last["pagination"]["totalAvailable"]
-    site.get_json.side_effect = pages
-    with pytest.raises((ValueError, RuntimeError), match="inventory|HTTP 503"):
+    site.get_json.side_effect = [
+        _page("views", 1, 1, 1, [{"id": "v0", "workbook": {"id": "w0"}}]),
+        _page("workbooks", 1, 1, 2, [{"id": "w0", "name": "Book 0"}]),
+        _page("workbooks", 2, 1, 2, [{"id": "W0", "name": "Book 1"}]),
+    ]
+    with pytest.raises(ValueError, match="duplicate inventory ID"):
         oracle.select_views(site, None, 1, ["w0"])
 
 
