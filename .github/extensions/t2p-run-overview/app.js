@@ -133,12 +133,13 @@ function render() {
     picker.open = !view?.run;
     document.getElementById("runname").textContent = view?.run ? tail(view.run) : "No run selected";
     document.getElementById("when").textContent = view?.snapshot?.observedAt ? `Observed ${new Date(view.snapshot.observedAt).toLocaleTimeString()}` : "";
-    if (!view?.run) return root.replaceChildren(banner("", "Pick one run folder.", "Nothing is discovered automatically."));
+    if (!view?.run) return root.replaceChildren(...[view?.notice ? banner("warn", view.notice) : null, banner("", "Pick one run folder.", "Nothing is discovered automatically.")].filter(Boolean));
     const snap = view.snapshot;
     if (!snap) return root.replaceChildren(banner("", view.busy ? "Reading run…" : "Not read yet."));
     if (snap.state === "error") return root.replaceChildren(banner("warn", "Could not read this run.", snap.error));
     const env = snap.envelope;
     const out = [];
+    if (view.notice) out.push(banner("warn", view.notice));
     if (snap.state === "partial") out.push(banner("warn", `⚠ Partial (exit ${snap.exitCode}).`, "Showing only what run_status could record."));
     out.push(statusStrip(snap));
     if (snap.mode === "assessment") {
@@ -176,7 +177,14 @@ async function run(call) {
     } catch (err) {
         if (mine !== seq) return;
         selected = null;
-        current = { run: current?.run ?? null, snapshot: { state: "error", error: err.message } };
+        let server = null;
+        try {
+            server = await api("/api/state");
+        } catch {
+            /* keep the error view below */
+        }
+        if (mine !== seq) return;
+        current = server ? { ...server, notice: `Could not switch run: ${err.message}` } : { run: null, snapshot: { state: "error", error: err.message } };
     }
     if (current.run && document.activeElement !== runInput) runInput.value = current.run;
     render();
