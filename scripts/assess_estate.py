@@ -1092,18 +1092,12 @@ def _checkpoint(out: Path, inventory: dict[str, list], redactor=None) -> None:
     LOG.info("  checkpoint: pass-1 inventory persisted to %s", out / "raw")
 
 
-def _clear_final_artifacts(out: Path, catalogue: bool = False) -> None:
+def _clear_final_artifacts(out: Path) -> None:
     """Remove final verdict artifacts from an earlier run before writing fresh raw checkpoints."""
     for name in ("report.md", "assessment.json", "estate.db"):
         path = out / name
         if path.exists():
             path.unlink()
-    if catalogue:
-        # Raw evidence of passes a catalogue run omits would otherwise be read as this run's.
-        omitted = {spec.label for spec in INVENTORY} - {spec.label for spec in CATALOGUE} | {"structure", "serverinfo"}
-        for path in (out / "raw").glob("*.json"):
-            if path.stem in omitted:
-                path.unlink()
 
 
 def _write_run_marker(conn: sqlite3.Connection, assembled: dict[str, Any]) -> None:
@@ -1187,11 +1181,7 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
         ":sheets,:dashboards,:calcs,:lods,:table_calcs,:has_user_reference,:complexity,"
         ":complexity_understated,:views_lifetime,:view_count,:subscriptions,:alerts,:custom_views,"
         ":rank,:cumulative_share,:tier,:tier_reason)",
-        [
-            {**r, "has_user_reference": None if unknown else int(bool(r.get("has_user_reference")))}
-            for r in scrubbed_assembled["workbooks"]
-            for unknown in [bool(raw.get("catalogue"))]
-        ],
+        [{"has_user_reference": None, **r} for r in scrubbed_assembled["workbooks"]],
     )
     conn.executemany(
         "INSERT OR REPLACE INTO view VALUES (?,?,?,?,?,?)",
@@ -1684,9 +1674,14 @@ def _warn_lines(assembled: dict[str, Any]) -> list[str]:
             "-- rows are MISSING from this assessment"
         )
     if assembled.get("degraded_primary"):
+        computed = (
+            "the catalogue below is"
+            if assembled.get("coverage") == "catalogue"
+            else "the coverage curve, the complexity scores and every tier below are"
+        )
         lines.append(
-            "[ACTION] a PRIMARY listing failed, so this is NOT a complete inventory: the coverage "
-            "curve, the complexity scores and every tier below are computed from data that is known "
+            f"[ACTION] a PRIMARY listing failed, so this is NOT a complete inventory: {computed} "
+            "computed from data that is known "
             "to be partial. Do not present it as an estate assessment and do not scope from it -- "
             "re-run, and raise --rest-timeout / --max-attempts if the connection is slow rather "
             "than broken."
@@ -1893,6 +1888,9 @@ def main() -> int:
     args = _build_parser().parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.catalogue_only and any((args.out / "raw").glob("*.json")):
+        LOG.error("catalogue-only needs a fresh --out: %s already holds raw evidence; refusing to overwrite", args.out)
+        return 2
     env = resolve_env(args.env)
     require(env)
     LOG.info("credentials: %s from the %s", "TABLEAU_PAT_SECRET", env_source("TABLEAU_PAT_SECRET", args.env))
@@ -1914,7 +1912,7 @@ def main() -> int:
 
     started = time.perf_counter()
     args.out.mkdir(parents=True, exist_ok=True)
-    _clear_final_artifacts(args.out, args.catalogue_only)
+    _clear_final_artifacts(args.out)
     raw = collect(
         site,
         survey,

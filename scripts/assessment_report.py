@@ -285,8 +285,6 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         survey_luids.append(row["luid"])
 
     assessment = _json_bytes(assessment_raw or b"", "assessment_unrecognized")
-    if isinstance(assessment, dict) and assessment.get("coverage") == "catalogue":
-        raise EvidenceError("catalogue_only")
     summary = assessment.get("summary") if isinstance(assessment, dict) else None
     workbooks = assessment.get("workbooks") if isinstance(assessment, dict) else None
     if (

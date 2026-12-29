@@ -252,3 +252,10 @@ def test_only_resolved_outcome_carries_a_target(cls: str) -> None:
     resolution = rdt.resolve(raw, "Anything", cls)
     assert resolution.outcome == rdt.ABSENT
     assert resolution.target is None
+
+
+def test_absent_structure_file_is_refused_too(tmp_path, capsys):
+    _write_raw_dir(tmp_path, published=[{"id": "d1", "name": "Dup"}])
+    (tmp_path / "raw" / "structure.json").unlink()
+    assert rdt.main(["--raw", str(tmp_path), "--name", "Dup", "--class", "published"]) == 3
+    assert "REFUSED" in capsys.readouterr().out

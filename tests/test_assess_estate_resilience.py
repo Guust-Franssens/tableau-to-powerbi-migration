@@ -555,12 +555,12 @@ def test_catalogue_collection_reads_only_listings_and_writes_no_false_zeros(monk
     assert no_sleep == []
 
 
-def test_catalogue_run_discards_stale_raw_evidence_of_omitted_passes(tmp_path):
+def test_catalogue_run_refuses_to_overwrite_existing_raw_evidence(monkeypatch, tmp_path):
     (tmp_path / "raw").mkdir()
-    for name in ("structure", "workbooks"):
-        (tmp_path / "raw" / f"{name}.json").write_text("{}", encoding="utf-8")
-    assess_estate._clear_final_artifacts(tmp_path, catalogue=True)
-    assert sorted(p.name for p in (tmp_path / "raw").iterdir()) == ["workbooks.json"]
+    (tmp_path / "raw" / "structure.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["assess_estate.py", "--out", str(tmp_path), "--catalogue-only"])
+    assert assess_estate.main() == 2
+    assert (tmp_path / "raw" / "structure.json").read_text(encoding="utf-8") == "{}"
 
 
 # --- 6. timeouts are named, configurable, and actually reach the socket --------------------------

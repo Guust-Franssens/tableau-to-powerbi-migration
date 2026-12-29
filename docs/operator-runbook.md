@@ -39,7 +39,7 @@ For an **approved live project**:
 & $t2p status --run '<absolute-run>'
 ```
 
-Use the absolute run printed by `start`; a scoped start reads the site's workbook, datasource and project
+Use the absolute run printed by `start`; the assessment stage of a scoped start reads the site's workbook, datasource and project
 listings only (no usage, IAM or scoring; run `t2p assess` for the estate assessment), and exit 0 means capture only.
 After successful capture, continue with the [agent handoff](../AGENTS.md#starting-a-migration--the-dispatchers-job):
 private briefs, START_READY / 0 before builders or validators, and independent Tableau sign-off.
