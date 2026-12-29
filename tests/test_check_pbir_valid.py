@@ -78,6 +78,12 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
             "error",
             None,
         ),  # unreadable code is not identified
+        (
+            0,
+            "WARNING [private text]\nWARNING [PBIR_OTHER]\n0 error(s), 1 warning(s); result=succeededWithWarnings\n",
+            "error",
+            None,
+        ),
         (0, "0 error(s), 0 warning(s); result=succeeded-not\n", "error", None),
         (0, "1 error(s), 0 warning(s); result=failed\n", "error", None),  # exit 0 contradicting its own summary
         (1, "see https://example.test/x\n", "error", None),  # malformed or empty output
@@ -137,6 +143,7 @@ def test_scan_status_and_render(monkeypatch, tmp_path, returncode, stdout, statu
     report = cpv.scan(tmp_path)
     assert report["status"] == status
     assert report["reports_invalid"] == (1 if status == "INVALID" else 0)
+    assert not report.get("schema_unreachable") or "PBIR_SCHEMA_UNREACHABLE" in stdout
     text = cpv.render(report)
     assert all(needle in text for needle in needles)
 

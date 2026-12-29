@@ -158,7 +158,11 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     gap = any(code == SCHEMA_UNREACHABLE for _level, code in headers)
     # One decision for both paths: warnings are accounted for only when the summary count equals the
     # warnings whose code was actually read.
-    unaccounted = not counts or int(counts[1]) != sum(lv != "ERROR" and cd != "UNRECOGNISED" for lv, cd in headers)
+    unaccounted = (
+        not counts
+        or int(counts[1]) != len([c for lv, c in headers if lv != "ERROR"])
+        or any(c == "UNRECOGNISED" for _lv, c in headers)
+    )
 
     if proc.returncode != 0 and (defects or (counts and counts[0] != "0")):
         # A real defect outranks a coverage gap, and the gap is disclosed beside it. Counts are never invented.
