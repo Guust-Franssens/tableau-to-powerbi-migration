@@ -329,9 +329,9 @@ keys the cache to the definition it was built from. Whether a culture-only, desc
 byte-identical rewrite also invalidates it is **UNMEASURED**.
 
 > ⚠️ **Do NOT gate on `cache.abf` mtime >= newest definition-file mtime.** That cache 15 s newer than
-> its definition is exactly the false green it would pass. After any TMDL rewrite that handoff
-> evidence depends on, refresh and save again (a metadata-only description pass does not trigger one by
-> itself: see `powerbi-ai-readiness`), then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
+> its definition is exactly the false green it would pass. A refused timestamp gate after a
+> metadata-only description pass (`powerbi-ai-readiness`) never triggers an automatic refresh or save;
+> report it. When handoff evidence needs fresh data, an operator-directed refresh and save, then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
 > `PREFLIGHT: DATA_OK` with no refresh). Compare behaviour, never timestamps.
 
 > **Hand-off rule:** leave the model **localized + refreshed**, and tell whoever commits to refresh
