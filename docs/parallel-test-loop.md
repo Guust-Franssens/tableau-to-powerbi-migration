@@ -263,21 +263,23 @@ On pull requests `.github/workflows/checks.yml` runs the Linux suite as `-n auto
 `not timing` under xdist). Pushes to `master`, schedules and manual runs keep the single serial
 `uv run pytest -q`.
 
-Measured on the hosted runners (issue #926, identical source, three runs): the pull-request `checks` job took 6:43, 9:42 and 6:12, against 14:56, 19:36 and 16:15 for the serial
-suite. The per-test outcome sets were identical (9,624 node ids, 182 skips in both). The only
-difference was a browser test failing in the uninstrumented serial baseline job.
-
+Measured on the hosted runners (issue #926, identical source, three runs, whole-job time): the pull-request `checks` job took 6:43, 9:42 and 6:12, against 14:56, 19:27 and 16:15 for the serial
+job. In run 52536339272, the one run compared id by id here, the 9,419 unique passed ids matched except `test_browser_file_render_and_interactions`, which failed only in the
+serial baseline job because that job never installed Chromium; it passed in the candidate. Skips
+were compared as `-rA` groups (file:line, reason, count: 97 groups, 183 skips in both), not as
+individual node ids, so identical skipped ids are not established.
 Gates that make this safe:
 
 - the controller never collects, so each worker publishes its collected node ids and engine map in
   `workeroutput` and the controller enforces the engine denominator and the unexpected-skip check on
   them; a worker that publishes nothing fails the run
-  (`test_engine_gate_is_enforced_on_the_xdist_controller`);
+  (`test_xdist_run_fails_when_a_worker_publishes_no_inventory`; the gate itself is covered by
+  `test_engine_gate_is_enforced_on_the_xdist_controller`);
 - `--basetemp` must stay at most 29 characters, because `tests/test_run_estate.py` needs a shallow
   `tmp_path` and its skip gate fails the run otherwise.
 
 Windows install tests were also tried as two shards. They produced an identical node set but no
-critical-path gain on the sampled runners (serial 7:10-9:39 against 7:15-9:18 for the slowest shard),
+critical-path gain on the sampled runners (two completed comparisons: serial 9:39 and 7:10 against 9:18 and 7:33 for the slowest shard),
 so the Windows job stays unsharded.
 The `gui` marker (issue #447: tests that opened a real top-level window) was retired with those tests
 in #831; no test in this repository spawns a window, so there is no opt-in tier left.
