@@ -95,7 +95,8 @@ SCHEMA_GAP_DETAIL = (
 )
 _RANK = {"OK": 0, "ERROR": 1, "INVALID": 2}
 
-_CODE_RE = re.compile(r"\[([A-Z][A-Z0-9_]{3,})\]")
+_HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)\s+\[([A-Z][A-Z0-9_]{3,})\]", re.MULTILINE)
+_SUCCESS_RE = re.compile(r"result=succeeded")
 _SUMMARY_RE = re.compile(r"(\d+)\s+error\(s\).*?(\d+)\s+warning\(s\)", re.IGNORECASE)
 
 
@@ -144,32 +145,26 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
 
     out = (proc.stdout or "") + (proc.stderr or "")
     counts = _SUMMARY_RE.search(out)
-    # Only a validator ERROR line names a defect; a WARN code (other than the schema gap) is not one.
-    defects = sorted({c for ln in out.splitlines() if ln.lstrip().startswith("ERROR") for c in _CODE_RE.findall(ln)})
-    gap = SCHEMA_UNREACHABLE in _CODE_RE.findall(out)
+    # Only the code in an unindented header names a diagnostic; prose lines below it are never read.
+    headers = _HEADER_RE.findall(out)
+    defects = sorted({code for level, code in headers if level == "ERROR"})
+    gap = any(code == SCHEMA_UNREACHABLE for _level, code in headers)
     exit_code = proc.returncode
+    errors = int(counts.group(1)) if counts else None
 
-    # Only the validator's own summary line is positive evidence. Without it (empty, garbage or a crashed
-    # CLI) this gate has no opinion, whatever the exit code says.
+    if exit_code != 0 and (defects or errors):
+        # A real defect outranks a coverage gap, and the gap is disclosed beside it. Counts are never invented.
+        reason = "validator reported " + (", ".join(defects) or f"{errors} error(s)")
+        entry = {"report": str(report), "status": "invalid", "exit_code": exit_code, "codes": defects}
+        if counts:
+            entry.update(errors=errors, warnings=int(counts.group(2)))
+        return {**entry, "schema_unreachable": gap, "reason": f"{reason}; {SCHEMA_GAP_DETAIL}" if gap else reason}
+    # Without a summary line (empty, garbage or a crashed CLI) this gate has no opinion on a pass.
     if not counts:
         return unestablished("validator produced no usable output", exit_code=exit_code)
-    errors = int(counts.group(1))
-    if exit_code != 0 and (errors or defects):
-        # A real defect outranks a coverage gap, and the gap is disclosed beside it.
-        reason = "validator reported " + (", ".join(defects) or f"{errors} error(s)")
-        return {
-            "report": str(report),
-            "status": "invalid",
-            "exit_code": exit_code,
-            "codes": defects,
-            "errors": errors,
-            "warnings": int(counts.group(2)),
-            "schema_unreachable": gap,
-            "reason": f"{reason}; {SCHEMA_GAP_DETAIL}" if gap else reason,
-        }
     if gap:
         return unestablished(SCHEMA_GAP_DETAIL, exit_code=exit_code, schema_unreachable=True)
-    if exit_code != 0 or errors or defects:
+    if exit_code != 0 or errors or defects or not _SUCCESS_RE.search(out):
         return unestablished("validator exit status and diagnostics disagree", exit_code=exit_code)
     return {"report": str(report), "status": "valid", "exit_code": 0, "codes": [], "errors": 0}
 

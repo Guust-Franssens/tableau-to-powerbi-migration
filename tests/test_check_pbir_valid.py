@@ -62,6 +62,18 @@ def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncod
         assert entry["codes"] == codes and entry["errors"] == errors
 
 
+def test_only_header_codes_count_and_a_defect_without_a_summary_is_kept(monkeypatch, tmp_path) -> None:
+    """Prose under a header never names a code; a known defect beside the gap survives a missing summary."""
+    text = "ERROR [PBIR_ROLE_REQUIRED_MISSING]\n  Role [SYNTHETIC_NAME] missing\nWARNING [PBIR_SCHEMA_UNREACHABLE]\n"
+    _fake_run(monkeypatch, 1, text)
+    entry = cpv.validate_one(tmp_path / "X.Report", CLI)
+    assert entry["status"] == "invalid" and entry["codes"] == ["PBIR_ROLE_REQUIRED_MISSING"]
+    assert "SYNTHETIC_NAME" not in entry["reason"] and "schema validation was not established" in entry["reason"]
+    assert "errors" not in entry
+    _fake_run(monkeypatch, 0, "0 error(s), 0 warning(s); result=failed\n")
+    assert cpv.validate_one(tmp_path / "X.Report", CLI)["status"] == "error"
+
+
 def test_unreadable_validator_text_is_unestablished_not_a_crash(monkeypatch, tmp_path) -> None:
     def _run(*_a, **_k):
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")

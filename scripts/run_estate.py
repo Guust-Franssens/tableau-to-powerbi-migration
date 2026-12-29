@@ -3719,7 +3719,10 @@ def check_pbir_validity(out_dir: Path, report_free: bool = False) -> dict:
     empty discovery; every discovered report is validated regardless.
     """
     # No shipping tree means nothing ships to validate: never fall back to the pristine `reports/` baseline.
-    report = scan_pbir_validity(out_dir / "pbip", report_free=report_free)
+    # With a shipping tree, hand over the bundle root (not `pbip/` itself, which would treat a unit
+    # folder named `pbip` as the tree). Without one, pass the absent `pbip/` so `reports/` is never scanned.
+    shipping = out_dir if (out_dir / "pbip").is_dir() else out_dir / "pbip"
+    report = scan_pbir_validity(shipping, report_free=report_free)
     (out_dir / PBIR_VALID_REPORT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
