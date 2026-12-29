@@ -737,8 +737,12 @@ def test_skill_description_edit_refuses_changed_or_duplicate_target(tmp_path):
     for body in (
         b"table Sales\n\n\tmeasure Total = SUM(Sales[x]) * 100\n",
         b"table Sales\n\n\tmeasure Total = SUM(Sales[x])\n\n\tmeasure Total = SUM(Sales[x])\n",
+        b"table Sales\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])\n\n\tmeasure Total = SUM(Sales[x])\n",
+        b"table Sales\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])\n"
+        b"\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])\n",
     ):
         sales.write_bytes(body)
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as refused:
             exec(code, {})  # pylint: disable=exec-used
+        assert refused.value.code not in (0, None)
         assert sales.read_bytes() == body
