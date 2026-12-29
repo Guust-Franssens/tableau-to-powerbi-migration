@@ -33,7 +33,7 @@ import sys
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Generic, TypeVar
 
 import check_desktop_orphans as check_desktop_orphans_module
@@ -3052,7 +3052,7 @@ def check_ai_instructions(target: Path) -> dict[str, Any]:
 
 
 def check_cache_freshness(target: Path) -> dict[str, Any]:
-    """Partial cache validity: file-backed cache existence + mtime only, never live-row proof."""
+    """Cache presence only; never timestamps or live-row proof (pbip-model-refresh: compare behaviour)."""
     models = shipping_models(target, include_standalone=True)
     if not models:
         return {
@@ -3061,29 +3061,17 @@ def check_cache_freshness(target: Path) -> dict[str, Any]:
             "verification": "PARTIAL",
             "detail": "no semantic model found",
         }
-    rows = []
-    for model in models:
-        cache = model / ".pbi" / "cache.abf"
-        tmdls = list((model / "definition").rglob("*.tmdl")) if (model / "definition").is_dir() else []
-        newest = max((path.stat().st_mtime for path in tmdls), default=0.0)
-        if not cache.is_file():
-            state = "NO_CACHE"
-        elif cache.stat().st_mtime < newest:
-            state = "STALE"
-        else:
-            state = "FRESH_BY_MTIME"
-        rows.append({"model": str(model), "status": state})
-    stale = [row for row in rows if row["status"] == "STALE"]
+    rows = [
+        {"model": str(model), "status": "PRESENT" if (model / ".pbi" / "cache.abf").is_file() else "NO_CACHE"}
+        for model in models
+    ]
     missing = [row for row in rows if row["status"] == "NO_CACHE"]
-    status = STATUS_FINDINGS if stale else (STATUS_NOT_CHECKED if missing else STATUS_PASS)
-    detail = "mtime-only partial check; PASS means fresh by mtime only, not proven data validity"
     return {
         "id": "cache-freshness",
-        "status": status,
+        "status": STATUS_NOT_CHECKED if missing else STATUS_PASS,
         "verification": "PARTIAL",
-        "detail": detail,
+        "detail": "presence-only partial check; PASS means a cache file exists, not proven data validity",
         "models": rows,
-        "stale": len(stale),
         "missing": len(missing),
     }
 
@@ -3142,20 +3130,34 @@ def _numeric_check(
 
 
 def _working_namespace(snapshot: _PinnedSnapshot, target: Path) -> dict[str, Any]:
-    """Join names only: W's current declaration, exact validated iterations and the admitted cache."""
-    allowed = set(snapshot.handoff.declared_paths) | {"package-manifest.json"}
+    """Join names: W's declaration, exact validated iterations, the admitted cache and Desktop's Save files.
+
+    Builders may add or remove files inside ``<report>/definition/`` and ``<model>/definition/``; the
+    receipt's working revision still pins every name and byte there, and the handoff read keeps
+    ``definition.pbir`` and ``definition/model.tmdl`` required.
+    """
+    handoff = snapshot.handoff
+    builders = (f"{handoff.report_path}/definition/", f"{handoff.model_path}/definition/")
+    allowed = {name for name in handoff.declared_paths if not name.startswith(builders)} | {"package-manifest.json"}
+    desktop = {
+        PurePosixPath(handoff.pbip_path).with_name(".gitignore").as_posix(),
+        f"{handoff.report_path}/.pbi/localSettings.json",
+        f"{handoff.model_path}/.pbi/localSettings.json",
+        f"{handoff.model_path}/.pbi/editorSettings.json",
+    }
     for item in snapshot.chain:
         prefix = item.directory.relative_to(target).as_posix()
         allowed.add(f"{prefix}/{iteration_receipt.RECEIPT_NAME}")
         allowed.update(f"{prefix}/{page['powerbi']['path']}" for page in item.payload["generated"]["pages"])
     artifact = snapshot.chain[-1].payload["generated"]["artifact"]
     if artifact["cache_sha256"] is not None and artifact["cache_byte_count"] > 0:
-        allowed.add(f"{snapshot.handoff.model_path}/.pbi/cache.abf")
+        allowed.add(f"{handoff.model_path}/.pbi/cache.abf")
     try:
         current, _ = revision.tree_files(target)
     except revision.RevisionError as error:
         return _completion_row("current-working-namespace", "NAMESPACE", error.code)
-    missing, extra = sorted(allowed - current.keys()), sorted(current.keys() - allowed)
+    missing = sorted(allowed - current.keys())
+    extra = sorted(name for name in current.keys() - allowed - desktop if not name.startswith(builders))
     return {
         **_completion_row(
             "current-working-namespace",
@@ -3587,7 +3589,11 @@ def check_desktop_orphans(target: Path) -> dict[str, Any]:
 
 
 def check_engine_receipt(target: Path) -> dict[str, Any]:
-    """Engine receipt presence and drift; check_engine_receipts.py remains the drift authority."""
+    """A missing, unreadable or version-less receipt blocks; version drift (native exit 1) is an advisory WARN.
+
+    Drift cannot be cleared mid-migration, because an engine rerun is forbidden then. Exit 2 (no
+    installed engine version to compare against) still blocks: an operator can fix that.
+    """
     receipt = target / "engine-output-receipt.json"
     if not receipt.is_file():
         return {"id": "engine-receipt", "status": STATUS_NOT_CHECKED, "detail": "no engine-output-receipt.json"}
@@ -3596,13 +3602,15 @@ def check_engine_receipt(target: Path) -> dict[str, Any]:
         payload = _read_json(receipt)
     except (OSError, json.JSONDecodeError) as exc:
         return {"id": "engine-receipt", "status": STATUS_FINDINGS, "detail": f"unreadable receipt: {exc}"}
-    status = STATUS_PASS if proc.returncode == 0 else STATUS_FINDINGS
+    engine = payload.get("engine") if isinstance(payload, dict) else None
+    version = engine.get("version") if isinstance(engine, dict) else None
+    drift = proc.returncode == 1 and isinstance(version, str) and bool(version)
     return {
         "id": "engine-receipt",
-        "status": status,
+        "status": STATUS_PASS if proc.returncode == 0 or drift else STATUS_FINDINGS,
         "native_status": "OK" if proc.returncode == 0 else "WARN",
         "native_exit": proc.returncode,
-        "engine": payload.get("engine") if isinstance(payload, dict) else None,
+        "engine": engine,
         "stdout": proc.stdout.strip(),
         "stderr": proc.stderr.strip(),
     }
@@ -4237,7 +4245,9 @@ def _render_check_headline(check: dict[str, Any]) -> list[str]:  # pylint: disab
     if check_id == "path-ceiling" and _path_ceiling_budget_note(check):
         return [f"  {check_id}: {status} ({native}; {_path_ceiling_budget_note(check)})"]
     if "native_exit" in check:
-        return [f"  {check_id}: {status} ({native})"]
+        # Advisory drift stays visible even though it no longer blocks.
+        warnings = check.get("stdout", "").splitlines() if check_id == "engine-receipt" and check["native_exit"] else []
+        return [f"  {check_id}: {status} ({native})", *(f"      {line}" for line in warnings)]
     detail = f" - {check['detail']}" if check.get("detail") else ""
     return [f"  {check_id}: {status}{detail}"]
 
@@ -4262,8 +4272,7 @@ def _render_model_detail(check: dict[str, Any]) -> list[str]:
             lines.append(f"      model: {model['model']} [{model['status']}]")
     if check.get("verification") == "PARTIAL":
         lines.append(
-            "      PARTIAL: cache presence/mtime only; "
-            "not proof of loaded data, persistence or cold-reopen correctness."
+            "      PARTIAL: cache presence only; not proof of loaded data, persistence or cold-reopen correctness."
         )
     for stub in check.get("stubs", []):
         state = "EXEMPTED (not repaired)" if stub["exempted"] else "UNEXEMPTED"

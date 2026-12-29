@@ -17,7 +17,6 @@ import inspect
 import dataclasses
 import json
 import os
-import time
 import shutil
 import subprocess
 import sys
@@ -63,8 +62,6 @@ def _freshen_clean_fixture_cache(fixture: Path | None = None) -> Path:
     cache = fixture / "pbip" / "Book" / "Book.SemanticModel" / ".pbi" / "cache.abf"
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text("cache placeholder\n", encoding="utf-8")
-    future = time.time() + 60
-    os.utime(cache, (future, future))
     return fixture
 
 
@@ -2481,7 +2478,7 @@ def test_cli_model_scope_reports_not_checked_for_unattributable_connection_fixtu
     assert result.returncode == cu.EXIT_NOT_CHECKED, result.stdout + result.stderr
     assert "UNIT CHECK (model scope): NOT_CHECKED" in result.stdout
     assert "connection-fidelity: NOT_CHECKED (native SKIPPED exit 3)" in result.stdout
-    assert "cache-freshness: PASS - mtime-only partial check" in result.stdout
+    assert "cache-freshness: PASS - presence-only partial check" in result.stdout
     assert "data-model: PASS" in result.stdout
 
 
@@ -5383,8 +5380,14 @@ def test_r2_complete_partition_accounting(
     [
         "rogue.txt",
         "validation/loose.png",
+        ".gitignore",
+        "fabric/definition/x.tmdl",
+        f"{R2_MODEL}/rogue.tmdl",
+        f"{R2_MODEL}/definitionX/x.tmdl",
         f"{R2_MODEL}/.pbi/unappliedChanges.json",
+        f"{R2_REPORT}/.pbi/editorSettings.json",
         f"{R2_REPORT}/.pbi/rogue.json",
+        f"{R2_REPORT}/StaticResources/x.png",
     ],
 )
 def test_r2_namespace_rejects_extra_files_even_with_current_valid_pin(
@@ -5406,11 +5409,78 @@ def test_r2_namespace_missing_declared_file_is_not_a_new_smaller_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
 ) -> None:
     package = _r2_package(tmp_path)
-    (package / R2_TABLE).unlink()
+    (package / R2_MODEL / "definition.pbism").unlink()
     token, _, _ = _r2_seal(package, monkeypatch)
     report = cu.run_all(package, receipt_sha256=token)
-    assert _r2_check(report, "current-working-namespace")["missing"] == [R2_TABLE]
+    assert _r2_check(report, "current-working-namespace")["missing"] == [f"{R2_MODEL}/definition.pbism"]
     assert report["exit_code"] == 2 and r2_gate_runtime == []
+
+
+def test_r2_desktop_save_files_and_builder_definition_edits_reach_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    package = _r2_package(tmp_path)
+    _r2_expand_report(package)
+    p1 = f"{R2_REPORT}/definition/pages/p1/visuals"
+    shutil.rmtree(package / p1 / "v2")
+    visual = json.loads((package / p1 / "v1/visual.json").read_bytes())
+    visual["name"], visual["position"]["x"] = "v9", 650
+    _r2_put(package, f"{p1}/v9/visual.json", visual)
+    manifest = json.loads((package / "package-manifest.json").read_bytes())
+    del manifest["contents"]["files"][f"{R2_MODEL}/definition/cultures/en-US.tmdl"]
+    _r2_put(package, "package-manifest.json", manifest)
+    for name in (
+        "fabric/.gitignore",
+        f"{R2_REPORT}/.pbi/localSettings.json",
+        f"{R2_MODEL}/.pbi/localSettings.json",
+        f"{R2_MODEL}/.pbi/editorSettings.json",
+    ):
+        _r2_put(package, name, {"written_by": "Power BI Desktop Save"})
+    token, _, _ = _r2_seal(package, monkeypatch)
+    report = cu.run_all(package, receipt_sha256=token)
+    row = _r2_check(report, "current-working-namespace")
+    assert report["status"] == "COMPLETE" and row["missing"] == row["extra"] == [], cu.render(report)
+
+
+@pytest.mark.parametrize(
+    "receipt,installed,status,native_exit",
+    [
+        ('{"engine": {"version": "2.368.0"}}', "2.368.0", "PASS", 0),
+        ('{"engine": {"version": "2.300.0"}}', "2.368.0", "PASS", 1),
+        ('{"engine": {}}', "2.368.0", "FINDINGS", 1),
+        ("[]", "2.368.0", "FINDINGS", 1),
+        ("{", "2.368.0", "FINDINGS", None),
+        ('{"engine": {"version": "2.300.0"}}', "", "FINDINGS", 2),
+        (None, "2.368.0", "NOT_CHECKED", None),
+    ],
+    ids=["current", "drift", "version-less", "not-object", "unreadable", "no-installed-version", "missing"],
+)
+def test_r2_engine_receipt_drift_is_advisory_but_integrity_blocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    r2_gate_runtime: list,
+    receipt: str | None,
+    installed: str,
+    status: str,
+    native_exit: int | None,
+) -> None:
+    monkeypatch.setattr(importlib.import_module("check_engine_receipts"), "engine_version", lambda _root: installed)
+    if receipt is not None:
+        (tmp_path / "engine-output-receipt.json").write_text(receipt, encoding="utf-8")
+    row = cu.check_engine_receipt(tmp_path)
+    assert (row["status"], row.get("native_exit")) == (status, native_exit), row
+    assert ("WARN:" in "\n".join(cu._render_check_headline(row))) is bool(native_exit)
+
+
+def test_r2_engine_drift_stays_visible_without_blocking_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    package = _r2_package(tmp_path)
+    token, _, _ = _r2_seal(package, monkeypatch)
+    monkeypatch.setattr(importlib.import_module("check_engine_receipts"), "engine_version", lambda _root: "2.999.0")
+    report = cu.run_all(package, receipt_sha256=token)
+    assert report["status"] == "COMPLETE" and _r2_check(report, "engine-receipt")["native_exit"] == 1
+    assert "receipt engine.version 2.368.0 is older than installed canonical engine 2.999.0" in cu.render(report)
 
 
 @pytest.mark.parametrize(

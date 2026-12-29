@@ -1162,7 +1162,7 @@ def test_model_check_real_owner_preserves_model_evidence(tmp_path, capfd, damage
     assert checks["connection-fidelity"]["native_status"] == "SKIPPED"
     assert checks["connection-fidelity"]["status"] == "NOT_CHECKED", "fixture cannot establish connection attribution"
     assert checks["cache-freshness"]["verification"] == "PARTIAL"
-    assert checks["cache-freshness"]["models"][0]["status"] == "FRESH_BY_MTIME"
+    assert checks["cache-freshness"]["models"][0]["status"] == "PRESENT"
     counts = checks["ai-descriptions"]["models"][0]["counts"]
     assert counts == {
         kind: {
@@ -1186,7 +1186,7 @@ def test_model_check_real_owner_preserves_model_evidence(tmp_path, capfd, damage
         assert stub["canonical"] == "measure:Sales[Total Revenue]"
         assert bool(stub["matched_exemptions"]) == (damage == "stub-exempted")
     human = check_unit.render(native)
-    assert "PARTIAL: cache presence/mtime only" in human
+    assert "PARTIAL: cache presence only" in human
     assert "table: " in human and "column: " in human and "measure: " in human
     diagnostics = checks["ai-instructions"]["models"][0]
     assert diagnostics["stdout"] or diagnostics["stderr"]
