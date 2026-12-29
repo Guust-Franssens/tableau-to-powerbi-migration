@@ -4405,8 +4405,9 @@ def main(argv: list[str] | None = None) -> int:
     # The approval record is never an output target: equal resolved paths, or samefile for existing aliases.
     record = args.approval_record and args.approval_record.expanduser().resolve()
     out = args.json and args.json.resolve()
-    if record and out and (out == record or (out.exists() and record.exists() and out.samefile(record))):
-        parser.error("--json must not overwrite the --approval-record input")
+    if record and out:
+        if out == record or (out.exists() and record.exists() and out.samefile(record)):
+            parser.error("--json must not overwrite the --approval-record input")
 
     # ⚠️ Classification precedes the directory pre-check, which FOLLOWS: `is_dir()` dereferences a
     # junction, and the usage error below echoes the supplied path. Running it first is how the entry
