@@ -658,8 +658,8 @@ report/model unless you chose a shared target explicitly. A published source is 
 dependency, not authorisation to commission its delivery, and no `package_unit.py` run is a dry run.
 Decide from the survey and provenance you already hold, read-only. If the owned model cannot establish
 its real source legs, or the workbook uses two distinct published providers that one binding cannot
-share, stop before provider fanout and offer the supported alternatives (explicit shared delivery, or
-split the workbook). Repeated references to one provider are fine; unresolved identity is unknown, not
+share, stop before provider fanout and offer what is supported (explicit shared delivery for a single
+provider, or split the workbook). Repeated references to one provider are fine; unresolved identity is unknown, not
 two providers. This is a manual decision, not enforced by the packager, which cannot see intent across
 commands (owned integration of published sources is not supported yet, #857/#858).
 
