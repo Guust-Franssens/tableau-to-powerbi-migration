@@ -328,7 +328,8 @@ def _fresh_reference_package(  # pylint: disable=too-many-arguments,too-many-loc
     provenance_path = bundle / "source-provenance.json"
     provenance = json.loads(provenance_path.read_bytes())
     for row in provenance["inputs"]:
-        row["input"]["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        row["input"]["sha256"] = digest.upper() if row["input"]["sha256"].isupper() else digest
     provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
     source_dir = bundle / "source"
     source_dir.mkdir()
@@ -1504,6 +1505,25 @@ def test_a_server_row_beside_a_local_row_attributes_nothing_and_ships_nothing(tm
         if row.role == pkg.pri.ROLE_SOURCE_PROVENANCE
     )
     assert (role.state, role.code) == (pkg.pri.STATE_MISSING, pkg.pri.CODE_PROVENANCE_ROWS)
+    assert crr.scan(root)["status"] != crr.STATUS_START_READY
+
+
+def test_a_single_uppercase_sha_row_is_selected_but_s2_still_refuses_it(tmp_path: Path) -> None:
+    """The stamper writes lowercase: a hand-edited uppercase digest must not reach START_READY."""
+    root = _fresh_reference_package(
+        tmp_path,
+        bundle_options={
+            "provenance_luid": None,
+            "asset_prefix": None,
+            "local_provenance": {"phase": LOCAL_ONLY, "inputs": [{"upper_sha": True}]},
+        },
+    )
+    role = next(
+        row
+        for row in pkg.pri.verify_phase1_role_identity((root,))[0].roles
+        if row.role == pkg.pri.ROLE_SOURCE_PROVENANCE
+    )
+    assert (role.state, role.code) == (pkg.pri.STATE_MISMATCH, pkg.pri.CODE_PROVENANCE_SHA), role
     assert crr.scan(root)["status"] != crr.STATUS_START_READY
 
 
