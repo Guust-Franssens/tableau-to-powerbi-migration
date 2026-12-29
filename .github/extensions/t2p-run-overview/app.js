@@ -39,7 +39,7 @@ async function api(path, body) {
 function scopeText(env) {
     const sd = env.scope_denominator;
     if (!sd) return "Scope: unknown";
-    const total = sd.status === "established" && sd.counts && Object.values(sd.counts).every(Number.isFinite) ? Object.values(sd.counts).reduce((a, b) => a + b, 0) : null;
+    const total = sd.status === "established" && sd.counts && [sd.counts.workbooks, sd.counts.required_datasources].every(Number.isFinite) ? sd.counts.workbooks + sd.counts.required_datasources : null;
     return `Scope: ${label(sd.status)}${total === null ? "" : ` · ${total}`}`;
 }
 
@@ -160,14 +160,20 @@ function render() {
     root.replaceChildren(...out.filter(Boolean));
 }
 
+let seq = 0;
 async function run(call) {
+    const mine = ++seq;
     try {
         const prevRun = current?.run;
-        current = await call();
+        const next = await call();
+        if (mine !== seq) return;
+        current = next;
         const id = (u) => `${u.kind}|${u.unit ?? u.name}`;
-        const fresh = current.run === prevRun && selected ? current.snapshot?.envelope?.units?.find((u) => id(u) === id(selected)) : null;
-        selected = fresh ?? null;
+        const same = current.run === prevRun && selected ? (current.snapshot?.envelope?.units ?? []).filter((u) => id(u) === id(selected)) : [];
+        selected = same.length === 1 ? same[0] : null;
     } catch (err) {
+        if (mine !== seq) return;
+        selected = null;
         current = { run: current?.run ?? null, snapshot: { state: "error", error: err.message } };
     }
     if (current.run && document.activeElement !== runInput) runInput.value = current.run;
@@ -177,6 +183,8 @@ async function run(call) {
 document.getElementById("select").addEventListener("submit", (e) => {
     e.preventDefault();
     filters.q = filters.stage = filters.kind = "";
+    selected = null;
+    render();
     run(() => api("/api/select", { run: runInput.value }));
 });
 document.getElementById("refresh").addEventListener("click", () => run(() => api("/api/refresh", {})));

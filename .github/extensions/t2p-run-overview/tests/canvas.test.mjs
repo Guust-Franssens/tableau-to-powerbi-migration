@@ -73,6 +73,10 @@ test("panel API: key required, host bound, late result after reselect is dropped
         });
         assert.equal(rebinding, 403);
         assert.equal((await fetch(`${base}..%2f..%2fextension.json`)).status, 404);
+        for (const type of ["text/plain", "application/jsonp", undefined]) {
+            const res = await fetch(`${base}api/refresh`, { method: "POST", headers: { "x-panel-key": panel.key, ...(type && { "content-type": type }) }, body: "{}" });
+            assert.equal(res.status, 415);
+        }
         const stale = panel.select("old");
         await panel.select("new");
         release();

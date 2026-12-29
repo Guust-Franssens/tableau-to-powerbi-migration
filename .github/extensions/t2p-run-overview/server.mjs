@@ -18,10 +18,10 @@ export async function createPanel({ run = null, readRun = defaultReadRun } = {})
     const key = randomBytes(24).toString("hex");
     const state = { run, generation: 0, snapshot: null, busy: false };
 
-    // A result belongs to the selection that started it; a late one is dropped.
+    // A result belongs to the latest request; any older one is dropped.
     async function refresh() {
         if (!state.run) return;
-        const generation = state.generation;
+        const generation = ++state.generation;
         state.busy = true;
         const snapshot = summarize(await readRun(state.run));
         if (generation !== state.generation) return;
@@ -30,7 +30,6 @@ export async function createPanel({ run = null, readRun = defaultReadRun } = {})
     }
 
     async function select(next) {
-        state.generation += 1;
         state.run = next;
         state.snapshot = null;
         await refresh();
@@ -75,7 +74,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun } = {})
 
         if (req.method === "GET" && pathname === "/api/state") return json(200, view());
         if (req.method === "POST" && (pathname === "/api/refresh" || pathname === "/api/select")) {
-            if (!String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() === "application/json") return json(415, { error: "json only" });
+            if (String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() !== "application/json") return json(415, { error: "json only" });
             let body;
             try {
                 body = JSON.parse((await readBody(req)) || "{}");

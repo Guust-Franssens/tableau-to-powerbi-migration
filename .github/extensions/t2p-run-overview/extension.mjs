@@ -12,7 +12,7 @@ const actionHandlers = {
         if (!panel?.state.run) return { state: "no-run-selected" };
         await panel.refresh();
         const snap = panel.state.snapshot;
-        return { state: snap?.state ?? "pending", mode: snap?.mode, exitCode: snap?.exitCode, counts: snap?.counts ?? null, observedAt: snap?.observedAt };
+        return { state: snap?.state ?? "pending", mode: snap?.mode, exitCode: snap?.exitCode, counts: snap?.counts ?? null, inventoryScope: snap?.inventoryScope ?? null, observedAt: snap?.observedAt };
     },
 };
 

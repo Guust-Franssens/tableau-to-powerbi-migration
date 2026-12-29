@@ -74,5 +74,6 @@ export function summarize(snapshot) {
         ...snapshot,
         mode,
         counts: units ? { total: units.length, byStage: tally(units, "stage"), byKind: tally(units, "kind") } : null,
+        inventoryScope: envelope.inventory_scope ?? null,
     };
 }
