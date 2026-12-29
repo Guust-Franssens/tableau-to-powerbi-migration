@@ -58,7 +58,7 @@ cannot be ruled out (no current file, and an unreadable command line or a relati
 unreadable listing, or a holder whose start token cannot be read. --process-start with a path is a usage
 error (exit 2). A Desktop that failed to load a file chosen through File > Open is not found this way.
 Exit codes: 0 ready (or check passed, or refresh verdict OK); 2 refused or failed; with --refresh the
-refresh verdict (1 data or persist failure, 3 needs a human, including Desktop left open on a dialog);
+refresh verdict (1 data or persist failure, including DATA_ERRORS left open, 3 other human stops);
 with --observe 0 only for READY, 3 for every other observed state; with --collect 0 collected, 3 no
 dialog, 2 refused or not collected.
 """
@@ -82,6 +82,7 @@ from _desktop_frame import fit_launched_frame
 from _desktop_observer import dialog_stop_detail, observation_output, observe, process_start
 from probe_desktop_query import ADOMD_CLIENT_DLL, AdomdUnavailable, _load_adomd_from
 from refresh_pbip_model import (
+    RefreshExit,
     _bridge_readiness_result,
     _build_arg_parser,
     _credential_state,
@@ -544,7 +545,9 @@ def refresh_and_close(path: Path, canaries: list[str] | None, no_save: bool) -> 
             args.one_step = True
             result = _run(args, pid, require_clean=False)
     finally:
-        left_for_human = _release(pid, token, result)
+        left_for_human = result is not RefreshExit.DATA_ERRORS and _release(pid, token, result)
+    if result is RefreshExit.DATA_ERRORS:
+        print(f"OPEN_DESKTOP: PID {pid} left open for a human to inspect the Refresh errors", flush=True)
     return 3 if left_for_human else result
 
 

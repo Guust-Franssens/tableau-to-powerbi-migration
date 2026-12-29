@@ -21,8 +21,8 @@ How it works
 - Default: check the bridge, the observer and the model identity, invoke Desktop's own Refresh through
   UI Automation, wait for typed engine completion (every source partition refreshed after the Invoke),
   run the canaries, then Desktop's own guarded Save, then print one `REFRESH:` verdict. `--no-save`
-  skips Save only. A dialog stops the run for a human (`DIALOG_NEEDS_HUMAN`); on failure its Copy details
-  link is collected automatically to stderr. No other prompt action is taken, and the verdict is unchanged.
+  skips Save only. An observed Refresh error summary stops with DATA_ERRORS and its text on stderr.
+  Other blocking dialogs stop with DIALOG_NEEDS_HUMAN and automatic Copy details when available.
 - Progress: `REFRESH_STATUS` lines stream on field changes and about every 10 seconds while waiting, read
   from a separate ADOMD connection that stays readable while Desktop's refresh popup is up. Progress
   never decides the result. `REFRESH_SUMMARY` precedes the data verdict; on a refusal it follows the
@@ -70,6 +70,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 from typing import Literal
 
@@ -108,7 +109,7 @@ from _desktop_actions import (
     read_partition_snapshot,
 )
 from _source_scope import SourceScopeError, check_source_scope, load_expected_sources
-from _desktop_details import collect_command, emit_line
+from _desktop_details import collect_command, emit_line, refresh_errors
 
 # Per-model interprocess lock that serializes one model's UI Refresh/Save, in its own module;
 # re-exported so callers and tests reach it via refresh_pbip_model.
@@ -141,7 +142,18 @@ from _desktop_observer import (
     main_frame,
     POLL_INTERVAL_SECONDS,
     process_start,
+    sanitize_title,
 )
+
+
+class RefreshExit(IntEnum):
+    """Distinguish an observed error dialog from other exit-1 failures even after it disappears."""
+
+    DATA_ERRORS = 1
+
+
+class _LoadErrors(DialogFoundError):
+    """A Refresh summary that must stop the wait even if the partitions become READY."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -952,17 +964,20 @@ def _ui_observer_state(
     watching: bool = False,
     timeout_seconds: float = 8.0,
 ) -> Observation:
-    """One observation of the held Desktop; READY is always judged strictly.
-
-    ``watching`` returns a non-READY snapshot after the identity checks only, so a dialog is relayed
-    rather than ending the wait; otherwise anything short of READY refuses.
-    """
+    """Judge READY strictly. While watching, a confirmed Refresh error ends the dialog wait early."""
+    deadline = time.monotonic() + timeout_seconds
     state = _in_flight_credential_state(
         context.pid,
         expected_process_start=context.bound.identity.process_start,
         timeout_s=max(0.01, min(8.0, timeout_seconds)),
     )
     _watch_ui_identity(context, state)
+    if watching and state.dialog and (remaining := deadline - time.monotonic()) > 0:
+        lines = refresh_errors(context.pid, context.bound.identity.process_start, context.root_hwnd, min(5, remaining))
+        if lines:
+            for line in lines:
+                emit_line(sys.stderr, f"DESKTOP_DETAILS: {sanitize_title(line)}")
+            raise _LoadErrors(context.pid, state.dialog)
     return state if watching and state.state != "READY" else _require_ui_ready(context, state)
 
 
@@ -1065,11 +1080,7 @@ def _wait_for_engine_completion(
     action_started_ticks: int,
     deadline: float,
 ) -> tuple[bool, CompletionResult | None]:
-    """Poll exact typed partition evidence; only identity loss or the deadline stop the wait.
-
-    A dialog does NOT end this wait (#831 D2): the progress stream relays its title so the agent can
-    ask the human. Completion authority stays with ``check_completion``.
-    """
+    """Poll typed partition evidence. An observed load error vetoes completion, never proves it."""
     _ui_read_budget(deadline, float("inf"))
     cancelled = threading.Event()
     outcome: dict[str, object] = {}
@@ -1277,6 +1288,9 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
 
 def _ui_stop(exc: Exception, stage: str | None, other: str, code: int) -> int:
     """Print the one refusal line for an exception raised inside a UI step; return its exit code."""
+    if isinstance(exc, _LoadErrors) and stage == "Completion":
+        print("REFRESH: DATA_ERRORS (Desktop reported load errors; canaries and Save withheld)")
+        return RefreshExit.DATA_ERRORS
     if isinstance(exc, DialogFoundError):
         _emit_dialog_finding(exc.pid, exc.finding)
         return 3
@@ -1835,7 +1849,7 @@ def _run(args: argparse.Namespace, pid: int, *, require_clean: bool) -> int:
         except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             pass  # A missing diagnostic identity cannot authorize collection or prevent the operation.
     result = _run_operation(args, pid, require_clean=require_clean)
-    if result != 0 and not args.verify_only:
+    if result != 0 and result is not RefreshExit.DATA_ERRORS and not args.verify_only:
         try:
             collect_command(str(pid), token)
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
