@@ -136,7 +136,7 @@ Do not ask the human to generate the note.
 | `manifest_scope.py` | **Library, no CLI**: the ONE allowlist mechanism every shipped handover manifest is projected through, plus the declarative surface of what a package may contain. `project(payload, spec)` returns `(kept, dropped paths)` and recurses, so an unenumerated field is dropped **at whatever depth it appears** and reported by full path (`workbooks[].future_nested`), de-duplicated to one entry however many rows carry it. It exists as its own module because round-2 review found the round-1 allowlist re-implemented per manifest and stopping at the collection boundary — three fail-open leaks of the same class — and `docs/review-throughput-postmortem.md` measured that shape directly: **66% of round-2+ findings were a known class rediscovered one site at a time**. The specs are grounded, not guessed: each row allowlist is the field set measured on `_runs/407-dryrun-gates/bundle`, checked per key for foreign names and absolute paths before approval. |
 | `host_paths.py` | **Library, no CLI**: THE single definition of *"does this text disclose a location on a host?"* — imported by the repo's commit gate (`set_data_folder.py --check`), by `manifest_scope.redact_host_paths` and by `package_unit._declares_unsafe_path`, so a package can never ship what a commit could not. It exists because the definition had been *copied* into three guards and two copies drifted into asking a weaker question: one anchored it with `^`, the other parsed the string as a path. Both therefore answered *"IS this a path?"*, which any prefix defeats — measured on PR #480, one host path prefixed with `HTTP 503: ` (as `classify_export_error` writes it into `retry_reasons[]`) was refused by the commit gate and **shipped** by both others. Every predicate here uses `search`, never `match`: a shipped artifact's question is containment, not shape. ⚠️ **Two questions, and which one you want depends on what you are gating.** `discloses_host_path()` is the COMMIT gate's — a *profile* root only, because it is searched over every git-tracked file and this repo's own fixtures and runbooks name build drives, UNC shares and POSIX roots on purpose. `discloses_host_location()` is what everything SHIPPED is judged by: it normalises the spelling away (percent-decoding, one separator, redundant separators, remote-URL excision) and then asks one grammar of the three ways a string can be *rooted on a host* — drive, UNC (administrative shares and extended `\\?\` included), POSIX filesystem root. Round 9 measured why the narrow one cannot serve both: a real profile path re-spelled as `\\server\C$\Users\<account>\…` or percent-encoded shipped straight past it. The two are not independent — the wide one unions the narrow one in, so shipping ⊇ commit by construction, asserted in `tests/test_package_unit.py`. |
 | `capture_powerbi_pages.py` | Stable page capture, either standalone (`<report.Report> <outdir> --pid`) or package-local (`iterate --package <package> --pid <pid>`). Package mode emits **neutral receipt-v3**: `final` means sealed evidence, not measurement success. Optional `--refresh` (requires `--persist`), repeatable `--canary-table` and `--persist` run Desktop's own Refresh and guarded Save through one held Desktop/AS/catalogue binding; no supplied success objects or numeric requests. The post-preparation package revision is frozen before capture. Package capture requires finite positive polling/dwell, repeated identical frames and idle-only dwell; it verifies the report/model/PBIP and PID-scoped bridge binding and reloads only that PID. Subsets remain triage. **Keep `CAPTURE_SHA256`; do not edit `iteration.json`.** Finalize with separate judgement input; the next iterate needs the returned `FINAL_SHA256`. Standalone grammar is unchanged. Stability remains a progressive-render heuristic. Exit 0 evidence written / 1 standalone capture failed / 2 usage / **3 named refusal**, never a unit-completion verdict. | Before retaining Desktop screenshots and review evidence |
-| `iteration_receipt.py` | **Library, no CLI; neutral receipt owner.** Reads literal v2 and v3; unknown versions refuse. V2 keeps its `outcome: incomplete` semantics and exact retained bytes. **V3 has no top-level outcome or COMPLETE predicate**; the sole COMPLETE consumer is now `check_unit.py --scope all --receipt-sha256 H`. Code-owned A1 facts may be `observed`, `refused` or `unestablished`; numeric facts are always `unestablished` for every current page/visual, including pages outside a triage capture. Readers/finalization rebuild current artifact, inventory, image and Tableau facts but never refresh, query or recollect measurements. Caller-held checksums pin the observations. The existing exact receipt/PNG sets, atomic publication/rollback and finding identity remain enforced. Central credential/host-location containment covers every string. Validation-grade Tableau evidence can support visual `pass`; oracle evidence supports only `layout_match`. |
+| `iteration_receipt.py` | **Library, no CLI; neutral receipt owner.** Reads literal v2, v3 and v4; unknown versions refuse. V2 keeps its `outcome: incomplete` semantics and exact retained bytes. **V3 has no top-level outcome or COMPLETE predicate**; the sole COMPLETE consumer is now `check_unit.py --scope all --receipt-sha256 H`. Code-owned A1 facts may be `observed`, `refused` or `unestablished`; numeric facts are always `unestablished` for every current page/visual, including pages outside a triage capture. Readers/finalization rebuild current artifact, inventory, image and Tableau facts but never refresh, query or recollect measurements. Caller-held checksums pin the observations. The existing exact receipt/PNG sets, atomic publication/rollback and finding identity remain enforced. Central credential/host-location containment covers every string. Validation-grade Tableau evidence can support visual `pass`; oracle evidence supports only `layout_match`. |
 | `current_artifact_revision.py` | **Library, no CLI.** Reuses `package_filesystem` for strict JSON, no-follow traversal and canonical portable names; no competing filesystem walker. The working revision covers every package file except `validation/iterations` and the declared model's **exact** separately hashed `.pbi/cache.abf`. All other `.pbi` files remain covered. Artifact revisions distinguish report, model and cache changes. The PBIR denominator enumerates immediate canonical page/visual directories, requires each definition with folder/name agreement, and requires unique nonempty string `pageOrder` entries without coercion. The packaging-time `contents.files` baseline is not used to reject legitimate Phase-2 edits. |
 | `build_synthetic_reference.py` | Renders an **honestly-labeled SYNTHETIC** reference (HTML/CSS bar chart from real queried data, screenshotted via Playwright) when no real Tableau capture exists - e.g. the historical `_probe-lab/` fixtures, whose `.twb` is a generated skeleton with nothing to screenshot. Tagged `provider: synthetic_data_chart`, `capabilities: []`, `synthetic: true` - never claims layout/validation fidelity. Deliberately **not** wired into `capture_tableau_reference.py`'s fail-closed provider chain (see its docstring). | manual / test-harness use only |
 
@@ -200,11 +200,62 @@ checksums outside the package too. They are compare-and-swap tokens, not signatu
 checksum from edited evidence does not establish that the producer wrote it. No editable file inside
 an iteration, additional registry or signed-proof framework is introduced.
 
-**Receipt-v3 is neutral evidence, not COMPLETE.** `state: final` says the evidence and separate
-review were retained and sealed. An observed zero-row canary, a structured measurement refusal,
-unestablished data, a visual mismatch or an open finding can all be finalized. `sign_off` continues
-to name all-page capture scope, not a successful measurement or completion verdict. First-pass
-evidence needs no manufactured review round.
+**Receipts are neutral evidence, not COMPLETE.** Initial `capture_powerbi_pages.py iterate` writes
+the pending receipt; a separate reviewer `finalize` seals the judgment. This change leaves that
+timing unchanged. In v3 and v4, `state: final` says the evidence and
+separate review were retained and sealed. An observed zero-row canary, a structured measurement
+refusal, unestablished data, a visual mismatch or an open finding can all be finalized. `sign_off`
+continues to name all-page capture scope, not a successful measurement or completion verdict.
+First-pass evidence needs no manufactured review round.
+
+V4 records each finding as `MAJOR` or `MINOR`, and each reviewed page has a 1–5 fidelity score.
+`MAJOR` is any side-by-side user-visible difference in numbers, views, structure, visual type or
+composition, data appearance, arrangement, or defaults/interactions; `MINOR` is small cosmetics.
+`ACCEPTED` is a human disposition, not a severity. Scores are whole-page judgments: 5 means the
+same page, 3 means the same numbers but a clearly different look, and 1 means hardly recognisable.
+They are not derived from or capped by receipt numeric facts. V4 finding states are only
+`still_open` and `resolved`; stale, unbound, or unmatched parser limitations remain diagnostics,
+not acceptance obligations. V2/v3 keep their original schemas and gate behavior. A v4 successor
+may record a further review against the same artifact revision; do not edit an artifact merely to
+manufacture a revision change.
+
+Human acceptance is separate from the receipt and applies only to explicitly listed open v4
+findings. Only the human migration owner approves an ID; the orchestrator keeps one closed v1 JSON
+per unit **outside the unit package root** (which contains its PBIP working copy), at the run-level
+assessment path `<absolute-run>\assessment\approvals\<unit>.json`:
+
+```json
+{
+  "schema_version": 1,
+  "unit": "<unit>",
+  "artifact_revision": "<generated.artifact.package_revision>",
+  "approver": "<human approver>",
+  "approvals": [
+    {
+      "finding_id": "F-001",
+      "repair_owner": "<responsible builder>",
+      "owner_response": "<what was attempted and why the finding remains>"
+    }
+  ]
+}
+```
+
+The `approver` value is declarative: the gate checks record structure and artifact/finding binding,
+but does not authenticate who wrote it. The orchestrator keeps this private record only after the
+human migration owner approves the listed IDs; it is not cryptographic proof and is not sent to
+builders.
+
+Without this record, no open finding is approved. Every open finding must be listed; stale,
+wrong-unit, duplicate, unknown or non-open finding references do not establish COMPLETE. To invoke
+the completion gate, supply both caller-held receipt H and the external record:
+
+```text
+python scripts\check_unit.py <package> --scope all --receipt-sha256 <H> --approval-record <approval.json>
+python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <H> --approval-record <approval.json>
+```
+
+H remains the exact lowercase final-receipt SHA-256 supplied by the caller. The approval record
+does not edit or replace the receipt, and promotion forwards both authorities to the same gate.
 
 Preparation is optional and explicit. Without the A1 flags, binding/refresh/canary/persistence
 facts are `unestablished` with `not_requested`; the existing bridge/PBIP checks still apply.
@@ -285,10 +336,11 @@ changed v3 successor requires both a predecessor open finding and an observable 
 model/cache revision delta. This records an **association, not causality**. Retained v2 bytes,
 checksums and findings stay unchanged.
 
-Finding identity includes its limitation pointer/hash. To accept a limitation in a later iteration,
-carry that binding from its first appearance; do not rewrite an old ID. Legal transitions are
-`still_open` to itself, `resolved` or a prebound `accepted_limitation`; terminal states remain
-terminal. Prior findings never disappear. A new finding must name the captured inventory.
+In v2/v3, finding identity includes its limitation pointer/hash. To accept a limitation in a later
+iteration, carry that binding from its first appearance; do not rewrite an old ID. Legal transitions
+are `still_open` to itself, `resolved` or a prebound `accepted_limitation`; terminal states remain
+terminal. Prior findings never disappear. A new finding must name the captured inventory. V4
+finding states and approval are described above; earlier receipts retain their original semantics.
 
 The Phase-1 role verifier consumes packaging-time `contents.files` and cohort evidence; it is not
 reapplied as a gate on mutable Phase-2 revisions. The producer reuses the strict filesystem/JSON
@@ -1135,7 +1187,7 @@ without H remains useful diagnostics but ends `CANNOT_ESTABLISH`/nonzero; layer 
 `AUTOMATED_CHECKS_PASS`/0, **never COMPLETE**. `--json <file>` output must be outside the pinned
 package. Explicit external reference/oracle overrides are diagnostic-only, not COMPLETE inputs.
 
-The checker requires the current final **literal v3**, `sign_off`, `all_pages` chain under H;
+The checker requires the current final **literal v3 or v4**, `sign_off`, `all_pages` chain under H;
 the **original issued W** current source/data handoff at that exact R/target; an independently read
 current strict `phase1-start-ready/v2` brief; and canonical direct data reconciliation.
 `local_import_ready`/`live_data_ok`, validated at `model_and_report` with `data_validated` ceiling,
