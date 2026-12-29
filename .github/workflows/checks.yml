@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR supersedes the older run. Every other trigger gets a unique group
+# (its run id, in a disjoint key space) and is never cancelled, so master, scheduled and manual runs always finish.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('checks-pr-{0}', github.event.pull_request.number) || format('checks-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     runs-on: ubuntu-latest
