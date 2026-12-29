@@ -255,25 +255,30 @@ with their own `.venv`, and that fixture path is then not shared. It is recorded
 person who reproduces it does not spend an afternoon blaming xdist. If you deliberately run two
 suites in one checkout, expect it.
 
-## CI stays serial, deliberately
+## CI: parallel on pull requests, serial everywhere else
 
-`.github/workflows/checks.yml` keeps `uv run pytest -q`. Both jobs - `ubuntu-latest` and the
-`windows-latest` bundle job - are GitHub-hosted standard runners, which for a public repository are
-**4 vCPU**, so `-n auto` would pick 4 workers rather than an absurd number. That makes parallel CI
-*plausible*, not *measured*:
+On pull requests `.github/workflows/checks.yml` runs the Linux suite as `-n auto --dist loadfile
+--basetemp /tmp/p` (4 vCPU hosted runner), then runs serially the two sets xdist cannot cover: the
+`timing` tests, and the copied-bundle test in `tests/test_skills.py` (its nested run inherits
+`not timing` under xdist). Pushes to `master`, schedules and manual runs keep the single serial
+`uv run pytest -q`.
 
-- every xdist worker re-imports and re-collects ~2,690 tests, and that fixed cost is a much larger
-  fraction of the total on 4 cores than on 22;
-- the defect this work found is **CPU starvation of a wall-clock assertion**. A 4-vCPU runner running
-  4 workers is exactly the shape that makes that worse, and CI is where a flaky red costs the most;
-- CI is the shared trust anchor. A flaky gate is worse than a slow one for the same reason tier 2
-  exists;
-- the cost this issue is about is the **agent iteration loop on a developer machine**, which is where
-  the 3.6x lands. CI wall time was never the complaint.
+Measured on the hosted runners (issue #926, identical source, three runs, whole-job time): the pull-request `checks` job took 6:43, 9:42 and 6:12, against 14:56, 19:27 and 16:15 for the serial
+job. In run 52536339272, the one run compared id by id here, every serial passed id (9,440 unique logged) was present in the candidate, which had one extra: `test_browser_file_render_and_interactions`. It failed only in the
+serial baseline job because that job never installed Chromium. Skips
+were compared as `-rA` groups (file:line, reason, count: 96 groups, 182 skips in both), not as
+individual node ids, so identical skipped ids are not established.
+Gates that make this safe:
 
-If CI time does become the complaint, the change is one line per job plus a measurement on the
-runners themselves - and the root-`conftest.py` guard already makes it impossible to add `-n` there
-without `--dist loadfile`.
+- the controller never collects, so each worker publishes its collected node ids and engine map in
+  `workeroutput` and the controller enforces the engine denominator and engine-skip checks on
+    them (the unexpected-skip check works from the forwarded skip reports); a worker that publishes nothing fails the run
+  (`test_xdist_run_fails_when_a_worker_publishes_no_inventory`; the gate itself is covered by
+  `test_engine_gate_is_enforced_on_the_xdist_controller`);
+- `--basetemp` must stay at most 29 characters, because `tests/test_run_estate.py` needs a shallow
+  `tmp_path` and its skip gate fails the run otherwise.
 
+Windows install tests were also tried as two shards. They produced an identical node set but no
+demonstrated critical-path gain on the sampled runners (two completed comparisons: the install-only serial job took 9:39 and 7:10 against 9:18 and 7:33 for the slowest shard, which ran only install tests while the other shard ran the extra bundle, policy and package steps; a third run was cancelled). The full Windows job was never compared like for like, so the result is inconclusive and the Windows job stays unsharded.
 The `gui` marker (issue #447: tests that opened a real top-level window) was retired with those tests
 in #831; no test in this repository spawns a window, so there is no opt-in tier left.
