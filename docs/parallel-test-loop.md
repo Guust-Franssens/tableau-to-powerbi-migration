@@ -264,9 +264,9 @@ On pull requests `.github/workflows/checks.yml` runs the Linux suite as `-n auto
 `uv run pytest -q`.
 
 Measured on the hosted runners (issue #926, identical source, three runs, whole-job time): the pull-request `checks` job took 6:43, 9:42 and 6:12, against 14:56, 19:27 and 16:15 for the serial
-job. In run 52536339272, the one run compared id by id here, the 9,419 unique passed ids matched except `test_browser_file_render_and_interactions`, which failed only in the
-serial baseline job because that job never installed Chromium; it passed in the candidate. Skips
-were compared as `-rA` groups (file:line, reason, count: 97 groups, 183 skips in both), not as
+job. In run 52536339272, the one run compared id by id here, every serial passed id (9,440 unique logged) was present in the candidate, which had one extra: `test_browser_file_render_and_interactions`. It failed only in the
+serial baseline job because that job never installed Chromium. Skips
+were compared as `-rA` groups (file:line, reason, count: 96 groups, 182 skips in both), not as
 individual node ids, so identical skipped ids are not established.
 Gates that make this safe:
 
@@ -279,7 +279,6 @@ Gates that make this safe:
   `tmp_path` and its skip gate fails the run otherwise.
 
 Windows install tests were also tried as two shards. They produced an identical node set but no
-critical-path gain on the sampled runners (two completed comparisons: serial 9:39 and 7:10 against 9:18 and 7:33 for the slowest shard),
-so the Windows job stays unsharded.
+demonstrated critical-path gain on the sampled runners (two completed comparisons: the install-only serial job took 9:39 and 7:10 against 9:18 and 7:33 for the slowest shard, which also ran extra bundle and policy steps; a third run was cancelled). The full Windows job was never compared like for like, so the result is inconclusive and the Windows job stays unsharded.
 The `gui` marker (issue #447: tests that opened a real top-level window) was retired with those tests
 in #831; no test in this repository spawns a window, so there is no opt-in tier left.
