@@ -780,6 +780,7 @@ trail or probe ledger, so no new package earns `live_data_ok` or a human-authori
 | state | validation / ceiling | codes | meaning |
 |---|---|---|---|
 | `local_import_ready` | `validated` / `data_validated` | `all-flat-file`, `package-self-contained` | all sources are local and shipped |
+| `snapshot_ready` | `unvalidated` / `structural_only` | `embedded-snapshot` | one owned Hyper-only workbook, one attributable CSV; frozen local review only, no provider inheritance or upstream refresh proof |
 | `live_unproven` | `unvalidated` / `data_validated` | `live-unproven` | live direct source, local bytes complete; START_READY, but no data proof yet |
 | `authorized_model_only` | `unvalidated` / `structural_only` | `brief-model-only` (legacy: plus `human-authorize`) | brief `fallback_authorization = "model_only_unvalidated"` with `model_only` scope |
 | `provider_inherited` | the provider's | `provider-exact` | consumer of one exact provider, including a `live_unproven` provider |

@@ -544,7 +544,7 @@ def _hyper_asset(bundle: Path, change: str) -> None:
 
 
 def _hyper_output(bundle: Path, change: str) -> Path:
-    csv = bundle / "data" / UNIT / "Current" / "Extract_Extract.csv"
+    csv = bundle / "data" / "Cities" / "Current" / "Extract_Extract.csv"
     csv.parent.mkdir(parents=True)
     csv.write_bytes(b"City\nExample\n")
     table = bundle / "pbip" / UNIT / f"{UNIT}.SemanticModel" / "definition" / "tables" / "Rows.tmdl"
@@ -610,6 +610,7 @@ def test_attributable_hyper_import_only(tmp_path: Path, change: str) -> None:
         "effective_scope": "model_and_report",
         "max_phase2_claim": "structural_only",
     }
+    assert pkg.data_access.parse_data_access(assessment.dumps()) == assessment
     assert "Frozen snapshot for local review only" in (root / "README.md").read_text(encoding="utf-8")
     bound = pkg.bind_package(root)
     assert bound.exit_code == 0 and bound.inspection.state == "BOUND"

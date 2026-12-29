@@ -5220,7 +5220,8 @@ def _record_snapshot_csv(bundle: Path, dest: Path, result: dict, files: dict[str
             return
         table, raw, (source, (start, end)) = uses[0]
         csv = Path(source).relative_to(bundle.absolute()).as_posix()
-        if not pfs.is_canonical_key(csv) or not csv.startswith(f"data/{unit}/") or not csv.lower().endswith(".csv"):
+        # The engine names the data folder after the datasource, not necessarily the workbook.
+        if not pfs.is_canonical_key(csv) or not csv.startswith("data/") or not csv.lower().endswith(".csv"):
             return
         shipped = localized["shipped"][0]
         relative = _packaged_data_target(source, {})
