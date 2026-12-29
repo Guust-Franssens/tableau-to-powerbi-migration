@@ -168,7 +168,14 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     # Without a summary line (empty, garbage or a crashed CLI) this gate has no opinion on a pass.
     if not counts:
         return unestablished("validator produced no usable output", exit_code=exit_code)
-    if gap or exit_code != 0 or counts[0] != "0" or defects or counts[2] == "failed":
+    # A warning the output does not identify cannot be shown to be unrelated to the schema gap.
+    if (
+        gap
+        or exit_code != 0
+        or counts[:2] != ("0", str(sum(level != "ERROR" for level, _code in headers)))
+        or defects
+        or counts[2] == "failed"
+    ):
         reason = SCHEMA_GAP_DETAIL if gap else "validator exit status and diagnostics disagree"
         return unestablished(reason, exit_code=exit_code, schema_unreachable=gap)
     return {"report": str(report), "status": "valid", "exit_code": 0, "codes": [], "errors": 0}

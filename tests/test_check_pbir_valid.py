@@ -70,7 +70,8 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
             None,
         ),  # stderr after unterminated stdout
         (1, OTHER_WARN_TEXT, "error", None),  # nonzero exit with only warnings is not a defect report
-        (0, PASS_TEXT + FAIL_TEXT, "error", None),  # ambiguous summaries
+        (0, PASS_TEXT * 2, "error", None),  # ambiguous summaries
+        (0, GAP_TEXT.split("\n", 2)[2], "error", None),  # warning counted but not identified
         (0, "0 error(s), 0 warning(s); result=succeeded-not\n", "error", None),
         (0, "1 error(s), 0 warning(s); result=failed\n", "error", None),  # exit 0 contradicting its own summary
         (1, "see https://example.test/x\n", "error", None),  # malformed or empty output
