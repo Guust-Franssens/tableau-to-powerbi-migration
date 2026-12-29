@@ -8,10 +8,17 @@ A read-only Copilot canvas that shows **one migration run you pick** at a glance
 
 ## Quick start
 
-1. Reload extensions, then open the canvas with an absolute run folder:
-   `open_canvas` → `canvasId: t2p-run-overview`, `input: {"run": "C:\\path\\to\\_runs\\001-estate"}`
-2. Or open it without input and use **Change run** in the header.
+1. Ask Copilot, pasting your own absolute run folder:
+   > Open Migration run overview for `C:\path\to\_runs\001-estate`
+2. Or ask it to open the overview with no run, then use **Change run** in the header.
 3. Click a stage count or kind chip to filter, search by name, select a unit for details. **Refresh** re-reads the run.
+
+<details>
+<summary>Technical details</summary>
+
+Canvas id `t2p-run-overview` (project extension; reload extensions after pulling). Open input: `{"run": "<absolute run folder>"}`; one action, `refresh`.
+
+</details>
 
 ## What you see (and don't)
 

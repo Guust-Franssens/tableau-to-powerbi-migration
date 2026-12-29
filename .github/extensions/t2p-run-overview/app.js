@@ -168,8 +168,8 @@ async function run(call) {
         const next = await call();
         if (mine !== seq) return;
         current = next;
-        const id = (u) => `${u.kind}|${u.unit ?? u.name}`;
-        const same = current.run === prevRun && selected ? (current.snapshot?.envelope?.units ?? []).filter((u) => id(u) === id(selected)) : [];
+        const id = (u) => (u.kind && u.unit ? `${u.kind}|${u.unit}` : null);
+        const same = current.run === prevRun && selected && id(selected) ? (current.snapshot?.envelope?.units ?? []).filter((u) => id(u) === id(selected)) : [];
         selected = same.length === 1 ? same[0] : null;
     } catch (err) {
         if (mine !== seq) return;

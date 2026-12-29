@@ -55,6 +55,26 @@ test("relative, UNC and control-character run paths are rejected before any chil
     for (const bad of ["rel\\run", "\\\\server\\share\\run", `${abs}\u0000`, ""]) assert.equal((await readRun(bad)).state, "error");
 });
 
+test("overlapping refreshes: superseded caller returns the newest snapshot", async () => {
+    let n = 0;
+    const releases = [];
+    const reader = (run) => new Promise((resolve) => { const i = n++; releases[i] = () => resolve({ run, observedAt: `t${i}`, state: "ok", exitCode: 0, envelope: { schema_version: 2, units: [] } }); });
+    const panel = await createPanel({ run: null, readRun: reader });
+    try {
+        panel.state.run = "r";
+        const a = panel.refresh();
+        const b = panel.refresh();
+        releases[1]();
+        await b;
+        releases[0]();
+        await a;
+        assert.equal(panel.state.snapshot.observedAt, "t1");
+        assert.equal(panel.state.busy, false);
+    } finally {
+        await panel.close();
+    }
+});
+
 test("panel API: key required, host bound, late result after reselect is dropped", async () => {
     let release;
     const gate = new Promise((resolve) => (release = resolve));

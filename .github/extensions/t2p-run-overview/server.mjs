@@ -18,15 +18,25 @@ export async function createPanel({ run = null, readRun = defaultReadRun } = {})
     const key = randomBytes(24).toString("hex");
     const state = { run, generation: 0, snapshot: null, busy: false };
 
-    // A result belongs to the latest request; any older one is dropped.
+    // The latest request wins; a superseded caller waits for the winner instead of returning old data.
+    let latest = Promise.resolve();
     async function refresh() {
-        if (!state.run) return;
         const generation = ++state.generation;
+        if (!state.run) {
+            state.snapshot = null;
+            state.busy = false;
+            return;
+        }
         state.busy = true;
-        const snapshot = summarize(await readRun(state.run));
-        if (generation !== state.generation) return;
-        state.snapshot = snapshot;
-        state.busy = false;
+        const mine = (async () => {
+            const snapshot = summarize(await readRun(state.run));
+            if (generation !== state.generation) return;
+            state.snapshot = snapshot;
+            state.busy = false;
+        })();
+        latest = mine;
+        await mine;
+        while (generation !== state.generation && state.busy) await latest;
     }
 
     async function select(next) {
