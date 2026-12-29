@@ -56,7 +56,12 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
             "invalid",
             [],
         ),  # no cross-line code
-        (0, "ERROR [E1] secret\n" + PASS_TEXT, "error", None),  # short or odd code is still a conflicting error header
+        (
+            0,
+            "ERROR [private text] x\n" + PASS_TEXT,
+            "error",
+            None,
+        ),  # short or odd code is still a conflicting error header
         (0, GAP_TEXT, "error", None),  # schema gap alone is not a pass
         (
             0,
@@ -77,7 +82,7 @@ def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncod
     entry = cpv.validate_one(tmp_path / "X.Report", CLI)
     assert seen[0][1] == "validate" and str(tmp_path / "X.Report") in seen[0] and "--path" not in seen[0]
     assert entry["status"] == status
-    assert all(word not in entry.get("reason", "") for word in ("http", "SYNTHETIC_NAME", "NOT_CODE"))
+    assert all(word not in entry.get("reason", "") for word in ("http", "SYNTHETIC_NAME", "NOT_CODE", "private"))
     if codes is not None:
         assert entry["codes"] == codes
     if status == "invalid" and "PBIR_SCHEMA_UNREACHABLE" in stdout:
