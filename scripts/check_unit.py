@@ -3102,6 +3102,7 @@ class _PinnedSnapshot:
     handoff: roles.CurrentWorkingSourceDataHandoff
     policy: roles.BriefPolicy
     approved_finding_ids: frozenset[str]
+    approval: tuple[Path, dict[str, Any]] | None = None
 
 
 def _completion_row(check_id: str, stage: str, code: str, status: str = STATUS_NOT_CHECKED) -> dict[str, Any]:
@@ -3389,7 +3390,14 @@ def _completion_inputs(  # pylint: disable=too-many-return-statements,too-many-l
             _completion_row("finalized", "NUMERIC", code or "numeric_authority_unestablished"),
         ]
     snapshot = _PinnedSnapshot(
-        token, chain, artifact["package_revision"], target_tuple, handoff, policy, approved_finding_ids
+        token,
+        chain,
+        artifact["package_revision"],
+        target_tuple,
+        handoff,
+        policy,
+        approved_finding_ids,
+        (approval_path, record) if approval_path is not None else None,
     )
     checks = [_completion_row("iteration-history", "HISTORY", f"current_final_v{version}", STATUS_PASS)]
     check = _current_source_data(snapshot, target, _data_observations(chain[-1].payload["generated"])["status"])
@@ -3536,6 +3544,13 @@ def _same_snapshot(snapshot: _PinnedSnapshot, target: Path) -> dict[str, Any]:
         or tuple(artifact[key] for key in _TARGET_FIELDS) != snapshot.target_tuple
     ):
         return _completion_row("current-snapshot", "SNAPSHOT", "final_snapshot_changed")
+    if snapshot.approval is not None:
+        try:
+            unchanged = iteration_receipt.read_strict_json(snapshot.approval[0]) == snapshot.approval[1]
+        except (OSError, RuntimeError, ValueError, iteration_receipt.ReceiptError):
+            unchanged = False
+        if not unchanged:
+            return _completion_row("current-snapshot", "APPROVAL", "approval_record_changed")
     code = roles.validate_current_source_data_handoff(
         target, snapshot.handoff, expected_package_working_revision=snapshot.working_revision
     )
@@ -4376,6 +4391,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--approval-record requires --receipt-sha256")
     if args.scope != SCOPE_ALL and (args.receipt_sha256 is not None or args.approval_record is not None):
         parser.error("completion authority options require --scope all")
+    if (
+        args.approval_record is not None
+        and args.json is not None
+        and args.approval_record.exists()
+        and args.json.exists()
+        and args.approval_record.samefile(args.json)
+    ):
+        parser.error("--json must not overwrite the --approval-record input")
 
     # ⚠️ Classification precedes the directory pre-check, which FOLLOWS: `is_dir()` dereferences a
     # junction, and the usage error below echoes the supplied path. Running it first is how the entry

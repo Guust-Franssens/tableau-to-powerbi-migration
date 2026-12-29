@@ -1468,10 +1468,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.approval_record is not None and args.receipt_sha256 is None:
         parser.error("--approval-record requires --receipt-sha256")
-    if args.approval_record is not None and args.force:
-        parser.error("--approval-record cannot be combined with --force")
     if args.approval_record is not None:
         args.approval_record = args.approval_record.expanduser().absolute()
+        if args.json_path is not None and args.json_path.exists() and args.approval_record.samefile(args.json_path):
+            parser.error("--json must not overwrite the --approval-record input")
     # Copy planning uses resolved paths; the public checker must still classify the original
     # supplied boundary, not a junction's destination. Absolute spelling also preserves caller CWD.
     args.check_target = args.package.expanduser().absolute()

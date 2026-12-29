@@ -6075,6 +6075,35 @@ def test_r2_v4_human_approval_is_artifact_bound_and_overlays_only_the_gate(
     assert [item["status"] for item in row["findings"]] == ["still_open", "resolved"]
     assert [item["status"] for item in final["judgement"]["findings"]] == ["still_open", "resolved"]
 
+    original = cu._receipt_obligations  # pylint: disable=protected-access
+
+    def revoke_after_read(snapshot: object) -> list:
+        rows = original(snapshot)
+        record_path.unlink()
+        return rows
+
+    monkeypatch.setattr(cu, "_receipt_obligations", revoke_after_read)
+    revoked = cu.run_all(package, receipt_sha256=token, approval_record=record_path)
+    assert revoked["exit_code"] != 0 and "approval_record_changed" in cu.render(revoked)
+
+
+def test_r2_v4_json_output_cannot_overwrite_the_approval_record(tmp_path: Path) -> None:
+    record_path = tmp_path / "approval.json"
+    record_path.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        cu.main(
+            [
+                str(tmp_path),
+                "--receipt-sha256",
+                "a" * 64,
+                "--approval-record",
+                str(record_path),
+                "--json",
+                str(record_path),
+            ]
+        )
+    assert record_path.read_text(encoding="utf-8") == "{}"
+
 
 @pytest.mark.parametrize(
     ("case", "expected"),

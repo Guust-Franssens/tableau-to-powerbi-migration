@@ -2342,6 +2342,22 @@ def test_r2_promotion_forwards_artifact_bound_approval_without_publishing_its_pa
     record = json.loads((migrations / "workbooks/wb/promotion-record.json").read_bytes())
     assert record["approval_record_supplied"] is True
     assert str(record_path) not in json.dumps(record)
+    with pytest.raises(SystemExit):
+        pu.main(
+            [
+                "--package",
+                str(package),
+                "--slug",
+                "wb",
+                "--receipt-sha256",
+                token,
+                "--approval-record",
+                str(record_path),
+                "--json",
+                str(record_path),
+            ]
+        )
+    assert json.loads(record_path.read_bytes())["schema_version"] == 1
 
 
 @pytest.mark.parametrize("order", [False, True])
