@@ -1203,6 +1203,16 @@ def test_canonical_shared_packages_resolve_raw_sources_and_ship_redacted_handove
         assert shipped["workbook"]["source_id"] == source_id
 
 
+def test_an_owned_brief_for_a_published_source_workbook_is_refused_before_any_write(tmp_path: Path) -> None:
+    bundle, oracle = _shared_bundle(tmp_path)
+    brief = _brief(tmp_path, UNIT, "model_and_report", numeric_obligation="none")
+    with pytest.raises(pkg.PackagingError, match="^brief_scope_mismatch$"):
+        pkg.package_unit(
+            bundle, UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=brief
+        )
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("failure", ["refused"])
 def test_selected_failed_provider_never_reuses_even_an_explicit_stale_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str

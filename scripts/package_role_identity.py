@@ -787,6 +787,12 @@ def _spec_dependencies(spec: Any) -> tuple[DeclaredDependency, ...]:
     return tuple(found)
 
 
+def workbook_brief_scope(spec: Any) -> str | None:
+    """The brief scope a workbook spec implies, or None when a published row is invalid."""
+    dependencies = _spec_dependencies(spec)
+    return None if any(row.code for row in dependencies) else TOPOLOGY_SCOPE[_topology(KIND_WORKBOOK, dependencies)]
+
+
 def _role(role: str, state: str, cardinality: str, paths: Iterable[str] = (), code: str | None = None) -> RoleResult:
     return RoleResult(role=role, state=state, cardinality=cardinality, paths=tuple(sorted(paths)), code=code)
 
