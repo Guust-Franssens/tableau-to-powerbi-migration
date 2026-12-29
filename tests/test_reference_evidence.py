@@ -42,7 +42,7 @@ from test_check_reference_readiness import (  # noqa: E402  # pylint: disable=wr
     write_report,
     write_workbook,
 )
-from test_package_unit_gates import UNIT, _brief, _bundle  # noqa: E402  # pylint: disable=wrong-import-position
+from test_package_unit_gates import UNIT, _bundle  # noqa: E402  # pylint: disable=wrong-import-position
 
 __all__ = ["bundle_fixture"]
 
@@ -1149,10 +1149,7 @@ def test_a_repacked_but_confirmed_workbook_package_passes_the_entry_gate(tmp_pat
     entry["input"]["revision_key"] = key.as_json()
     entry["origin"].update(match="name_only", revision_match="same", remote_revision_key=key.as_json())
     path.write_text(json.dumps(provenance), encoding="utf-8")
-    brief = _brief(tmp_path, UNIT, numeric_obligation="required")
-    pkg.package_unit(
-        bundle, UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=brief
-    )
+    pkg.package_unit(bundle, UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=bundle.parent / "assets")
     root = tmp_path / "out" / UNIT
 
     assert crr.main([str(root), "--quiet"]) == crr.EXIT_OK

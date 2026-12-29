@@ -3141,6 +3141,7 @@ def test_start_ready_role_refusal_is_not_a_later_data_or_reference_failure(
 def test_start_ready_requires_current_package_bound_v3_before_source_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str, stage: str, code: str
 ) -> None:
+    """Stale or unsupported policy must stop entry before source checks."""
     root = _packaged_unit(tmp_path)
     path = root / "migration-brief.md"
     text = path.read_text(encoding="utf-8")

@@ -570,6 +570,7 @@ def test_the_verifier_returns_no_source_path_anywhere_in_its_result(tmp_path: Pa
 
 @pytest.mark.parametrize("numeric_obligation", ["none", "required"])
 def test_strict_brief_policy_is_frozen_and_nonserialized(tmp_path: Path, numeric_obligation: str) -> None:
+    """A checked policy is immutable and does not appear in public diagnostics."""
     package = numeric_package(tmp_path / "Provider", numeric_obligation, "datasource")
     result = verify_one(package)
     assert result.is_start_ready, result.blockers
@@ -681,6 +682,7 @@ def test_strict_policy_refuses_exact_invalid_field(tmp_path: Path, old: str, new
 
 @pytest.mark.parametrize("variant", ["identity-only", "absent", "empty", "prose", "v1", "v2"])
 def test_missing_or_legacy_policy_refuses_at_both_readers(tmp_path: Path, variant: str) -> None:
+    """Only packaging may default the obligation; neither reader may invent it."""
     package = datasource_package(tmp_path / "Provider")
     brief = package / "migration-brief.md"
     if variant == "absent":
@@ -718,6 +720,7 @@ def test_missing_or_legacy_policy_refuses_at_both_readers(tmp_path: Path, varian
 def test_current_v3_brief_uses_package_identity_and_topology(
     tmp_path: Path, shape: str, unit: str, scope: str, numeric_obligation: str
 ) -> None:
+    """The folder name does not decide which policy applies."""
     package = numeric_package(tmp_path / "Folder_Is_Not_Identity", numeric_obligation, shape)
     raw = pri.render_brief(unit, scope, numeric_obligation)
     expected = pri.BriefPolicy(scope, numeric_obligation)
@@ -727,6 +730,7 @@ def test_current_v3_brief_uses_package_identity_and_topology(
 
 
 def test_brief_renderer_escapes_quotes_and_preserves_unicode_as_utf8() -> None:
+    """A quoted Unicode name stays one literal TOML value."""
     unit = 'Café "雪"'
     raw = pri.render_brief(unit, "model_and_report", "none")
     assert raw == brief_text(unit, "model_and_report").encode("utf-8")
@@ -748,6 +752,7 @@ def test_brief_renderer_escapes_quotes_and_preserves_unicode_as_utf8() -> None:
     ],
 )
 def test_v3_invalid_policy_never_supplies_a_default(tmp_path: Path, old: str, new: str, code: str) -> None:
+    """Even a freshly sealed malformed policy blocks both readers."""
     package = numeric_package(tmp_path / "Unit")
     text = numeric_brief_text(WB_UNIT, "model_and_report", "none").replace(old, new)
     assert pri.parse_brief_policy(text, WB_UNIT, "model_and_report") == (code, None)
