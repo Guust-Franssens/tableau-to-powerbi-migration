@@ -976,7 +976,10 @@ def _next_action(  # pylint: disable=too-many-arguments
         details = [asdict(package) for package in packages if package.scope == "UNSCOPED_PACKAGE"]
         kind, owner, gate = "human", "package_unit.py", "package_association"
     elif any(package.integrity_status != "clean" for package in packages):
-        headline = "Inspect retained package changes against the recorded manifest; keep the existing bytes and hashes."
+        headline = (
+            "Inspect retained package changes against the recorded manifest; keep the existing bytes and hashes. "
+            "Only if resuming already-admitted work, see docs/reference-readiness.md#resuming-package-review."
+        )
         details = [
             {"source": package.relative_path, "codes": package.integrity_codes}
             for package in packages
@@ -1070,6 +1073,8 @@ def _assessment_observations(
 
     if evidence["assessment"] == "degraded_primary":
         _problem(findings, "assessment/assessment.json", "assessment_degraded_primary")
+    elif evidence["assessment_reason"] == "lineage_incomplete":
+        _problem(findings, "assessment/estate_survey.json", "lineage_incomplete")
     elif evidence["assessment"] == "missing":
         _problem(findings, "assessment", "evidence_missing")
     elif evidence["assessment"] == "unrecognized":

@@ -39,7 +39,8 @@ For an **approved live project**:
 & $t2p status --run '<absolute-run>'
 ```
 
-Use the absolute run printed by `start`; assessment is site-wide and exit 0 means capture only.
+Use the absolute run printed by `start`; the assessment stage of a scoped start reads the site's workbook, datasource and project
+listings only (no usage, IAM or scoring; run `t2p assess` for the estate assessment), and exit 0 means capture only.
 After successful capture, continue with the [agent handoff](../AGENTS.md#starting-a-migration--the-dispatchers-job):
 private briefs, START_READY / 0 before builders or validators, and independent Tableau sign-off.
 Keep status output private. Doctor checks tooling, not source access or migration readiness.
@@ -156,9 +157,11 @@ cannot run without it** ✅ verified — `deploy_estate.py` mints its token by s
 `az account get-access-token`. A green preflight is not a green light for the deploy; §1.3b is.
 
 `adomd_client` loads `Microsoft.PowerBI.AdomdClient.dll` from beside the installed Desktop through
-`pythonnet`. It misses with `pythonnet_missing` (install `pythonnet` into the venv) or
-`assembly_missing` (install or repair Desktop); there is no separate client download. It gates
-**nothing in steps 1 to 6**. `PBI_DESKTOP_PATH` is an optional override, not a pin: unset is fine, a
+`pythonnet`. The `desktop` extra installs `pythonnet` only on Windows and is included in
+`uv sync --all-extras --no-editable`. For `pythonnet_missing`, rerun that sync in the toolkit
+checkout and use its `.venv`. For `assembly_missing`, install or repair Desktop; there is no
+separate client download. The check gates **nothing in steps 1 to 6**.
+`PBI_DESKTOP_PATH` is an optional override, not a pin: unset is fine, a
 valid path is used, and a dead path is a WARN (ignored; the installed Desktop is used). See §1.4.
 
 `-CheckUpstream` costs ~3s of network and is **advisory only**. It is the only check that asks *"has
@@ -650,6 +653,16 @@ Ask **once**, in one message, reusing known answers:
    run survive one);
 5. **who drives refreshes?** `uia` (default automated route) or `operator` (human-driven Desktop
    handoff only).
+
+**Delivery target, before any provider brief.** A single selected workbook requests one owned
+report/model unless you chose a shared target explicitly. A published source is evidence of a
+dependency, not authorisation to commission its delivery, and no `package_unit.py` run is a dry run.
+Decide from the survey and provenance you already hold, read-only. If the owned model cannot establish
+its real source legs, or the workbook uses two distinct published providers that one binding cannot
+share, stop before provider fanout and offer what is supported (explicit shared delivery for a single
+provider, or split the workbook). Repeated references to one provider are fine; unresolved identity is unknown, not
+two providers. This is a manual decision, not enforced by the packager, which cannot see intent across
+commands (owned integration of published sources is not supported yet, #857/#858).
 
 Record exact source/working paths, dependencies, limitations and reference provider/capabilities/
 grade/ceiling. Pass the brief in every delegation, providers first; never fabricate a spec.

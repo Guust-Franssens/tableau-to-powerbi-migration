@@ -401,9 +401,10 @@ def evidence_state(directory: Path | str) -> dict[str, Any]:
         admin_state = "not_collected"
     else:
         admin_state = collector["outcome"]
+    assessment_reason = "lineage_incomplete" if evidence["survey_data"].get("unresolved_dependencies") else None
     return {
         "assessment": "degraded_primary" if evidence["degraded_primary"] else "established",
-        "assessment_reason": "degraded_primary" if evidence["degraded_primary"] else None,
+        "assessment_reason": "degraded_primary" if evidence["degraded_primary"] else assessment_reason,
         "admin_insights": admin_state,
         "admin_insights_reason": collector["reason"],
         "report": report,
@@ -817,6 +818,11 @@ def render_html(evidence: dict[str, Any]) -> bytes:
         if incomplete
         else ""
     )
+    if evidence["survey_data"].get("unresolved_dependencies"):
+        banner += (
+            '<div class="banner">INCOMPLETE lineage: published datasource identities are unresolved. '
+            "Use the inventory for assessment only, not migration order.</div>"
+        )
     script = (
         "document.getElementById('sort-views').addEventListener('click',()=>{"
         "const t=document.querySelector('#inventory tbody');const rows=[...t.rows];"

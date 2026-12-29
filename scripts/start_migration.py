@@ -26,7 +26,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harvest_estate_assets as harvest  # noqa: E402  # pylint: disable=wrong-import-position
@@ -82,8 +82,13 @@ class StageResult:
 def build_parser() -> argparse.ArgumentParser:
     """CLI surface."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--project", help="one exact Tableau project name or LUID")
-    parser.add_argument("--workbook", help="one exact Tableau workbook name or LUID")
+    parser.add_argument(
+        "--project",
+        help="one exact Tableau project name or LUID (assessment stage is catalogue-only, no usage/IAM/scoring)",
+    )
+    parser.add_argument(
+        "--workbook", help="one exact Tableau workbook name or LUID (assessment stage is catalogue-only)"
+    )
     parser.add_argument("--env", type=Path, default=REPO_ROOT / ".env", help="Tableau environment file")
     parser.add_argument("--runs-parent", type=Path, help="parent root for _runs (default: toolkit repository)")
     parser.add_argument("--storage-decision", type=Path, help="engine-owned datasource storage policy JSON")
@@ -107,8 +112,7 @@ def _count(value: object) -> bool:
 
 # The shape checks intentionally mirror the survey's machine-readable completeness contract.
 # pylint: disable=too-many-branches
-def _survey_workbooks(path: Path, args: argparse.Namespace) -> tuple[dict, list[dict], list[str]]:
-    survey = _read_json(path, "survey")
+def _survey_workbooks(survey: dict, args: argparse.Namespace) -> tuple[dict, list[dict], list[str]]:
     if not isinstance(survey, dict):
         raise EvidenceError("survey must be a JSON object")
     rows = survey.get("workbooks")
@@ -163,7 +167,23 @@ def _survey_workbooks(path: Path, args: argparse.Namespace) -> tuple[dict, list[
     return survey, rows, ids
 
 
-def _catalog(database: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+def _nonblank(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _require_identity(kind: str, luid: object, name: object, *, name_required: bool = True) -> None:
+    if not _nonblank(luid):
+        raise EvidenceError(f"assessment {kind} is missing a valid LUID")
+    if (name is not None and not isinstance(name, str)) or (name_required and not _nonblank(name)):
+        raise EvidenceError(f"assessment {kind} is missing a valid name")
+
+
+_Project = tuple[str, str | None]
+_Workbook = tuple[str, str | None, str | None]
+_CatalogRow = TypeVar("_CatalogRow", _Project, _Workbook)
+
+
+def _catalog(database: Path, args: argparse.Namespace) -> tuple[list[_Project], list[_Workbook], bool]:
     try:
         connection = _read_only_database(database)
         try:
@@ -173,14 +193,20 @@ def _catalog(database: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str
             connection.close()
     except (OSError, sqlite3.Error) as exc:
         raise EvidenceError(f"assessment catalog is unavailable: {type(exc).__name__}") from exc
-    if any(not all(isinstance(value, str) and value for value in row) for row in projects + workbooks):
-        raise EvidenceError("assessment catalog contains incomplete project/workbook identities")
-    return projects, workbooks
+    # Only an exact workbook LUID can rule out unnamed candidates. A project name
+    # selector still needs every project name to establish uniqueness.
+    exact = next((row for row in workbooks if row[0] == args.workbook), None)
+    for luid, name in projects:
+        required = exact is None or args.project not in (None, exact[2]) or luid == exact[2]
+        _require_identity("project", luid, name, name_required=required)
+    for luid, name, _owner in workbooks:
+        _require_identity("workbook", luid, name, name_required=exact is None or luid == args.workbook)
+    return projects, workbooks, any(not _nonblank(row[1]) for row in projects + workbooks)
 
 
-def _resolve_named(token: str, rows: list[tuple[str, ...]], label: str, *, name_index: int) -> tuple[str, ...]:
+def _resolve_named(token: str, rows: list[_CatalogRow], label: str) -> _CatalogRow:
     luid_matches = [row for row in rows if row[0] == token]
-    matches = luid_matches or [row for row in rows if row[name_index].casefold() == token.casefold()]
+    matches = luid_matches or [row for row in rows if row[1] and row[1].casefold() == token.casefold()]
     if not matches:
         raise EvidenceError(f"requested {label} did not match the assessment catalog")
     if len(matches) != 1:
@@ -190,33 +216,38 @@ def _resolve_named(token: str, rows: list[tuple[str, ...]], label: str, *, name_
 
 def _resolve_selection(
     database: Path, survey_ids: list[str], args: argparse.Namespace
-) -> tuple[list[str], str | None, str | None]:
-    projects, workbooks = _catalog(database)
+) -> tuple[list[str], str | None, str | None, bool]:
+    projects, workbooks, missing_names = _catalog(database, args)
     catalog_ids = {row[0] for row in workbooks}
-    if not set(survey_ids).issubset(catalog_ids):
+    surveyed = set(survey_ids)
+    if not surveyed.issubset(catalog_ids):
         raise EvidenceError("survey workbook LUIDs do not join to the assessment catalog")
-    project_luid = None
-    if args.project:
-        project_luid = _resolve_named(args.project, projects, "project", name_index=1)[0]
-    requested_workbook = None
-    if args.workbook:
-        requested_workbook = _resolve_named(args.workbook, workbooks, "workbook", name_index=1)
-        if project_luid and requested_workbook[2] != project_luid:
+    project_luid = _resolve_named(args.project, projects, "project")[0] if args.project else None
+    # Resolve against every candidate before tolerating any unrelated membership gaps.
+    requested = _resolve_named(args.workbook, workbooks, "workbook") if args.workbook else None
+    gaps = {luid for luid, _name, owner in workbooks if not _nonblank(owner)}
+    if gaps and (not requested or requested[0] in gaps):
+        raise EvidenceError("assessment workbook is missing a valid project_luid")
+    if requested:
+        if project_luid and requested[2] != project_luid:
             raise EvidenceError("requested workbook is outside the selected project")
-    if project_luid and not args.workbook:
-        project_workbooks = [row[0] for row in workbooks if row[2] == project_luid]
-        if not project_workbooks:
+        selected = [requested[0]]
+    elif project_luid:
+        selected = [row[0] for row in workbooks if row[2] == project_luid]
+        if not selected:
             raise EvidenceError("selected project has no workbooks; datasource-only projects are not supported")
-        selected = project_workbooks
-    elif requested_workbook:
-        selected = [requested_workbook[0]]
     else:
+        if surveyed != catalog_ids:
+            raise EvidenceError("survey workbook LUIDs do not equal the site catalog")
         selected = survey_ids
     if not selected:
         raise EvidenceError("requested scope contains no workbooks")
-    if set(selected) != set(survey_ids):
+    if set(selected) != surveyed:
         raise EvidenceError("survey workbook LUIDs do not equal the requested scope")
-    return selected, project_luid, requested_workbook[0] if requested_workbook else None
+    project_ids = {row[0] for row in projects}
+    if any(owner not in project_ids for luid, _name, owner in workbooks if luid in surveyed):
+        raise EvidenceError("selected workbook project_luid does not match an assessment project")
+    return selected, project_luid, requested[0] if requested else None, missing_names or bool(gaps)
 
 
 def _expected_harvest(database: Path, project_luid: str | None, workbook_luid: str | None) -> set[tuple[str, str]]:
@@ -226,14 +257,24 @@ def _expected_harvest(database: Path, project_luid: str | None, workbook_luid: s
             if workbook_luid:
                 args = (connection, [], [], False, [workbook_luid])
             elif project_luid:
+                # Project filtering would silently drop standalone sources with unknown membership.
+                if any(not _nonblank(owner) for (owner,) in connection.execute("SELECT project_luid FROM datasource")):
+                    raise EvidenceError("assessment datasource is missing a valid project_luid")
                 args = (connection, [], [project_luid], False)
             else:
                 args = (connection, [], [], False)
             todo, _projects, _workbooks, _in_project, _pulled = harvest.scoped_todo(*args)
         finally:
             connection.close()
+    except EvidenceError:
+        raise
+    except TypeError as exc:
+        # Project scope sorts providers by name and LUID before returning the selected rows.
+        raise EvidenceError("assessment datasource name or LUID is invalid for harvest selection") from exc
     except (OSError, sqlite3.Error, ValueError) as exc:
         raise EvidenceError(f"assessment harvest scope is unavailable: {type(exc).__name__}") from exc
+    for kind, luid, name in todo:
+        _require_identity(kind, luid, name)
     return {(kind, luid) for kind, luid, _name in todo}
 
 
@@ -608,11 +649,13 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
         if overall == 0:
             print("1. Review the report and choose scope; this is not migration readiness.", flush=True)
             print(
-                "2. `t2p start --project <name>` creates a NEW run and repeats survey/assessment "
-                "until future bundle support.",
+                "2. `t2p start --project <name>` creates a NEW run, repeats the survey and reads a "
+                "catalogue-only assessment until future bundle support.",
                 flush=True,
             )
             print("ASSESSMENT COMPLETE (not migration readiness)", flush=True)
+        elif overall == 3 and reason == "lineage_incomplete":
+            print("ASSESSMENT INCOMPLETE (lineage_incomplete); review inventory, not migration order.", flush=True)
         elif overall == 3:
             print(f"ASSESSMENT INCOMPLETE ({reason}); fix the cause before deciding next steps.", flush=True)
         elif overall == 130:
@@ -747,7 +790,7 @@ def main(
             "site": env.get("TABLEAU_SITE", ""),
             "selection": {"project": args.project, "workbook": args.workbook},
         },
-        "assessment_scope": "site",
+        "assessment_scope": "catalogue" if (args.project or args.workbook) and not assessing else "site",
         "attribution": attribution,
         "front_door": {
             "env": str(env_path),
@@ -832,7 +875,12 @@ def main(
         if args.workbook:
             survey_command.extend(["--workbook", args.workbook])
         result = run_child("survey", 1, survey_command, child_env, survey_path)
-        if result.code != 0:
+        survey = None
+        if assessing and result.code == 1:
+            import run_estate  # pylint: disable=import-outside-toplevel
+
+            survey = run_estate.ambiguous_assessment_survey(survey_path)
+        if result.code != 0 and survey is None:
             finish(result, 1, "FAILED")
             if assessing and not env.get("TABLEAU_SITE", ""):
                 print(DEFAULT_SITE_NOTE.format(env_file=env_path), file=sys.stderr, flush=True)
@@ -841,7 +889,7 @@ def main(
             failed = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
         try:
-            survey, _survey_rows, survey_ids = _survey_workbooks(survey_path, args)
+            survey, _survey_rows, survey_ids = _survey_workbooks(survey or _read_json(survey_path, "survey"), args)
             survey_counts = f"workbooks={len(survey_ids)} required_sources={len(survey['required_datasources'])}"
         except EvidenceError as exc:
             finish(result, 1, "CANNOT_ESTABLISH", str(exc))
@@ -849,7 +897,11 @@ def main(
                 return finalize_assessment(3, "survey_unrecognized")
             invalid = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
-        finish(result, 1, "OK", survey_counts)
+        incomplete_lineage = result.code == 1
+        if incomplete_lineage:
+            finish(result, 1, "CANNOT_ESTABLISH", f"{survey_counts} ambiguous sources; continuing assessment only")
+        else:
+            finish(result, 1, "OK", survey_counts)
 
         if assessing:
             assess_command = [
@@ -944,6 +996,8 @@ def main(
                 return finalize_assessment(1, "collector_no_result")
             if published_state["admin_insights"] not in {"available", "unavailable"}:
                 return finalize_assessment(1, "collector_no_result")
+            if incomplete_lineage:
+                return finalize_assessment(3, "lineage_incomplete")
             return finalize_assessment(0, "none")
 
         assess_command = [
@@ -956,28 +1010,50 @@ def main(
             "--survey",
             str(survey_path),
         ]
+        if args.project or args.workbook:
+            assess_command.append("--catalogue-only")
+            print(
+                "assessment mode: catalogue only (workbook, datasource and project listings, plus survey "
+                "dependencies); usage, IAM and scoring are NOT measured (unknown, not zero). "
+                "The three site-wide listings are still read before selection. "
+                "Run `t2p assess` for the full estate assessment.",
+                flush=True,
+            )
         result = run_child("assessment", 2, assess_command, child_env, assessment)
         if result.code != 0:
             finish(result, 2, "FAILED")
             failed = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
+        degradation_note = ""
         try:
             assessment_doc = _read_json(assessment / "assessment.json", "assessment")
-            if not isinstance(assessment_doc, dict) or not (assessment / "estate.db").is_file():
+            if not isinstance(assessment_doc, dict):
                 raise EvidenceError("assessment JSON or database is absent")
-            selected_workbooks, project_luid, workbook_luid = _resolve_selection(
+            if assessment_doc.get("degraded") is True and assessment_doc.get("degraded_primary") is False:
+                degradation_note = "; secondary assessment degradation"
+            if not (assessment / "estate.db").is_file():
+                raise EvidenceError("assessment JSON or database is absent")
+            selected_workbooks, project_luid, workbook_luid, catalog_gaps = _resolve_selection(
                 assessment / "estate.db", survey_ids, args
             )
+            expected = _expected_harvest(assessment / "estate.db", project_luid, workbook_luid)
+            if {luid for kind, luid in expected if kind == "workbook"} != set(survey_ids):
+                raise EvidenceError("harvest workbook LUIDs do not equal the survey scope")
+            required = {("datasource", row["luid"]) for row in survey["required_datasources"]}
+            if not required.issubset(expected):
+                raise EvidenceError("harvest scope is missing a survey-required datasource LUID")
             db_counts = (
                 f"workbooks={len(assessment_doc['workbooks'])}"
                 if isinstance(assessment_doc.get("workbooks"), list)
                 else "workbooks=unavailable"
             )
+            if catalog_gaps:
+                db_counts += "; incomplete catalog: unrelated name or project_luid missing"
         except (EvidenceError, KeyError) as exc:
-            finish(result, 2, "CANNOT_ESTABLISH", str(exc))
+            finish(result, 2, "CANNOT_ESTABLISH", str(exc) + degradation_note)
             invalid = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
-        finish(result, 2, "OK", db_counts)
+        finish(result, 2, "OK", db_counts + degradation_note)
 
         harvest_command = [
             *common_python,
@@ -999,7 +1075,6 @@ def main(
             failed = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
         try:
-            expected = _expected_harvest(assessment / "estate.db", project_luid, workbook_luid)
             totals = _verify_harvest(asset_root / "parse-sweep.json", asset_root / "parse-sweep-totals.json", expected)
         except EvidenceError as exc:
             finish(result, 3, "CANNOT_ESTABLISH", str(exc))

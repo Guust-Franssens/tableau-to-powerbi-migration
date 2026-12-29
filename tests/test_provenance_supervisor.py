@@ -133,6 +133,8 @@ def test_raw_inventory_facts_are_numeric_bounded_and_never_coerced(field: str, v
         {"returned_count": None},
         {"invalid_fields": 4},
         {"invalid_fields": 1, "page_number": 1, "page_size": 1000, "total_available": 1000},
+        {"pages_read": True},
+        {"pages_read": None},
         {"requested_page_size": 999},
         {"url": "https://private.invalid"},
     ],
@@ -168,6 +170,44 @@ def test_parent_classifies_at_the_raw_event_before_any_result(changes: dict, exp
     state.accept(_facts(**changes))
     assert state.inventory.status == expected, "PARENT_RAW_EVENT_CLASSIFICATION"
     assert state.snapshot is None and state.terminal is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"pages_read": 1, "page_number": 1, "total_available": 1000, "returned_count": 1000},
+        {"page_number": 1},
+        {"page_size": None},
+        {"total_available": None},
+        {"total_available": 1002},
+        {"page_number": 3, "pages_read": 3},
+        {"page_number": 1001, "pages_read": 1001, "total_available": 1_000_001, "returned_count": 1_000_001},
+    ],
+)
+def test_parent_cannot_certify_inconsistent_aggregate_counts(changes: dict) -> None:
+    """Reject inconsistent wire facts even when the worker claims every page arrived."""
+    state = _inventory_started()
+    message = _facts(returned_count=1001, page_number=2, page_size=1000, total_available=1001, pages_read=2)
+    message["facts"].update(changes)
+    try:
+        state.accept(message)
+    except estate.ProvenanceProtocolError:
+        return
+    assert state.inventory.status != "complete"
+
+
+def test_workbook_aggregate_facts_cannot_extend_the_datasource_catalog_protocol() -> None:
+    """Even unconfirmed datasource observations must keep their single-page wire shape."""
+    catalog = _facts(returned_count=1001, page_number=2, page_size=1000, total_available=1001, pages_read=2)["facts"]
+    acquisition = {
+        "visible": True,
+        "catalog": catalog,
+        "candidate_luid_sha256": None,
+        "candidate_sha256": None,
+        "detail_sha256": None,
+    }
+    with pytest.raises(estate.ProvenanceProtocolError):
+        estate._validated_dependency_acquisition({"state": "cannot_establish", "acquisition": acquisition})
 
 
 @pytest.mark.parametrize("code", [estate.PROVENANCE_DEADLINE_CODE, estate.PROVENANCE_CRASH_CODE])
@@ -1695,6 +1735,7 @@ def test_r2_parent_launch_discovery_cannot_extend_the_existing_deadline(monkeypa
         "workbook-identity",
         "workbook-failed",
         "workbook-truncated",
+        "workbook-page-two",
     ],
 )
 def test_published_current_input_observations_cannot_be_overruled_by_final_fields(
@@ -1707,8 +1748,17 @@ def test_published_current_input_observations_cannot_be_overruled_by_final_field
     assert all(row["state"] != "resolved" for row in second["rows"]), "P_CURRENT_HISTORY_PRODUCER_CONTROL"
     code, state = _published_replay(messages)
     assert code is None and state.terminal == result, "P_CURRENT_HISTORY_WIRE_CONTROL"
+    if change == "workbook-truncated":
+        skipped = copy.deepcopy(messages)
+        for message in skipped:
+            if message["kind"] == prov.MSG_PUBLISHED_EVIDENCE and message["index"] == 1:
+                message["evidence"]["source_match"] = "unestablished"
+        assert _published_replay(skipped)[0] == estate.PROVENANCE_PROTOCOL_CODE, "SKIPPED_WITH_FRESH_FACTS"
     for message in messages:
         if message["kind"] in (prov.MSG_SAFE_SNAPSHOT, prov.MSG_TERMINAL):
+            if change == "workbook-page-two":
+                message["result"]["phase"] = {"status": "success", "errors": []}
+                continue
             block = message["result"]["inputs"][1]["origin"]["published_dependencies"]
             block["source_match"] = "sha256"
             for row in block["rows"]:
