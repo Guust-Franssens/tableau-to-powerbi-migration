@@ -271,14 +271,14 @@ individual node ids, so identical skipped ids are not established.
 Gates that make this safe:
 
 - the controller never collects, so each worker publishes its collected node ids and engine map in
-  `workeroutput` and the controller enforces the engine denominator and the unexpected-skip check on
-  them; a worker that publishes nothing fails the run
+  `workeroutput` and the controller enforces the engine denominator and engine-skip checks on
+    them (the unexpected-skip check works from the forwarded skip reports); a worker that publishes nothing fails the run
   (`test_xdist_run_fails_when_a_worker_publishes_no_inventory`; the gate itself is covered by
   `test_engine_gate_is_enforced_on_the_xdist_controller`);
 - `--basetemp` must stay at most 29 characters, because `tests/test_run_estate.py` needs a shallow
   `tmp_path` and its skip gate fails the run otherwise.
 
 Windows install tests were also tried as two shards. They produced an identical node set but no
-demonstrated critical-path gain on the sampled runners (two completed comparisons: the install-only serial job took 9:39 and 7:10 against 9:18 and 7:33 for the slowest shard, which also ran extra bundle and policy steps; a third run was cancelled). The full Windows job was never compared like for like, so the result is inconclusive and the Windows job stays unsharded.
+demonstrated critical-path gain on the sampled runners (two completed comparisons: the install-only serial job took 9:39 and 7:10 against 9:18 and 7:33 for the slowest shard, which ran only install tests while the other shard ran the extra bundle, policy and package steps; a third run was cancelled). The full Windows job was never compared like for like, so the result is inconclusive and the Windows job stays unsharded.
 The `gui` marker (issue #447: tests that opened a real top-level window) was retired with those tests
 in #831; no test in this repository spawns a window, so there is no opt-in tier left.
