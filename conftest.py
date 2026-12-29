@@ -323,6 +323,7 @@ def _publish_worker_inventory(config: pytest.Config, nodeids: set[str], engine: 
         output[WORKER_INVENTORY_KEY] = {"nodeids": sorted(nodeids), "engine": engine}
 
 
+@pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: Any, error: Any) -> None:  # pylint: disable=unused-argument
     """Controller side: remember each finished worker's inventory, or None if it published nothing."""
     inventories = node.config.__dict__.setdefault("_t2p_worker_inventories", [])

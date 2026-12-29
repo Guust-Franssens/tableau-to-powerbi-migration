@@ -445,6 +445,19 @@ def test_engine_gate_is_enforced_on_the_xdist_controller(
         assert "engine-dependent test collection does not match the reviewed denominator" in result.stdout.str()
 
 
+def test_xdist_run_fails_when_a_worker_publishes_no_inventory(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(conftest.REQUIRE_ENGINE_TESTS_ENV, raising=False)
+    monkeypatch.setenv(conftest.ENGINE_TESTS_NOT_CHECKED_REASON_ENV, "covered-by-pinned-engine-integration-job")
+    nodeid = _make_engine_case(pytester)
+    silent = "\n\ndef _publish_worker_inventory(*_args, **_kwargs):\n    return None\n"
+    pytester.makeconftest(_conftest_for_pytester({nodeid: "deterministic tier not installed"}) + silent)
+    result = pytester.runpytest("-n", "2", "--dist", "loadfile")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert "without publishing its test inventory" in result.stdout.str()
+
+
 def test_headroom_padding_is_deterministic_across_path_lengths() -> None:
     """The headroom calculation in _pad_for_headroom must produce a deterministic pad
 
