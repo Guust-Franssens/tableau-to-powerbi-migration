@@ -6072,6 +6072,7 @@ def test_r2_v4_human_approval_is_artifact_bound_and_overlays_only_the_gate(
     row = _r2_check(report, "iteration-findings")
     assert row["approved_finding_ids"] == ["F-001"]
     assert [item["gate_disposition"] for item in row["findings"]] == ["accepted", "resolved"]
+    assert [item["status"] for item in row["findings"]] == ["still_open", "resolved"]
     assert [item["status"] for item in final["judgement"]["findings"]] == ["still_open", "resolved"]
 
 

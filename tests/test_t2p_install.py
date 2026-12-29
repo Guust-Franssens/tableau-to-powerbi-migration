@@ -843,7 +843,9 @@ def test_installed_help_and_syntax_before_binding(
             if argv == ["status"]:
                 flags.add(b"--run")
             if not argv or argv == ["check"]:
-                flags.update({b"--scope", b"--receipt-sha256", b"--approval-record"})
+                flags.update({b"--scope", b"--receipt-sha256"})
+            if argv == ["check"]:
+                flags.add(b"--approval-record")
             assert set(re.findall(rb"--[\w-]+", child.stdout)) == flags, "the installed flags are closed"
             if not unavailable:
                 direct = _invoke(lab, *argv, "--help", direct=True, env=env)
