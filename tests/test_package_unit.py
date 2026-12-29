@@ -164,8 +164,9 @@ def _bundle(  # pylint: disable=too-many-arguments
     write_handover(bundle, UNIT, source_id=str(Path("_runs") / "999-x" / "assets" / name))
     write_report(bundle, UNIT, _page_ids(source))
     if local_provenance is not None:
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
         for row in local_provenance["inputs"]:
-            row["input"] = {"file": name, "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+            row["input"] = {"file": name, "sha256": digest.upper() if row.pop("upper_sha", False) else digest}
         (bundle / "source-provenance.json").write_text(json.dumps(local_provenance), encoding="utf-8")
     elif provenance_luid:
         (bundle / "source-provenance.json").write_text(
@@ -1421,6 +1422,48 @@ def test_a_local_row_still_attributes_no_render(tmp_path: Path) -> None:
             id="duplicate-sha-rows-are-ambiguous-not-collapsed",
         ),
         pytest.param(
+            {
+                "phase": {"status": "success", "errors": []},
+                "inputs": [
+                    {"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE},
+                    {"upper_sha": True, "origin": {"workbook_luid": WB_LUID, "match": "sha256"}},
+                ],
+            },
+            None,
+            "holds 2 rows",
+            id="local-row-then-differently-cased-server-row",
+        ),
+        pytest.param(
+            {
+                "phase": {"status": "success", "errors": []},
+                "inputs": [
+                    {"upper_sha": True, "origin": {"workbook_luid": WB_LUID, "match": "sha256"}},
+                    {"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE},
+                ],
+            },
+            None,
+            "holds 2 rows",
+            id="differently-cased-server-row-then-local-row",
+        ),
+        pytest.param(
+            {"phase": {"status": "local_only"}, "inputs": [{}]},
+            None,
+            "does not record a completed lookup",
+            id="phase-block-without-an-errors-list",
+        ),
+        pytest.param(
+            {"phase": {"status": "local_only", "errors": None}, "inputs": [{}]},
+            None,
+            "does not record a completed lookup",
+            id="errors-that-is-not-a-list",
+        ),
+        pytest.param(
+            {"phase": {"status": "success", "errors": {}}, "inputs": [{"origin_note": stamp_prov.NO_ORIGIN_NOTE}]},
+            None,
+            "does not record a completed lookup",
+            id="errors-that-is-a-falsy-object",
+        ),
+        pytest.param(
             {"phase": LOCAL_ONLY, "inputs": [{}]},
             WB_LUID,
             "filename prefix is not an identity",
@@ -1436,12 +1479,13 @@ def test_a_missing_luid_that_is_not_established_local_stays_suppressed(
     assert result["workbook_identity"]["luid"] is None
     assert result["workbook_identity"]["local"] is False
     assert reason in result["workbook_identity"]["reason"]
+    assert result["oracle"]["objects"] == [], "a refused identity must attribute no render"
     assert shipped["inputs"] == []
     assert reason in shipped["scope"]["suppressed_reason"]
 
 
-def test_a_server_row_beside_a_local_row_is_not_collapsed_and_s2_still_refuses_it(tmp_path: Path) -> None:
-    """Unchanged by #933: the server-stamped path ships what it always did, and S2 refuses the two rows."""
+def test_a_server_row_beside_a_local_row_attributes_nothing_and_ships_nothing(tmp_path: Path) -> None:
+    """At most one matching row: two rows for the same bytes are ambiguous, so no LUID, no render, no row."""
     server_row = {"origin": {"workbook_luid": WB_LUID, "workbook_name": "Book", "match": "sha256"}}
     local_row = {"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE}
     root = _fresh_reference_package(
@@ -1451,13 +1495,30 @@ def test_a_server_row_beside_a_local_row_is_not_collapsed_and_s2_still_refuses_i
             "local_provenance": {"phase": {"status": "success", "errors": []}, "inputs": [server_row, local_row]},
         },
     )
-    assert len(json.loads((root / "source-provenance.json").read_bytes())["inputs"]) == 2
+    shipped = json.loads((root / "source-provenance.json").read_bytes())
+    assert shipped["inputs"] == []
+    assert "holds 2 rows" in shipped["scope"]["suppressed_reason"]
     role = next(
         row
         for row in pkg.pri.verify_phase1_role_identity((root,))[0].roles
         if row.role == pkg.pri.ROLE_SOURCE_PROVENANCE
     )
-    assert (role.state, role.code) == (pkg.pri.STATE_AMBIGUOUS, pkg.pri.CODE_PROVENANCE_ROWS)
+    assert (role.state, role.code) == (pkg.pri.STATE_MISSING, pkg.pri.CODE_PROVENANCE_ROWS)
+    assert crr.scan(root)["status"] != crr.STATUS_START_READY
+
+
+def test_provenance_rows_are_selected_by_sha_case_insensitively_and_tolerate_non_text_digests() -> None:
+    digest = "ab" * 32
+    rows = [
+        {"input": {"sha256": digest.upper()}},
+        {"input": {"sha256": 5}},
+        {"input": {"sha256": None}},
+        {"input": "not-a-dict"},
+        "not-a-dict",
+        {"input": {"sha256": "cd" * 32}},
+    ]
+    assert pkg.scope_provenance({"inputs": rows}, digest)[1] == [rows[0]]
+    assert pkg.scope_provenance({"inputs": rows}, None)[1] == []
 
 
 def test_no_provenance_row_for_the_bytes_is_still_absence_not_local(tmp_path: Path) -> None:

@@ -1210,13 +1210,16 @@ def scope_provenance(provenance: Any, asset_sha: str | None) -> tuple[dict[str, 
     projected, adjudicated subset - see `shippable_provenance`.
     """
     payload = provenance if isinstance(provenance, dict) else {}
+    # A SHA-256 digest is hex, so case is not identity. Selecting case-insensitively means a
+    # differently-cased duplicate row counts toward the cardinality check instead of hiding from it.
+    wanted = asset_sha.lower() if asset_sha is not None else None
     entries = [
         entry
         for entry in payload.get("inputs") or []
         if isinstance(entry, dict)
         and isinstance(entry.get("input"), dict)
-        and asset_sha is not None
-        and entry["input"].get("sha256") == asset_sha
+        and isinstance(entry["input"].get("sha256"), str)
+        and entry["input"]["sha256"].lower() == wanted
     ]
     return payload, entries
 
@@ -1267,17 +1270,17 @@ def _local_workbook_refusal(  # pylint: disable=too-many-return-statements
     * `phase.status == "success"`: a lookup completed and the row says it found no workbook
       (`NO_ORIGIN_NOTE`).
 
+    Either way the phase block must carry `errors` as an EMPTY LIST: the stamper always writes it, so
+    a block without it, or with it malformed or non-empty, is a contradictory or partial record.
+
     The refusal reasons are constants on purpose: they land in `scope.suppressed_reason` and in
-    `handover.md`, and nothing the document says is interpolated into them.
+    `handover.md`, and nothing the document says is interpolated into them. The caller has already
+    refused more than one matching row, so exactly one is read here.
     """
     if filename_luid(asset) is not None:
         return (
             "asset filename declares a LUID but source-provenance.json records none for these bytes - "
             "a filename prefix is not an identity"
-        )
-    if len(entries) != 1:
-        return (
-            f"source-provenance.json holds {len(entries)} rows for this asset's bytes and none records a workbook LUID"
         )
     row = entries[0]
     origin = row.get("origin")
@@ -1287,13 +1290,19 @@ def _local_workbook_refusal(  # pylint: disable=too-many-return-statements
         return "the provenance row records an origin but no workbook LUID"
     if row.get("lookup_error") is not None:
         return "a Tableau Server lookup for these bytes did not complete"
-    if isinstance(phase, dict) and phase.get("errors"):
+    errors = phase.get("errors") if isinstance(phase, dict) else None
+    if isinstance(errors, list) and errors:
         return "source-provenance.json records errors for this provenance run"
     status = phase.get("status") if isinstance(phase, dict) else None
     note = row.get("origin_note")
-    if (status == _PHASE_LOCAL_ONLY and note is None) or (status == _PHASE_SUCCESS and note == NO_ORIGIN_NOTE):
-        return None
-    return "source-provenance.json does not record a completed lookup that found no workbook for these bytes"
+    complete = errors == [] and (
+        (status == _PHASE_LOCAL_ONLY and note is None) or (status == _PHASE_SUCCESS and note == NO_ORIGIN_NOTE)
+    )
+    return (
+        None
+        if complete
+        else "source-provenance.json does not record a completed lookup that found no workbook for these bytes"
+    )
 
 
 def workbook_identity(entries: list[dict[str, Any]], asset: Path | None, phase: Any = None) -> dict[str, Any]:
@@ -1320,13 +1329,10 @@ def workbook_identity(entries: list[dict[str, Any]], asset: Path | None, phase: 
     }
     if len(luids) > 1:
         return _no_identity(f"source-provenance.json maps this asset's bytes onto {len(luids)} workbook LUIDs")
+    if len(entries) > 1:
+        return _no_identity(f"source-provenance.json holds {len(entries)} rows for this asset's bytes")
     if not luids:
-        if not entries:
-            return _no_identity("no source-provenance.json entry for this asset's bytes")
-        refusal = _local_workbook_refusal(entries, asset, phase)
-        if refusal is not None:
-            return _no_identity(refusal)
-        return {"luid": None, "match": None, "workbook_name": None, "reason": LOCAL_WORKBOOK_REASON, "local": True}
+        return _unrecorded_workbook_identity(entries, asset, phase)
 
     luid = next(iter(luids))
     if stamped and stamped.casefold() != luid.casefold():
@@ -1347,6 +1353,19 @@ def workbook_identity(entries: list[dict[str, Any]], asset: Path | None, phase: 
 def _no_identity(reason: str) -> dict[str, Any]:
     """No usable workbook identity, carrying the precondition that failed."""
     return {"luid": None, "match": None, "workbook_name": None, "reason": reason, "local": False}
+
+
+def _unrecorded_workbook_identity(entries: list[dict[str, Any]], asset: Path | None, phase: Any) -> dict[str, Any]:
+    """The identity of a workbook whose (at most one) matching row records no workbook LUID (#933).
+
+    No row at all is plain absence and is never synthesized into a local finding.
+    """
+    if not entries:
+        return _no_identity("no source-provenance.json entry for this asset's bytes")
+    refusal = _local_workbook_refusal(entries, asset, phase)
+    if refusal is not None:
+        return _no_identity(refusal)
+    return {"luid": None, "match": None, "workbook_name": None, "reason": LOCAL_WORKBOOK_REASON, "local": True}
 
 
 #: What a synthesized datasource provenance row records as its ``origin.match``: the packager hashed
