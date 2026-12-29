@@ -18,6 +18,7 @@ ERROR [PBIR_ROLE_REQUIRED_MISSING] Required role "Y" missing for "clusteredColum
 1 error(s), 0 warning(s); result=failed
 """
 PASS_TEXT = "No diagnostics.\n0 error(s), 0 warning(s); result=succeeded\n"
+OTHER_WARN_TEXT = "WARN [PBIR_SOMETHING_ELSE] cosmetic\n0 error(s), 1 warning(s); result=succeeded\n"
 GAP_TEXT = "WARN [PBIR_SCHEMA_UNREACHABLE] could not fetch schema\n0 error(s), 1 warning(s); result=succeeded\n"
 
 
@@ -39,8 +40,11 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
         (0, PASS_TEXT, "valid", [], 0),
         (1, FAIL_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"], 1),
         (1, "", "error", None, None),  # diagnostic-free non-zero exit is a TOOLING fault
-        (0, GAP_TEXT, "error", ["PBIR_SCHEMA_UNREACHABLE"], 0),  # schema gap alone is not a pass
-        (1, FAIL_TEXT + GAP_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING", "PBIR_SCHEMA_UNREACHABLE"], 1),
+        (0, GAP_TEXT, "error", None, None),  # schema gap alone is not a pass
+        (1, FAIL_TEXT + GAP_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"], 1),  # the gap rides in `reason`
+        (0, OTHER_WARN_TEXT, "valid", [], 0),  # a non-gap warning is not a defect
+        (1, OTHER_WARN_TEXT, "error", None, None),  # nonzero exit with only warnings is not a defect report
+        (1, "see https://example.test/x\n", "error", None, None),  # malformed output
         (0, "", "error", None, None),  # no summary line, no positive evidence
         (1, "[ERR_MODULE_NOT_FOUND] boom", "error", None, None),
         (1, GAP_TEXT, "error", None, None),  # a gap is not a known defect, whatever the exit code
@@ -53,8 +57,9 @@ def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncod
     entry = cpv.validate_one(tmp_path / "X.Report", CLI)
     assert seen[0][1] == "validate" and str(tmp_path / "X.Report") in seen[0] and "--path" not in seen[0]
     assert entry["status"] == status
+    assert "http" not in entry.get("reason", "")
     if codes is not None:
-        assert entry["codes"] == codes and entry.get("errors", errors) == errors
+        assert entry["codes"] == codes and entry["errors"] == errors
 
 
 def test_unreadable_validator_text_is_unestablished_not_a_crash(monkeypatch, tmp_path) -> None:
@@ -81,7 +86,7 @@ def test_missing_cli_or_report_skips_and_empty_discovery_is_waived_only_when_dec
         (1, "", "ERROR", ["TOOLING fault"]),
         (0, GAP_TEXT, "ERROR", ["schema validation was not established"]),
         (1, FAIL_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "Bind the stub", "do NOT delete the visual"]),
-        (1, FAIL_TEXT + GAP_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "PBIR_SCHEMA_UNREACHABLE"]),
+        (1, FAIL_TEXT + GAP_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "schema validation was not established"]),
     ],
 )
 def test_scan_status_and_render(monkeypatch, tmp_path, returncode, stdout, status, needles) -> None:

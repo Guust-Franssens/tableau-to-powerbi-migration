@@ -2255,6 +2255,27 @@ def test_main_exits_13_when_applicable_pbir_validation_is_unavailable(tmp_path: 
     assert run_estate.main(_slice_only_argv(out)) == run_estate.EXIT_VALIDATION_UNAVAILABLE
 
 
+@pytest.mark.parametrize("layout", ["workbook-in-inventory-no-report", "baseline-reports-only"])
+def test_main_exits_13_when_report_free_is_contradicted_or_the_shipping_tree_is_absent(
+    tmp_path: Path, monkeypatch, layout: str
+) -> None:
+    """Neither a declared-inapplicable DoD beside a workbook nor the pristine `reports/` baseline is a pass."""
+    import check_pbir_valid  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    out = _healthy_bundle(tmp_path)
+    document = _report(workbooks=[_workbook("wb", "Orders")])
+    if layout == "workbook-in-inventory-no-report":
+        document["definition_of_done"] = {"applicable": False}
+    else:
+        (out / "reports" / "wb.Report").mkdir(parents=True)
+        shutil.move(out / "pbip" / "wb" / "Orders.SemanticModel", out / "semantic_models" / "Orders.SemanticModel")
+        shutil.rmtree(out / "pbip")
+    _write(out / "report.json", json.dumps(document))
+    monkeypatch.setattr(check_pbir_valid, "find_cli", lambda *_a, **_k: "cli")
+
+    assert run_estate.main(_slice_only_argv(out)) == run_estate.EXIT_VALIDATION_UNAVAILABLE
+
+
 def test_the_empty_model_verdict_is_printed_even_when_the_definition_of_done_already_failed(
     tmp_path: Path, capsys
 ) -> None:
@@ -2348,11 +2369,15 @@ def _report_consuming_placeholder(out: Path, workbook: str = "Alpha") -> None:
     )
 
 
-@pytest.fixture(name="pbir_gate_ok")
-def _pbir_gate_ok(monkeypatch):
-    """Opt-in for tests whose hand-written fixtures reach READY with no PBIR report to validate."""
+def _no_report_to_validate(monkeypatch) -> None:
+    """Setup for fixtures that reach READY with no PBIR report: not a validation test."""
     ok = {"status": "OK", "reports_scanned": 1, "reports_invalid": 0, "findings": []}
     monkeypatch.setattr(run_estate, "check_pbir_validity", lambda *_args, **_kwargs: dict(ok))
+
+
+@pytest.fixture(name="pbir_gate_ok")
+def _pbir_gate_ok(monkeypatch):
+    _no_report_to_validate(monkeypatch)
 
 
 @pytest.mark.usefixtures("pbir_gate_ok")
@@ -3402,6 +3427,7 @@ def test_storage_decision_absence_preserves_engine_argv(tmp_path: Path, monkeypa
 
 def _first_run(tmp_path: Path, monkeypatch, version: str = "2.339.0") -> tuple[Path, Path, Path]:
     """Build the bundle the way a real run builds it, so both baselines are the real ones."""
+    _no_report_to_validate(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", version)
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -3419,7 +3445,6 @@ def _relanding(monkeypatch) -> list[Path]:
     return calls
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_landing_rerun_into_a_pristine_bundle_still_proceeds(tmp_path: Path, monkeypatch) -> None:
     """The documented one-run landing flow must survive the guard (issue #250, DoD 2).
 
@@ -3437,7 +3462,6 @@ def test_a_landing_rerun_into_a_pristine_bundle_still_proceeds(tmp_path: Path, m
     assert calls == [out], "a pristine bundle must still be re-runnable"
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_hand_authored_work_in_the_bundle_refuses_the_landing_rerun(tmp_path: Path, monkeypatch, capsys) -> None:
     """The reported case: bulk approved DAX landed into a bundle holding manual fix work.
 
@@ -3457,7 +3481,6 @@ def test_hand_authored_work_in_the_bundle_refuses_the_landing_rerun(tmp_path: Pa
     assert ORDERS_TMDL in capsys.readouterr().out, "a refusal must name what would be destroyed"
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_hand_edited_report_file_is_work_the_receipt_catches(tmp_path: Path, monkeypatch) -> None:
     """PBIR JSON is now receipt-backed engine output; changing it is downstream work."""
     engine, src, out = _first_run(tmp_path, monkeypatch)
@@ -3471,7 +3494,6 @@ def test_a_hand_edited_report_file_is_work_the_receipt_catches(tmp_path: Path, m
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_new_artifact_under_pbip_counts_as_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """An agent-authored model file the engine never wrote is work too, not just an edit."""
     engine, src, out = _first_run(tmp_path, monkeypatch)
@@ -3482,7 +3504,6 @@ def test_a_new_artifact_under_pbip_counts_as_downstream_work(tmp_path: Path, mon
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_newly_authored_pbir_file_is_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """HIGH 1: PBIR is `.json`, which the engine receipt's suffix allowlist does not record.
 
@@ -3502,7 +3523,6 @@ def test_a_newly_authored_pbir_file_is_downstream_work(tmp_path: Path, monkeypat
     assert sentinel.is_file(), "the authored PBIR file was destroyed by a run the barrier let through"
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_textscan_extract_beside_the_project_is_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """HIGH 2: `.txt` is in neither the receipt's suffix list nor the generated-artifact baseline.
 
@@ -3523,7 +3543,6 @@ def test_a_textscan_extract_beside_the_project_is_downstream_work(tmp_path: Path
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_new_flat_file_under_data_is_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """The addition shape of the same gap: a landed extract the engine never wrote."""
     engine, src, out = _first_run(tmp_path, monkeypatch)
@@ -3567,7 +3586,6 @@ def test_a_slice_only_backfill_cannot_bless_downstream_work_as_engine_output(tmp
     assert sentinel.is_file()
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_deleted_engine_artifact_counts_as_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """A bundle missing something the receipt attests to is no longer the bundle that was measured."""
     engine, src, out = _first_run(tmp_path, monkeypatch)
@@ -3578,7 +3596,6 @@ def test_a_deleted_engine_artifact_counts_as_downstream_work(tmp_path: Path, mon
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_accepting_the_rewrite_proceeds_and_the_bundle_records_what_was_destroyed(tmp_path: Path, monkeypatch) -> None:
     """DoD 3: the opt-out works, and the ARTIFACT says the loss was deliberate.
 
@@ -3642,7 +3659,6 @@ def test_an_unassessable_bundle_is_recoverable_with_both_acknowledgements(tmp_pa
     assert record["records"][0]["coverage_gaps"], "an acknowledgement must record what could not be assessed"
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_emptied_baselines_block_exactly_like_missing_ones(tmp_path: Path, monkeypatch) -> None:
     """HIGH 3, second shape: `artifacts: []` and `files: {}` attest to nothing.
 
@@ -3665,7 +3681,6 @@ def test_emptied_baselines_block_exactly_like_missing_ones(tmp_path: Path, monke
     assert sentinel.is_file()
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_an_emptied_baseline_does_not_invent_a_file_list(tmp_path: Path, monkeypatch) -> None:
     """Blocking is right; naming phantom victims is not.
 
@@ -3687,7 +3702,6 @@ def test_an_emptied_baseline_does_not_invent_a_file_list(tmp_path: Path, monkeyp
     assert record["coverage_gaps"]
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_bundle_built_by_a_different_engine_version_is_not_rewritten_by_default(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -3705,7 +3719,6 @@ def test_a_bundle_built_by_a_different_engine_version_is_not_rewritten_by_defaul
     assert calls == [out]
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_the_same_engine_version_is_not_a_finding(tmp_path: Path, monkeypatch) -> None:
     """The version guard must not fire on the ordinary case, or it is noise that gets flagged away."""
     engine, src, out = _first_run(tmp_path, monkeypatch, version="2.339.0")
@@ -3717,7 +3730,6 @@ def test_the_same_engine_version_is_not_a_finding(tmp_path: Path, monkeypatch) -
     assert engine != same
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_accepting_an_engine_version_change_does_not_waive_the_destruction_guard(tmp_path: Path, monkeypatch) -> None:
     """The reason these are two flags and not one.
 
@@ -3736,7 +3748,6 @@ def test_accepting_an_engine_version_change_does_not_waive_the_destruction_guard
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_accepting_the_rewrite_does_not_waive_the_engine_version_guard(tmp_path: Path, monkeypatch) -> None:
     """The mirror image: accepting the loss of work says nothing about mixing engine versions."""
     _, src, out = _first_run(tmp_path, monkeypatch, version="2.141.0")
@@ -3750,7 +3761,6 @@ def test_accepting_the_rewrite_does_not_waive_the_engine_version_guard(tmp_path:
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_slice_only_still_works_against_a_bundle_full_of_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """`--slice-only` legitimately points at an EXISTING bundle on every invocation.
 
@@ -3770,7 +3780,6 @@ def test_slice_only_still_works_against_a_bundle_full_of_downstream_work(tmp_pat
     assert not (out / run_estate.BUNDLE_REWRITE_RECORD).exists()
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_desktop_refresh_sidecar_is_not_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """A normal refresh writes `.pbi/cache.abf`; blocking on that would train operators to flag past it.
 
@@ -3787,7 +3796,6 @@ def test_a_desktop_refresh_sidecar_is_not_downstream_work(tmp_path: Path, monkey
     assert calls == [out]
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_replay_script_nested_under_a_destructive_root_is_downstream_work(tmp_path: Path, monkeypatch) -> None:
     """`_build/` is this repo's durable replay-script convention, not scratch.
 
@@ -3807,7 +3815,6 @@ def test_a_replay_script_nested_under_a_destructive_root_is_downstream_work(tmp_
 
 
 @pytest.mark.parametrize("scratch_dir", sorted(run_estate.SCRATCH_DIRS))
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_no_scratch_component_survives_inside_a_destructive_root(tmp_path: Path, monkeypatch, scratch_dir: str) -> None:
     """`_build` was the reported case; the predicate had excluded the whole set.
 
@@ -3823,7 +3830,6 @@ def test_no_scratch_component_survives_inside_a_destructive_root(tmp_path: Path,
     assert sentinel.is_file()
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_bundle_root_build_folder_is_not_guarded(tmp_path: Path, monkeypatch) -> None:
     """The other side of the boundary: the fix must not over-reach into what the engine never deletes.
 
@@ -3841,7 +3847,6 @@ def test_a_bundle_root_build_folder_is_not_guarded(tmp_path: Path, monkeypatch) 
     assert sentinel.is_file()
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_receipt_that_attests_to_nothing_is_not_read_as_a_clean_bundle(tmp_path: Path, monkeypatch, capsys) -> None:
     """An empty `artifacts` list is an absence of evidence, not evidence of absence."""
     engine, src, out = _first_run(tmp_path, monkeypatch, version="2.141.0")
@@ -3858,7 +3863,6 @@ def test_a_receipt_that_attests_to_nothing_is_not_read_as_a_clean_bundle(tmp_pat
     assert engine != newer
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_truncated_receipt_blocks_the_version_guard_rather_than_passing_it(tmp_path: Path, monkeypatch) -> None:
     """HIGH 4: one broken byte used to disable the engine-version guard entirely.
 
@@ -3879,7 +3883,6 @@ def test_a_truncated_receipt_blocks_the_version_guard_rather_than_passing_it(tmp
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_an_engine_tree_with_no_version_is_indeterminate_not_unchanged(tmp_path: Path, monkeypatch) -> None:
     """The mirror case: if THIS run's engine has no VERSION, nothing can be compared either."""
     _, src, out = _first_run(tmp_path, monkeypatch, version="2.141.0")
@@ -3891,7 +3894,6 @@ def test_an_engine_tree_with_no_version_is_indeterminate_not_unchanged(tmp_path:
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_slice_only_backfill_is_distrusted_even_when_the_other_baselines_look_fine(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -3920,7 +3922,6 @@ def test_a_slice_only_backfill_is_distrusted_even_when_the_other_baselines_look_
     assert calls == []
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_legacy_bundle_with_a_receipt_but_no_tree_cannot_clear_an_added_file(tmp_path: Path, monkeypatch) -> None:
     """The realistic HIGH 1 shape: every bundle built before this barrier existed.
 
@@ -3941,7 +3942,6 @@ def test_a_legacy_bundle_with_a_receipt_but_no_tree_cannot_clear_an_added_file(t
     assert sentinel.is_file()
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_corrupt_receipt_still_blocks_when_only_the_version_change_was_accepted(tmp_path: Path, monkeypatch) -> None:
     """ "I accept a possible engine change" is not "I accept not knowing what is in the bundle".
 
@@ -3979,7 +3979,6 @@ def test_an_existing_but_non_bundle_output_folder_is_not_treated_as_a_bundle(tmp
     assert calls == [out]
 
 
-@pytest.mark.usefixtures("pbir_gate_ok")
 def test_a_dry_run_reports_the_refusal_and_never_writes_an_acknowledgement(tmp_path: Path, monkeypatch) -> None:
     """`--dry-run` says what WOULD happen, so it must say "this would be refused" - and change nothing."""
     engine, src, out = _first_run(tmp_path, monkeypatch)

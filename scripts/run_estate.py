@@ -3718,7 +3718,8 @@ def check_pbir_validity(out_dir: Path, report_free: bool = False) -> dict:
     Only ``report_free`` (the engine explicitly declared the report question inapplicable) waives an
     empty discovery; every discovered report is validated regardless.
     """
-    report = scan_pbir_validity(out_dir, report_free=report_free)
+    # No shipping tree means nothing ships to validate: never fall back to the pristine `reports/` baseline.
+    report = scan_pbir_validity(out_dir / "pbip", report_free=report_free)
     (out_dir / PBIR_VALID_REPORT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
@@ -4289,7 +4290,9 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         dod_ok=dod_ok,
         dod_detail=dod_detail,
         pbir_valid=check_pbir_validity(
-            args.output, (report.get("definition_of_done") or {}).get("applicable") is False
+            args.output,
+            # An explicit applicable=False is contradicted by any workbook in the inventory.
+            (report.get("definition_of_done") or {}).get("applicable") is False and not report.get("workbooks"),
         ),
         blank_placeholders=check_blank_placeholders(args.output),
         empty_models=check_empty_models(args.output),

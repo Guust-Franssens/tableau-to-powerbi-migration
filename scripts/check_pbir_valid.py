@@ -124,8 +124,9 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     abort the sweep over the rest.
     """
 
-    def unestablished(detail: str, **extra) -> dict:
-        return {"report": str(report), "status": "error", "detail": detail[:800], **extra}
+    def unestablished(reason: str, **extra) -> dict:
+        # `reason` is fixed wording plus validator codes: raw validator text can carry URLs or paths.
+        return {"report": str(report), "status": "error", "reason": reason, **extra}
 
     try:
         proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
@@ -139,43 +140,38 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     except subprocess.TimeoutExpired:
         return unestablished(f"validator exceeded {timeout}s")
     except (OSError, UnicodeDecodeError) as exc:
-        return unestablished(f"could not run or read validator: {exc}")
+        return unestablished(f"could not run or read validator ({type(exc).__name__})")
 
     out = (proc.stdout or "") + (proc.stderr or "")
-    codes = sorted(set(_CODE_RE.findall(out)))
     counts = _SUMMARY_RE.search(out)
-    gap = SCHEMA_UNREACHABLE in codes
-    defects = [c for c in codes if c != SCHEMA_UNREACHABLE]
+    # Only a validator ERROR line names a defect; a WARN code (other than the schema gap) is not one.
+    defects = sorted({c for ln in out.splitlines() if ln.lstrip().startswith("ERROR") for c in _CODE_RE.findall(ln)})
+    gap = SCHEMA_UNREACHABLE in _CODE_RE.findall(out)
+    exit_code = proc.returncode
 
-    # One reading of the validator: only its own summary line is positive evidence. Without it (empty,
-    # garbage or a crashed CLI) this gate has no opinion, whatever the exit code says. Measured: dropping
-    # the `validate` subcommand gave exit 1, empty output and a confident "FAIL", which trains readers
-    # to ignore the gate.
+    # Only the validator's own summary line is positive evidence. Without it (empty, garbage or a crashed
+    # CLI) this gate has no opinion, whatever the exit code says.
     if not counts:
-        return unestablished(out.strip() or "validator produced no usable output", exit_code=proc.returncode)
-    # A schema gap alone is a coverage hole, never a pass; a known defect still outranks it.
-    if proc.returncode != 0 and not defects:
-        return unestablished(SCHEMA_GAP_DETAIL if gap else out.strip(), exit_code=proc.returncode)
-    if proc.returncode == 0 and (gap or int(counts.group(1)) > 0):
-        return unestablished(
-            SCHEMA_GAP_DETAIL if gap else out.strip(), exit_code=0, codes=codes, schema_unreachable=gap
-        )
-
-    entry = {
-        "report": str(report),
-        "status": "invalid" if proc.returncode != 0 else "valid",
-        "exit_code": proc.returncode,
-        "codes": codes,
-        "errors": int(counts.group(1)),
-        "warnings": int(counts.group(2)),
-    }
-    if proc.returncode != 0:
-        # Keep the validator's own words - a paraphrase of a schema error is a liability. The gap is
-        # disclosed beside the defect, never instead of it.
-        detail = "; ".join(ln.strip() for ln in out.splitlines() if "ERROR" in ln)[:800]
-        entry["detail"] = f"{detail}; {SCHEMA_GAP_DETAIL}" if gap else detail
-        entry["schema_unreachable"] = gap
-    return entry
+        return unestablished("validator produced no usable output", exit_code=exit_code)
+    errors = int(counts.group(1))
+    if exit_code != 0 and (errors or defects):
+        # A real defect outranks a coverage gap, and the gap is disclosed beside it.
+        reason = "validator reported " + (", ".join(defects) or f"{errors} error(s)")
+        return {
+            "report": str(report),
+            "status": "invalid",
+            "exit_code": exit_code,
+            "codes": defects,
+            "errors": errors,
+            "warnings": int(counts.group(2)),
+            "schema_unreachable": gap,
+            "reason": f"{reason}; {SCHEMA_GAP_DETAIL}" if gap else reason,
+        }
+    if gap:
+        return unestablished(SCHEMA_GAP_DETAIL, exit_code=exit_code, schema_unreachable=True)
+    if exit_code != 0 or errors or defects:
+        return unestablished("validator exit status and diagnostics disagree", exit_code=exit_code)
+    return {"report": str(report), "status": "valid", "exit_code": 0, "codes": [], "errors": 0}
 
 
 def scan(root: Path, cli_path: str | None = None, report_free: bool = False) -> dict:
@@ -226,7 +222,7 @@ def render(report: dict) -> str:
             "  This is a TOOLING fault, not a finding: the bundle is neither cleared nor refused.",
         ]
         lines += [
-            f"  - {Path(f['report']).name}: {f.get('detail', '')}"
+            f"  - {Path(f['report']).name}: {f.get('reason', '')}"
             for f in report.get("findings", [])
             if f.get("status") == "error"
         ]
@@ -238,8 +234,7 @@ def render(report: dict) -> str:
     for finding in report.get("findings", []):
         if finding.get("status") == "valid":
             continue
-        codes = ", ".join(finding.get("codes") or []) or finding.get("detail", "") or "see JSON"
-        lines.append(f"  - {Path(finding['report']).name}: {codes}")
+        lines.append(f"  - {Path(finding['report']).name}: {finding.get('reason') or 'see JSON'}")
     lines.append(
         "  A required role left unbound usually means a STUBBED measure whose projection was "
         "dropped.\n"
