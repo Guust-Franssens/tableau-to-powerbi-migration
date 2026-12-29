@@ -205,17 +205,18 @@ a successful seal. Single-target `--target` remains compatible. This wrapper bel
 repository, not the portable skill; copied skills can stamp without it. Package edits keep the
 host's existing informational package contract, never a bundle declaration workaround.
 
-### Setting the descriptions themselves (levers 1–2), via the Modeling MCP
+### Setting the descriptions themselves (levers 1–2)
 
-The scripts above *audit* descriptions and *stamp* instructions; they do not write descriptions. Do
-that through the Power BI Modeling MCP rather than regex-editing `/// ` lines — the MCP round-trips
-the model properly and cannot corrupt TMDL the way a text substitution can.
+The scripts above *audit* descriptions and *stamp* instructions; they do not write descriptions. Write
+them as exact-context edits of the current on-disk TMDL (step 3). The Modeling MCP is for **reading
+only**: it must never write the working definition back (step 4).
 
 1. `connection_operations` **ConnectFolder**, `folderPath` = the `…SemanticModel` folder. This loads
    the model **offline — no Power BI Desktop required** (it reads tables/measures/relationships
-   straight from the TMDL).
-2. **Learn the real domains before you describe them.** Read the extracted data, or run
-   `dax_query_operations` **Execute** → `EVALUATE VALUES('Table'[Col])` per categorical column. Never
+   straight from the TMDL). That is offline *metadata* only; it holds no data.
+2. **Learn the real domains before you describe them.** Read the extracted data, or run a live
+   `dax_query_operations` **Execute** → `EVALUATE VALUES('Table'[Col])` per categorical column (this
+   needs a data-bearing model, e.g. Desktop, not the offline folder load). Never
    invent a domain list; an enumerated domain that does not match the data is worse than none.
 3. Write each description as a `///` line directly above its object, by an exact-context edit of the
    **current on-disk** TMDL. Lead with business meaning, then unit/grain, then the enum domain for
@@ -227,9 +228,11 @@ the model properly and cannot corrupt TMDL the way a text substitution can.
    staging folder, never the working tree. (This skill cannot intercept an MCP call an agent makes anyway.)
 5. Audit with `check_ai_readiness.py` (§3) before claiming done.
 
-The edit, as a runnable example (the preimage includes the declaration, its line ending and the blank line above it, so a missing, stale
-or ambiguous target writes nothing; unrelated text is never touched). On a bundle, run it as the
-`--script` of the `declare_generated_edit.py` wrapper above, naming the TMDL file as the target:
+The edit, as a runnable example. The preimage includes the declaration, its line ending and the blank
+line above it. A missing, changed, conflicting or duplicate target writes nothing and exits non-zero;
+an exact, unique already-applied result is a no-op success, so the replay is idempotent. Unrelated
+text is never touched. On a bundle, run it as the `--script` of the `declare_generated_edit.py`
+wrapper above, naming the TMDL file as the target:
 
 ```python
 from pathlib import Path
@@ -238,9 +241,12 @@ from pathlib import Path
 def replace_exact(path, old, new):
     p = Path(path)
     text = p.read_bytes().decode("utf-8")
-    if (first := text.find(old)) < 0 or first != text.rfind(old):
-        raise SystemExit(f"{p}: expected exactly one match; nothing written")
-    p.write_bytes(text.replace(old, new).encode("utf-8"))
+    if old in text:
+        if text.find(old) != text.rfind(old) or new in text:
+            raise SystemExit(f"{p}: ambiguous or conflicting context; nothing written")
+        p.write_bytes(text.replace(old, new).encode("utf-8"))
+    elif text.find(new) < 0 or text.find(new) != text.rfind(new):
+        raise SystemExit(f"{p}: target context not found or duplicated; nothing written")
 
 
 replace_exact(
@@ -250,8 +256,8 @@ replace_exact(
 )
 ```
 
-Match the file's line endings in `old`/`new`. Re-running after success refuses (the preimage now has
-a description above it), so the replay is safe to repeat.
+Match the file's line endings in `old`/`new`. Limits: it edits the current on-disk bytes only and is
+not safe against a concurrent writer between its read and write.
 
 ## 4. How to write good AI instructions
 

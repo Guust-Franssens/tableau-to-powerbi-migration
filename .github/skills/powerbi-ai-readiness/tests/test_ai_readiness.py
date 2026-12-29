@@ -723,14 +723,11 @@ def test_skill_description_edit_refuses_stale_and_preserves_unrelated(tmp_path):
     code = _skill_example(tmp_path)
 
     exec(code, {})  # pylint: disable=exec-used
-    assert sales.read_bytes() == (
-        b"table Sales\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])\n\t/* newer edit */\n"
-    )
+    after = sales.read_bytes()
+    assert after == b"table Sales\n\n\t/// Sum of x.\n\tmeasure Total = SUM(Sales[x])\n\t/* newer edit */\n"
     assert other.read_bytes() == b"table Other\n"
 
-    after = sales.read_bytes()
-    with pytest.raises(SystemExit):  # stale target: already edited, so the preimage is gone
-        exec(code, {})  # pylint: disable=exec-used
+    exec(code, {})  # pylint: disable=exec-used  # already applied: no-op success
     assert sales.read_bytes() == after
 
 
