@@ -45,6 +45,10 @@ test("assessment without HTML: reconciled planning data stays local and separate
     assert.deepEqual(plan.coverage, {80: 2, 99: 5});
     assert.deepEqual([plan.events, plan.unmapped, plan.published_views, plan.projects, plan.permissions[0]], [9, 1, 7, 2, 3]);
     assert.deepEqual(plan.locked_projects, ["Customers"]);
+    assert.deepEqual(plan.events_by_type, [["authoring", 2], ["view", 7]]);
+    assert.deepEqual(plan.events_by_day, [["2026-09-01", 5], ["2026-09-02", 4]]);
+    assert.deepEqual(plan.datasources.filter(s => s.platform).map(s => s.name), ["TS Events"]);
+    assert.equal(plan.embedded, 1);
     assert.deepEqual(plan.datasources.filter(s => s.consumers.length).map(s => [s.name, s.consumers]), [["Shared", ["wb-1", "wb-2"]]]);
     assert.equal(plan.unresolved, 1);
     assert.equal(plan.workbooks[0].complexity_understated, 1);

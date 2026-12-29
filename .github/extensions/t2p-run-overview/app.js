@@ -1,5 +1,6 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
 import { recordedCost, selectBooks } from "./workspace.mjs";
+import { analysisPanel } from "./analysis.mjs";
 
 const key = new URLSearchParams(location.search).get("k") ?? "";
 const root = document.getElementById("root");
@@ -9,6 +10,7 @@ const STAGES = ["not_started", "reported", "converted", "packaged"];
 const filters = { q: "", stage: "", kind: "" };
 const emptyPlan = { q: "", project: "", source: "", min: "", max: "", tier: "", coverage: "" };
 const planFilters = { ...emptyPlan };
+const analysisState = { view: "Usage", get source() { return planFilters.source; } };
 let cost = null;
 let current = null;
 let selected = null;
@@ -106,6 +108,8 @@ function assessmentView(env) {
         render();
     } }, "Reset");
     const buttons = [];
+    const rows = new Map();
+    const activeFilters = h("div", { class: "active-filters" });
     const maxViews = books.reduce((max, b) => Math.max(max, b.views_lifetime), 1);
     const providers = new Map();
     for (const s of sources) for (const id of s.consumers) {
@@ -146,8 +150,13 @@ function assessmentView(env) {
         const invalid = (min !== "" && max !== "" && Number(min) > Number(max)) || controls.querySelector(":invalid");
         const shown = invalid ? [] : selectBooks(plan, planFilters);
         count.textContent = invalid ? "Invalid range" : `${shown.length} of ${books.length}`;
-        list.replaceChildren(...shown.map(bookRow));
+        rows.clear();
+        for (const book of shown) rows.set(book, bookRow(book));
+        list.replaceChildren(...rows.values());
         if (!shown.length) list.append(h("p", { class: "empty" }, invalid ? "Check the minimum and maximum complexity." : "No matching workbooks. Reset the filters to see all."));
+        const source = sources.find(s => s.luid === planFilters.source);
+        activeFilters.textContent = [source && `Source: ${source.name}`, planFilters.coverage && `Top ${plan.coverage[planFilters.coverage]} by lifetime views`].filter(Boolean).join(" · ");
+        analysis.update(shown);
     }
     function toggle(field, value, text) {
         const button = h("button", { type: "button", class: field === "coverage" ? "focus" : "slice", onclick: () => {
@@ -171,44 +180,37 @@ function assessmentView(env) {
     if (!tiers.has(planFilters.tier)) planFilters.tier = "";
     if (plan.sparse || incomplete || !plan.coverage[planFilters.coverage]) planFilters.coverage = "";
     const search = control("q", "Search workbooks or projects");
+    const sourceSelect = control("source", "All data sources", sources.map(s => [s.luid, `${s.name} (${s.consumers.length}) · ${s.luid}`]));
     controls.append(
         control("project", "All projects", [...projects].map(([id, name]) => [id, `${name || "Unknown"} · ${id}`])),
-        control("source", "All data sources", sources.map(s => [s.luid, `${s.name} (${s.consumers.length}) · ${s.luid}`])),
+        sourceSelect,
         h("label", {class: "range"}, "Complexity", control("min", "Min complexity"), "–", control("max", "Max complexity")));
     const tierBar = h("div", { class: "chips" }, h("strong", {}, "Proposed tiers"),
         [...tiers].map(([tier, n]) => toggle("tier", tier, `${label(tier)} · ${n}`)));
-    const first = plan.coverage["80"];
-    const cut = books.find(b => b.rank === first);
-    const share = cut ? Number((cut.cumulative_share * 100).toFixed(1)) : 0;
-    const insight = first === 1 ? `One workbook accounts for ${share}% of views` :
-        `${first} of ${books.length} workbooks account for ${share}% of views`;
-    const usage = plan.sparse || incomplete || !cut ? banner("warn", "Usage is sparse or incomplete.", "Choose scope manually. Tiers are unproven.") :
-        h("div", { class: "insight" },
-            h("div", { class: "ring", style: `--share:${share}%`, "aria-hidden": "true" }, h("b", {}, `${share}%`)),
-            h("div", {}, h("div", { class: "tag" }, "Lifetime usage"),
-                h("h2", {}, insight),
-                first < books.length ? toggle("coverage", "80", "") : null));
-    const extra = plan.coverage["99"];
-    const secondCut = !plan.sparse && !incomplete && extra && extra !== first && extra < books.length ? toggle("coverage", "99", "") : null;
-    const options = h("div", {class: "options", id: "planning-options", hidden: true}, controls, tierBar,
-        secondCut ? h("div", {}, "99% coverage ", secondCut) : null);
+    const options = h("div", {class: "options", id: "planning-options", hidden: true}, controls, tierBar);
+    function focusSource(id) {
+        sourceSelect.value = planFilters.source === id ? "" : id;
+        sourceSelect.dispatchEvent(new Event("input"));
+    }
+    function openBook(book) {
+        const row = rows.get(book);
+        row.open = true;
+        row.querySelector("summary").focus();
+        row.scrollIntoView({ block: "nearest" });
+    }
+    const coverage = {80: toggle("coverage", "80", ""), 99: toggle("coverage", "99", "")};
+    const analysis = analysisPanel(h, env, analysisState, focusSource, openBook, target => coverage[target]);
     redraw();
     return h("section", { class: "assessment" },
         plan.degraded ? banner("warn", plan.degraded_secondary ? "Incomplete supporting data." : "Partial listings.",
             "Counts reflect observations only. Missing data is not zero.") : null,
-        usage,
+        analysis.element,
         h("p", { class: "totals" }, `${plan.published_views} published views · ${plan.datasources.length} data sources · ${plan.projects} projects`),
         h("div", { class: "toolbar" }, search, filtersLabel, reset, options),
+        activeFilters,
         h("div", {class: "columns"}, h("strong", {}, "Workbooks ", count), h("span", {}, "Lifetime views ↓"),
             h("span", {class: "score"}, "Complexity"), h("span", {}, "Proposed tier")),
         list,
-        h("details", { class: "context" }, h("summary", {}, "Dependencies, activity & access"),
-            h("p", {}, `Partial lineage · ${plan.unresolved} unresolved records. Only confirmed IDs link workbooks. Missing links do not prove no use.`),
-            sources.map(s => h("p", {}, `${s.name} · ${s.consumers.length} linked · ${s.luid}`)),
-            h("p", {}, plan.events == null ? `Admin Insights: ${label(env.assessment.admin_insights_reason)}` :
-                `${plan.events} Admin Insights events · ${plan.window.first_day ?? "unknown"} to ${plan.window.last_day ?? "unknown"} · ${plan.unmapped} unmapped. Events are not people; collector not live-qualified.`),
-            h("p", {}, `${plan.permissions[0]} ${plan.permissions[1]}. No permission mapping.`),
-            h("p", {}, `Locked projects: ${plan.locked_projects.join(", ") || "none recorded"}. Access issues: ${plan.iam_cases.map(label).join(", ") || "none recorded"}.`)),
         h("p", { class: "muted" }, "* Complexity may be understated. Zero views do not prove disuse. Tiers are suggestions, not approvals."));
 }
 
@@ -350,6 +352,7 @@ function render() {
 }
 
 function resetRun() {
+    analysisState.view = "Usage";
     filters.q = filters.stage = filters.kind = "";
     Object.assign(planFilters, emptyPlan);
     showProblems = false;

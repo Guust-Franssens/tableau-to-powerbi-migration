@@ -681,6 +681,30 @@ def _planning_books(db: dict[str, Any]) -> list[dict]:
     return projected
 
 
+def _event_totals(rows: list[dict], field: str) -> list[tuple[str, int]]:
+    totals: dict[str, int] = {}
+    for row in rows:
+        totals[row[field]] = totals.get(row[field], 0) + row["events"]
+    return sorted(totals.items())
+
+
+def _platform_sources(db: dict[str, Any]) -> set[str]:
+    """Only the top-level platform project trees qualify, not a similarly named nested project."""
+    projects = {row["luid"]: row for row in db["projects"]}
+
+    def platform_project(luid: str | None) -> bool:
+        seen: set[str] = set()
+        while luid in projects and luid not in seen:
+            seen.add(luid)
+            project = projects[luid]
+            if not project["parent_luid"]:
+                return project["name"] in {"Admin Insights", "Samples", "External Assets Default Project"}
+            luid = project["parent_luid"]
+        return False
+
+    return {row["luid"] for row in db["datasources"] if platform_project(row["project_luid"])}
+
+
 def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
     """Local display fields only. Never project whole source rows, account identities or URLs."""
     db = evidence["database"]
@@ -697,6 +721,7 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
             unresolved += 1
     available = collector["outcome"] == "available"
     degraded = bool(db["run"]["degraded"])
+    platform = _platform_sources(db)
     return {
         "assessed_at": db["run"]["assessed_at"],
         "degraded": degraded,
@@ -711,10 +736,19 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
         },
         "sparse": sum(row["views_lifetime"] for row in books) < max(10, len(books)),
         "datasources": [
-            {"luid": row["luid"], "name": row["name"], "consumers": sorted(consumers.get(row["luid"], ()))}
+            {
+                "luid": row["luid"],
+                "name": row["name"],
+                "consumers": sorted(consumers[row["luid"]]),
+                "platform": row["luid"] in platform,
+            }
             for row in db["datasources"]
         ],
         "unresolved": unresolved,
+        "embedded": sum(row["source"] == "embedded" for row in db["dependencies"]),
+        "weights": WEIGHTS,
+        "events_by_type": _event_totals(collector["rows"], "event_type") if available else None,
+        "events_by_day": _event_totals(collector["rows"], "day") if available else None,
         "events": sum(row["events"] for row in collector["rows"]) if available else None,
         "window": collector["window"],
         "unmapped": collector["unmapped_events"] if available else None,
@@ -739,7 +773,6 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
     workbooks = planning["workbooks"]
     views = db["views"]
     sources = db["datasources"]
-    projects = db["projects"]
     assessed_at = db["run"].get("assessed_at") or "unknown"
 
     section1 = (
@@ -747,7 +780,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         + _metric("workbooks", len(workbooks))
         + _metric("published views", len(views))
         + _metric("datasources", len(sources))
-        + _metric("projects", len(projects))
+        + _metric("projects", planning["projects"])
         + _permission_metric(db)
         + _metric("assessed_at", assessed_at)
         + "</div>"
@@ -813,21 +846,16 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         + _metric("last-day", collector["window"]["last_day"] or "unknown", "last event day")
     )
     if available:
-        grouped: dict[str, int] = {}
-        for row in collector["rows"]:
-            grouped[row["event_type"]] = grouped.get(row["event_type"], 0) + row["events"]
-        daily: dict[str, int] = {}
-        for row in collector["rows"]:
-            daily[row["day"]] = daily.get(row["day"], 0) + row["events"]
+        daily = planning["events_by_day"]
         section3 += _metric("daily-days", len(daily), "days with events") + _metric(
-            "daily-events-total", sum(daily.values()), "events across those days"
+            "daily-events-total", event_total, "events across those days"
         )
         section3 += (
             "</div><p>Events are event records, not human activity; view/consumption and authoring events are "
             "separate kinds.</p>"
         )
-        section3 += _table(("Event type", "Aggregate events"), sorted(grouped.items()))
-        section3 += _table(("Day", "Aggregate events"), sorted(daily.items()))
+        section3 += _table(("Event type", "Aggregate events"), planning["events_by_type"])
+        section3 += _table(("Day", "Aggregate events"), daily)
         section3 += _table(
             ("Event", "Item type", "Day", "Events"),
             [(r["event_name"], r["item_type"], r["day"], r["events"]) for r in collector["rows"]],
@@ -837,26 +865,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
 
     consumers = {row["luid"]: row["consumers"] for row in planning["datasources"]}
 
-    # Admin Insights, Samples and External Assets Default Project are platform content only when
-    # they are in the top-level project tree. An ordinary "default" project is not filtered.
-    def platform_project(luid: str | None) -> bool:
-        seen: set[str] = set()
-        while luid and luid not in seen:
-            seen.add(luid)
-            matches = [p for p in projects if p.get("luid") == luid]
-            if not matches:
-                return False
-            project = matches[0]
-            if not project.get("parent_luid") and project.get("name") in {
-                "Admin Insights",
-                "Samples",
-                "External Assets Default Project",
-            }:
-                return True
-            luid = project.get("parent_luid")
-        return False
-
-    platform = {row["luid"] for row in sources if platform_project(row.get("project_luid"))}
+    platform = {row["luid"] for row in planning["datasources"] if row["platform"]}
     lineage_rows = [
         (row.get("name"), "platform" if row["luid"] in platform else len(consumers[row["luid"]]), row["luid"])
         for row in sources
@@ -879,7 +888,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         )
         + _metric(
             "embedded-dependencies",
-            sum(row.get("source") == "embedded" for row in db["dependencies"]),
+            planning["embedded"],
             "embedded dependency rows",
         )
         + "</div>"

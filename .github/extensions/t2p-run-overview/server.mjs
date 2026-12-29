@@ -9,6 +9,7 @@ const STATIC = {
     "/": ["index.html", "text/html; charset=utf-8"],
     "/app.js": ["app.js", "text/javascript; charset=utf-8"],
     "/workspace.mjs": ["workspace.mjs", "text/javascript; charset=utf-8"],
+    "/analysis.mjs": ["analysis.mjs", "text/javascript; charset=utf-8"],
     "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 const MAX_BODY = 4096;
