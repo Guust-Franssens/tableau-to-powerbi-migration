@@ -186,6 +186,21 @@ and a dispatch decision reading that exit code would launch an agent to build bl
 outcome this exists to prevent, delivered by a flag. Advisory consumers read `--json -`, whose `status`
 always carries the true verdict.
 
+### Hidden tooltip worksheets (#930)
+
+Normal workbook package entry warns without prompting when the **only** gaps are emitted
+worksheets explicitly marked `HiddenInViewMode` with no standalone reference. Another named
+Tableau worksheet must reference each one by exact name in a `customized-tooltip` formatted-text
+run (decoded `<Sheet name="Detail" …>`). At least one emitted visible page (visibility omitted or
+`AlwaysVisible`) must have ready evidence. A missing page, a same-name rejected, refused or
+conflicting capture, or any other blocker gets no exception. Ordinary scans and
+`--require-validation-grade` remain unchanged. Fresh binding and the full cohort still have to pass.
+
+The redacted page `warning` also appears in human output. The unit retains `FINDINGS` and the
+worksheet remains `blind`, unscored and in the denominator (for example, **1/2**, not 2/2).
+Carry the warning into the handoff as a limitation: neither the worksheet nor the tooltip
+interaction is verified. Package `START_READY` does not certify fidelity or completion.
+
 ### Resuming package review
 
 **First package dispatch requires current `START_READY` and process exit 0.** A later integrity
@@ -220,7 +235,8 @@ existing in-package evidence, or reseal, just to pass. DAX and refresh rules are
 
 ## Fail closed — the one design rule
 
-`blind`, `unverifiable` and `insufficient-grade` are all distinct from `ready`, and **none exits 0**.
+`blind`, `unverifiable` and `insufficient-grade` are all distinct from `ready`. Only the
+[hidden tooltip warning](#hidden-tooltip-worksheets-930) permits package entry with a blind row.
 
 The mechanism is that **evidence failing the checks below cannot be matched**. `Evidence` is only
 reachable through `Evidence.build()`, which returns either an accepted record or a `RejectedEvidence`
