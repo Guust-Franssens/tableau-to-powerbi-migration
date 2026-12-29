@@ -570,11 +570,11 @@ def shippable_provenance(
     written; the reason travels in `scope.suppressed_reason` and in `handover.md`'s
     `ORACLE_ATTRIBUTION` line, so the refusal stays visible rather than silent.
 
-    ⚠️ ``suppress`` exists because "no LUID" means two different things for the two kinds (#562 S2).
-    For a WORKBOOK an unestablished LUID means nothing may be attributed, which is the default here
-    and is unchanged. For a genuinely LOCAL datasource there is no server LUID to establish at all,
-    and suppressing its one SHA-matching row would delete the only record of which bytes were
-    packaged - so its caller states the refusal explicitly rather than inferring it from an absence.
+    ⚠️ ``suppress`` exists because "no LUID" means different things (#562 S2, #933). For a WORKBOOK an
+    unestablished LUID means nothing may be attributed, which is the default here and is unchanged.
+    For a genuinely LOCAL datasource or workbook there is no server LUID to establish at all, and
+    suppressing its one SHA-matching row would delete the only record of which bytes were packaged -
+    so its caller states the refusal explicitly rather than inferring it from an absence.
     """
     refused = (not identity.get("luid")) if suppress is None else suppress
     kept: list[dict[str, Any]] = []

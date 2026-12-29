@@ -32,6 +32,7 @@ import manifest_scope as ms  # noqa: E402  # pylint: disable=wrong-import-positi
 import package_unit as pkg  # noqa: E402  # pylint: disable=wrong-import-position
 import path_flavour as pf  # noqa: E402  # pylint: disable=wrong-import-position
 import reference_evidence as rev  # noqa: E402  # pylint: disable=wrong-import-position
+import stamp_tableau_provenance as stamp_prov  # noqa: E402  # pylint: disable=wrong-import-position
 import test_package_filesystem as reference_filesystem  # noqa: E402  # pylint: disable=wrong-import-position
 import test_stamp_tableau_provenance as published_fixture  # noqa: E402  # pylint: disable=wrong-import-position
 from test_package_unit_gates import _binding_cli, _binding_package  # noqa: E402  # pylint: disable=wrong-import-position
@@ -146,8 +147,14 @@ def _bundle(  # pylint: disable=too-many-arguments
     asset_prefix: str | None = WB_LUID,
     datasources: tuple[str, ...] = (),
     dashboards: dict[str, list[str]] | None = None,
+    local_provenance: dict | None = None,
 ) -> tuple[Path, Path]:
-    """`(bundle, oracle)` shaped exactly as a real estate run, with one workbook unit."""
+    """`(bundle, oracle)` shaped exactly as a real estate run, with one workbook unit.
+
+    ``local_provenance`` is a whole `source-provenance.json` document whose rows get this asset's own
+    `input` (file and sha256) filled in, so a test states only what is under test: the `phase` block
+    and each row's other keys.
+    """
     bundle = tmp_path / "bundle"
     assets = tmp_path / "assets"
     assets.mkdir(parents=True, exist_ok=True)
@@ -156,7 +163,12 @@ def _bundle(  # pylint: disable=too-many-arguments
     write_engine_report(bundle, workbooks=[UNIT], datasources=list(datasources))
     write_handover(bundle, UNIT, source_id=str(Path("_runs") / "999-x" / "assets" / name))
     write_report(bundle, UNIT, _page_ids(source))
-    if provenance_luid:
+    if local_provenance is not None:
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        for row in local_provenance["inputs"]:
+            row["input"] = {"file": name, "sha256": digest.upper() if row.pop("upper_sha", False) else digest}
+        (bundle / "source-provenance.json").write_text(json.dumps(local_provenance), encoding="utf-8")
+    elif provenance_luid:
         (bundle / "source-provenance.json").write_text(
             json.dumps(
                 {
@@ -279,9 +291,12 @@ def _fresh_reference_package(  # pylint: disable=too-many-arguments,too-many-loc
     images: tuple[str, ...] = ("Sales",),
     edit_reference: Callable[[dict], None] | None = None,
     oracle_views: list[dict] | None = None,
+    bundle_options: dict | None = None,
 ) -> Path:
     """Capture, enrich before sealing, then construct through the real public --reference route."""
-    bundle, oracle = _bundle(tmp_path, worksheets=worksheets, dashboards=dashboards, views=oracle_views)
+    bundle, oracle = _bundle(
+        tmp_path, worksheets=worksheets, dashboards=dashboards, views=oracle_views, **(bundle_options or {})
+    )
     if oracle_views is None:
         shutil.rmtree(oracle)
     model = bundle / "pbip" / UNIT / f"{UNIT}.SemanticModel" / "definition"
@@ -312,7 +327,9 @@ def _fresh_reference_package(  # pylint: disable=too-many-arguments,too-many-loc
     tree.write(source, encoding="utf-8", xml_declaration=True)
     provenance_path = bundle / "source-provenance.json"
     provenance = json.loads(provenance_path.read_bytes())
-    provenance["inputs"][0]["input"]["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    for row in provenance["inputs"]:
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        row["input"]["sha256"] = digest.upper() if row["input"]["sha256"].isupper() else digest
     provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
     source_dir = bundle / "source"
     source_dir.mkdir()
@@ -1254,6 +1271,283 @@ def test_a_provenance_luid_contradicting_the_asset_filename_fails_closed(tmp_pat
     assert "asset filename declares LUID" in result["workbook_identity"]["reason"]
     assert result["oracle"]["objects"] == []
     assert "no workbook LUID for this unit" in result["oracle"]["reason"]
+
+
+# --------------------------------------------------------------------------------------------
+# 1b. a LOCAL workbook has no LUID - and that absence is a finding, not a refusal (#933)
+# --------------------------------------------------------------------------------------------
+
+LOCAL_ONLY = {"status": "local_only", "errors": []}
+
+
+def _local_package(tmp_path: Path, document: dict, *, asset_prefix: str | None = None) -> tuple[dict, dict]:
+    """`(package result, the provenance the package shipped)` for one local workbook."""
+    bundle, oracle = _bundle(tmp_path, provenance_luid=None, asset_prefix=asset_prefix, local_provenance=document)
+    result = _package(tmp_path, bundle, oracle)
+    return result, json.loads((_out(tmp_path) / UNIT / "source-provenance.json").read_bytes())
+
+
+def test_a_local_workbook_ships_its_one_sha_row_and_reaches_start_ready(tmp_path: Path) -> None:
+    """#933: the packager used to suppress the only row, so S2 refused a Server-free workbook."""
+    root = _fresh_reference_package(
+        tmp_path,
+        bundle_options={
+            "provenance_luid": None,
+            "asset_prefix": None,
+            "local_provenance": {"phase": LOCAL_ONLY, "inputs": [{}]},
+        },
+    )
+    shipped = json.loads((root / "source-provenance.json").read_bytes())
+    asset_sha = hashlib.sha256(next((root / "assets").glob("*.twb")).read_bytes()).hexdigest()
+    assert [row["input"]["sha256"] for row in shipped["inputs"]] == [asset_sha]
+    assert "origin" not in shipped["inputs"][0], "a local row must not carry an invented identity"
+    assert shipped["scope"]["suppressed_reason"] is None
+    roles = {row.role: row for row in pkg.pri.verify_phase1_role_identity((root,))[0].roles}
+    assert roles[pkg.pri.ROLE_SOURCE_PROVENANCE].state == pkg.pri.STATE_RESOLVED
+    assert roles[pkg.pri.ROLE_SERVER_IDENTITY].state == pkg.pri.STATE_NOT_APPLICABLE
+    readiness, _coverage = _manual_consumers(root)
+    assert readiness["status"] == crr.STATUS_START_READY, json.dumps(readiness, indent=2)
+
+
+def test_a_completed_lookup_that_found_nothing_is_also_local(tmp_path: Path) -> None:
+    document = {
+        "phase": {"status": "success", "errors": []},
+        "inputs": [{"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE}],
+    }
+    result, shipped = _local_package(tmp_path, document)
+    assert result["workbook_identity"]["local"] is True
+    assert len(shipped["inputs"]) == 1
+
+
+def test_a_local_row_still_attributes_no_render(tmp_path: Path) -> None:
+    """Shipping the row is not an identity: the oracle's foreign-LUID views must not attach."""
+    result, shipped = _local_package(tmp_path, {"phase": LOCAL_ONLY, "inputs": [{}]})
+    assert result["workbook_identity"]["luid"] is None
+    assert result["oracle"]["objects"] == []
+    assert "no workbook LUID for this unit" in result["oracle"]["reason"]
+    assert "origin" not in shipped["inputs"][0]
+
+
+@pytest.mark.parametrize(
+    ("document", "asset_prefix", "reason"),
+    [
+        pytest.param(
+            {"phase": {"status": "partial", "errors": [{"code": "live-lookup-failed"}]}, "inputs": [{}]},
+            None,
+            "records errors for this provenance run",
+            id="partial-phase-with-errors",
+        ),
+        pytest.param(
+            {"phase": {"status": "partial", "errors": []}, "inputs": [{}]},
+            None,
+            "does not record a completed lookup",
+            id="partial-phase-without-errors",
+        ),
+        pytest.param({"inputs": [{}]}, None, "does not record a completed lookup", id="no-phase-block"),
+        pytest.param(
+            {"phase": LOCAL_ONLY, "inputs": [{"origin": None, "lookup_error": {"code": "live-lookup-failed"}}]},
+            None,
+            "lookup for these bytes did not complete",
+            id="failed-lookup-row",
+        ),
+        pytest.param(
+            {
+                "phase": {"status": "success", "errors": []},
+                "inputs": [{"origin": None, "origin_note": stamp_prov.INCOMPLETE_INVENTORY_NOTE}],
+            },
+            None,
+            "does not record a completed lookup",
+            id="incomplete-inventory",
+        ),
+        pytest.param(
+            {
+                "phase": {"status": "partial", "errors": []},
+                "inputs": [{"origin": None, "origin_note": stamp_prov.WITHHELD_NOTE}],
+            },
+            None,
+            "does not record a completed lookup",
+            id="withheld-origin",
+        ),
+        pytest.param(
+            {"phase": LOCAL_ONLY, "inputs": [{"origin_note": stamp_prov.WITHHELD_NOTE}]},
+            None,
+            "does not record a completed lookup",
+            id="local-only-phase-with-a-withheld-note",
+        ),
+        pytest.param(
+            {"phase": {"status": "success", "errors": []}, "inputs": [{"origin": None}]},
+            None,
+            "does not record a completed lookup",
+            id="success-phase-without-the-no-match-note",
+        ),
+        pytest.param(
+            {
+                "phase": {"status": "partial", "errors": []},
+                "inputs": [{"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE}],
+            },
+            None,
+            "does not record a completed lookup",
+            id="no-match-note-under-a-partial-phase",
+        ),
+        pytest.param(
+            {"phase": {"status": "local_only", "errors": [{"code": "live-lookup-failed"}]}, "inputs": [{}]},
+            None,
+            "records errors for this provenance run",
+            id="local-only-phase-that-also-lists-errors",
+        ),
+        pytest.param(
+            {
+                "phase": {"status": "success", "errors": [{"code": "content-unavailable"}]},
+                "inputs": [{"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE}],
+            },
+            None,
+            "records errors for this provenance run",
+            id="success-phase-that-also-lists-errors",
+        ),
+        pytest.param(
+            {"phase": LOCAL_ONLY, "inputs": [{"origin": {"match": "sha256"}}]},
+            None,
+            "an origin but no workbook LUID",
+            id="origin-without-luid",
+        ),
+        pytest.param(
+            {"phase": LOCAL_ONLY, "inputs": [{"origin": {"datasource_luid": OTHER_LUID}}]},
+            None,
+            "different identity namespace",
+            id="wrong-namespace-luid",
+        ),
+        pytest.param(
+            {"phase": LOCAL_ONLY, "inputs": [{}, {}]},
+            None,
+            "holds 2 rows",
+            id="duplicate-sha-rows-are-ambiguous-not-collapsed",
+        ),
+        pytest.param(
+            {
+                "phase": {"status": "success", "errors": []},
+                "inputs": [
+                    {"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE},
+                    {"upper_sha": True, "origin": {"workbook_luid": WB_LUID, "match": "sha256"}},
+                ],
+            },
+            None,
+            "holds 2 rows",
+            id="local-row-then-differently-cased-server-row",
+        ),
+        pytest.param(
+            {
+                "phase": {"status": "success", "errors": []},
+                "inputs": [
+                    {"upper_sha": True, "origin": {"workbook_luid": WB_LUID, "match": "sha256"}},
+                    {"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE},
+                ],
+            },
+            None,
+            "holds 2 rows",
+            id="differently-cased-server-row-then-local-row",
+        ),
+        pytest.param(
+            {"phase": {"status": "local_only"}, "inputs": [{}]},
+            None,
+            "does not record a completed lookup",
+            id="phase-block-without-an-errors-list",
+        ),
+        pytest.param(
+            {"phase": {"status": "local_only", "errors": None}, "inputs": [{}]},
+            None,
+            "does not record a completed lookup",
+            id="errors-that-is-not-a-list",
+        ),
+        pytest.param(
+            {"phase": {"status": "success", "errors": {}}, "inputs": [{"origin_note": stamp_prov.NO_ORIGIN_NOTE}]},
+            None,
+            "does not record a completed lookup",
+            id="errors-that-is-a-falsy-object",
+        ),
+        pytest.param(
+            {"phase": LOCAL_ONLY, "inputs": [{}]},
+            WB_LUID,
+            "filename prefix is not an identity",
+            id="filename-luid-with-no-recorded-luid",
+        ),
+    ],
+)
+def test_a_missing_luid_that_is_not_established_local_stays_suppressed(
+    tmp_path: Path, document: dict, asset_prefix: str | None, reason: str
+) -> None:
+    """Fail closed: a row with no origin is also what a failed, incomplete or contradicted lookup leaves."""
+    result, shipped = _local_package(tmp_path, document, asset_prefix=asset_prefix)
+    assert result["workbook_identity"]["luid"] is None
+    assert result["workbook_identity"]["local"] is False
+    assert reason in result["workbook_identity"]["reason"]
+    assert result["oracle"]["objects"] == [], "a refused identity must attribute no render"
+    assert shipped["inputs"] == []
+    assert reason in shipped["scope"]["suppressed_reason"]
+
+
+def test_a_server_row_beside_a_local_row_attributes_nothing_and_ships_nothing(tmp_path: Path) -> None:
+    """At most one matching row: two rows for the same bytes are ambiguous, so no LUID, no render, no row."""
+    server_row = {"origin": {"workbook_luid": WB_LUID, "workbook_name": "Book", "match": "sha256"}}
+    local_row = {"origin": None, "origin_note": stamp_prov.NO_ORIGIN_NOTE}
+    root = _fresh_reference_package(
+        tmp_path,
+        bundle_options={
+            "asset_prefix": WB_LUID,
+            "local_provenance": {"phase": {"status": "success", "errors": []}, "inputs": [server_row, local_row]},
+        },
+    )
+    shipped = json.loads((root / "source-provenance.json").read_bytes())
+    assert shipped["inputs"] == []
+    assert "holds 2 rows" in shipped["scope"]["suppressed_reason"]
+    role = next(
+        row
+        for row in pkg.pri.verify_phase1_role_identity((root,))[0].roles
+        if row.role == pkg.pri.ROLE_SOURCE_PROVENANCE
+    )
+    assert (role.state, role.code) == (pkg.pri.STATE_MISSING, pkg.pri.CODE_PROVENANCE_ROWS)
+    assert crr.scan(root)["status"] != crr.STATUS_START_READY
+
+
+def test_a_single_uppercase_sha_row_is_selected_but_s2_still_refuses_it(tmp_path: Path) -> None:
+    """The stamper writes lowercase: a hand-edited uppercase digest must not reach START_READY."""
+    root = _fresh_reference_package(
+        tmp_path,
+        bundle_options={
+            "provenance_luid": None,
+            "asset_prefix": None,
+            "local_provenance": {"phase": LOCAL_ONLY, "inputs": [{"upper_sha": True}]},
+        },
+    )
+    role = next(
+        row
+        for row in pkg.pri.verify_phase1_role_identity((root,))[0].roles
+        if row.role == pkg.pri.ROLE_SOURCE_PROVENANCE
+    )
+    assert (role.state, role.code) == (pkg.pri.STATE_MISMATCH, pkg.pri.CODE_PROVENANCE_SHA), role
+    assert crr.scan(root)["status"] != crr.STATUS_START_READY
+
+
+def test_provenance_rows_are_selected_by_sha_case_insensitively_and_tolerate_non_text_digests() -> None:
+    digest = "ab" * 32
+    rows = [
+        {"input": {"sha256": digest.upper()}},
+        {"input": {"sha256": 5}},
+        {"input": {"sha256": None}},
+        {"input": "not-a-dict"},
+        "not-a-dict",
+        {"input": {"sha256": "cd" * 32}},
+    ]
+    assert pkg.scope_provenance({"inputs": rows}, digest)[1] == [rows[0]]
+    assert pkg.scope_provenance({"inputs": rows}, None)[1] == []
+
+
+def test_no_provenance_row_for_the_bytes_is_still_absence_not_local(tmp_path: Path) -> None:
+    """Nothing is synthesized for a workbook: an absent row cannot be told from a stale one."""
+    bundle, oracle = _bundle(tmp_path, provenance_luid=None, asset_prefix=None)
+    result = _package(tmp_path, bundle, oracle)
+    assert result["workbook_identity"]["local"] is False
+    assert "no source-provenance.json entry" in result["workbook_identity"]["reason"]
+    assert json.loads((_out(tmp_path) / UNIT / "source-provenance.json").read_bytes())["inputs"] == []
 
 
 # --------------------------------------------------------------------------------------------
