@@ -520,13 +520,15 @@ def test_pass1_is_checkpointed_before_the_secondary_passes(monkeypatch, no_sleep
     assert any("/customviews?" in p for p in later), "the checkpoint must precede the secondary passes"
     assert not any("/customviews?" in p for p in server.paths()[:at_checkpoint])
     assess_estate._checkpoint(tmp_path, {"workbooks": [{"id": "wb-1"}]})
+    assert json.loads((tmp_path / "raw" / "workbooks.json").read_text(encoding="utf-8")) == [{"id": "wb-1"}]
     assert no_sleep == []
 
 
 def test_catalogue_collection_reads_only_listings_and_writes_no_false_zeros(monkeypatch, no_sleep, tmp_path):
     server = FakeTableau()
     site = _site(server, monkeypatch)
-    raw = assess_estate.collect(site, None, catalogue=True)
+    survey = {"workbooks": [{"name": "Sales", "published_dependencies": [{"datasource_name": "ds-1"}]}]}
+    raw = assess_estate.collect(site, survey, catalogue=True)
     paths = server.paths()
     for skipped in ("/views?", "/groups", "/flows", "/subscriptions", "/dataAlerts", "/customviews", "/permissions"):
         assert not any(skipped in p for p in paths), skipped
@@ -535,11 +537,14 @@ def test_catalogue_collection_reads_only_listings_and_writes_no_false_zeros(monk
 
     assembled = assess_estate.assemble(raw, 0.8)
     assert assembled["coverage"] == "catalogue" and "scoring" in assembled["omitted"]
+    assert len(assembled["dependencies"]) == 1
     db = assess_estate.write_store(tmp_path, raw, assembled)
     conn = sqlite3.connect(db)
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert not tables & set(assess_estate.OMITTED_TABLES) and {"workbook", "datasource", "project"} <= tables
-    assert conn.execute("SELECT tier, complexity, has_user_reference FROM workbook").fetchall() == [(None, None, None)]
+    assert conn.execute(
+        "SELECT tier, complexity, complexity_understated, subscriptions, has_user_reference FROM workbook"
+    ).fetchall() == [(None,) * 5]
     conn.close()
     assert no_sleep == []
 

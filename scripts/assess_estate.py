@@ -186,6 +186,7 @@ INVENTORY = (
 # NULL columns and absent tables, never zeros.
 CATALOGUE = tuple(spec for spec in INVENTORY if spec.label in {"workbooks", "datasources", "projects"})
 ANALYSIS_COLUMNS = (
+    "complexity_understated",
     *("sheets", "dashboards", "calcs", "lods", "table_calcs", "has_user_reference", "complexity"),
     *("views_lifetime", "view_count", "subscriptions", "alerts", "custom_views"),
     *("rank", "cumulative_share", "tier", "tier_reason"),
@@ -1002,7 +1003,6 @@ def assemble(raw: dict[str, Any], target: float) -> dict[str, Any]:
             {
                 **_identity(wb),
                 **dict.fromkeys(ANALYSIS_COLUMNS),
-                "complexity_understated": 1 if wb["name"] in required else 0,
             }
             for wb in raw["workbooks"]
         ]

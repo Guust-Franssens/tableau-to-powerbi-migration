@@ -1016,6 +1016,8 @@ def test_only_scoped_conversion_requests_the_catalogue_assessment(monkeypatch, t
 
     command = next(c for c in pipeline.commands if _script_name(c) == "assess_estate.py")
     assert ("--catalogue-only" in command) is catalogue
+    manifest = json.loads((_assessment_run(pipeline) / "run.json").read_text(encoding="utf-8"))
+    assert manifest["assessment_scope"] == ("catalogue" if catalogue else "site")
 
 
 def test_project_scope_cannot_exclude_unplaced_standalone_datasource(monkeypatch, tmp_path, capsys):
