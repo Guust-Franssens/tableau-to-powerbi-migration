@@ -66,6 +66,7 @@ addopts = "-rfsE"
 # `.github/workflows/checks.yml`; keep the two lists in step.
 testpaths = ["tests", ".github/skills"]
 markers = [
+    "windows_shard_a: installation variants run on the first Windows shard; see windows-shard in checks.yml",
     "slow: joined offline Tableau-to-Fabric mock integration tests",
     # A `timing` test asserts a WALL-CLOCK budget, so it measures the
     # machine as much as the code. Measured (issue #387): under 22 xdist workers,

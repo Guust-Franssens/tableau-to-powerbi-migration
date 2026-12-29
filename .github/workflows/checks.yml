@@ -76,7 +76,26 @@ jobs:
           uv run pylint conftest.py
 
       - name: Tests
+        if: github.event_name != 'pull_request'
         run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q
+
+      # Pull requests run the same suite as three steps so the feedback arrives sooner. The first is
+      # file-grouped parallel; `timing` tests are deselected under xdist by conftest.py, and the
+      # copied-bundle test is excluded because its nested run inherits `not timing` there. The next two
+      # steps run exactly those two sets serially, so nothing is dropped. `--basetemp` must stay short:
+      # tests/test_run_estate.py needs a shallow tmp_path (xdist adds a popen-gwN level) and its
+      # unexpected-skip gate fails the run otherwise.
+      - name: Tests (pull request, parallel)
+        if: github.event_name == 'pull_request'
+        run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q -n auto --dist loadfile --basetemp /tmp/p --deselect tests/test_skills.py::test_a_bundled_skill_passes_its_own_tests_after_being_copied_out_of_this_repo
+
+      - name: Tests (pull request, serial timing)
+        if: github.event_name == 'pull_request'
+        run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q -m timing
+
+      - name: Tests (pull request, serial copied bundle)
+        if: github.event_name == 'pull_request'
+        run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q tests/test_skills.py::test_a_bundled_skill_passes_its_own_tests_after_being_copied_out_of_this_repo
 
       - name: Migration spec contract gate
         run: uv run python scripts/validate_spec.py --all --check
@@ -186,8 +205,20 @@ jobs:
   # primitives is still only exercised here, and the non-Windows return value's MEANING is still
   # untested by construction. Issue #182 tracks those; a Windows runner is the half that no amount of
   # dependency injection can substitute for.
-  windows-bundle:
+  # The install tests dominate this job, so they run as two shards on separate runners. Shard `a` takes
+  # the `windows_shard_a` installation variants plus the other Windows steps; shard `b` takes the
+  # complement (`not windows_shard_a`) of the same targets, so the partition is disjoint and exhaustive
+  # by construction and a new test lands in `b` rather than being dropped.
+  windows-shard:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: a
+            marker: windows_shard_a
+          - shard: b
+            marker: not windows_shard_a
     steps:
       - uses: actions/checkout@v4
 
@@ -199,14 +230,25 @@ jobs:
         run: uv sync --all-extras
 
       - name: Tests (pbip-model-refresh bundle, on the platform it actually runs on)
+        if: matrix.shard == 'a'
         run: uv run pytest -q .github/skills/pbip-model-refresh/tests/
 
       - name: Tests (preflight signing-policy controls, without changing Group Policy)
+        if: matrix.shard == 'a'
         run: uv run pytest -q tests/test_preflight_signing_policy.py --basetemp _preflight_signing_tests
 
       - name: Tests (real installed t2p executable and synthetic preflight child)
         # A checkout-root sibling has an existing parent and cannot erase live installer roots.
-        run: uv run python -B -m pytest -q tests\test_t2p_install.py tests\test_preflight_contract.py::test_doctor_actual_windows_child tests\test_preflight_contract.py::test_preflight_accepts_repository_mcp_config tests\test_preflight_contract.py::test_windows_preflight_host_cache_boundary --basetemp _t2p_install_pytest
+        run: uv run python -B -m pytest -q tests\test_t2p_install.py tests\test_preflight_contract.py::test_doctor_actual_windows_child tests\test_preflight_contract.py::test_preflight_accepts_repository_mcp_config tests\test_preflight_contract.py::test_windows_preflight_host_cache_boundary -m "${{ matrix.marker }}" --basetemp _t2p_install_pytest
 
       - name: Tests (package descriptor transactions and data-access generations)
+        if: matrix.shard == 'a'
         run: uv run pytest -q tests\test_package_transactions.py tests\test_package_data_access_swap.py --basetemp _package_tx_tests
+
+  # Required check name preserved: passes only if every shard succeeded (a skipped or cancelled shard fails it).
+  windows-bundle:
+    needs: windows-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.windows-shard.result }}" = success

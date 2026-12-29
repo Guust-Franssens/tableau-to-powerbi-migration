@@ -471,15 +471,20 @@ def _install(lab: SimpleNamespace, source: Path, *, editable: bool = False) -> N
     lab.dist_info = Path(lab.metadata["dist_info"])
 
 
+WINDOWS_SHARD_A = pytest.mark.windows_shard_a
+
+
 @pytest.fixture(
     name="installation",
     scope="module",
     # Only raw uv-pip's combined-punctuation cell is deferred; sync gets the full matrix.
     params=[
-        ("pip", "toolkit A"),
+        # Marked variants run on the first Windows shard; everything else, including tests without this
+        # fixture, runs on the second (see windows-shard in checks.yml), so new tests are never dropped.
+        pytest.param(("pip", "toolkit A"), marks=WINDOWS_SHARD_A),
         ("uv", "toolkit A"),
         ("pip", "toolkit café # %"),
-        ("uv-sync", "toolkit A"),
+        pytest.param(("uv-sync", "toolkit A"), marks=WINDOWS_SHARD_A),
         ("uv-sync", "toolkit café # %"),
     ],
     ids=["pip", "uv", "pip-encoded-unicode", "uv-sync", "uv-sync-encoded-unicode"],

@@ -183,10 +183,24 @@ def _assert_browser_test_setup(workflow: str, setup_workflow: str) -> None:
     tests = _workflow_step_block(checks, name="Tests")
     assert "uv run playwright install --with-deps chromium" in install
     assert checks.index(install) < checks.index(tests), "Chromium must be installed before Tests"
-    assert _literal_run_command(tests) == (
+    assert "if: github.event_name != 'pull_request'" in tests, "master, schedule and manual runs stay fully serial"
+    env = (
         "T2P_REQUIRE_BROWSER_TESTS=1 "
         "T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q"
     )
+    assert _literal_run_command(tests) == env
+    pr_steps = {
+        suffix: _workflow_step_block(checks, name=f"Tests (pull request, {suffix})")
+        for suffix in ("parallel", "serial timing", "serial copied bundle")
+    }
+    for block in pr_steps.values():
+        assert "if: github.event_name == 'pull_request'" in block
+        assert _literal_run_command(block).startswith(env + " ")
+    assert " -n auto --dist loadfile --basetemp /tmp/p " in _literal_run_command(pr_steps["parallel"])
+    assert _literal_run_command(pr_steps["serial timing"]).endswith(" -m timing")
+    bundle = "tests/test_skills.py::test_a_bundled_skill_passes_its_own_tests_after_being_copied_out_of_this_repo"
+    assert _literal_run_command(pr_steps["parallel"]).endswith(f" --deselect {bundle}")
+    assert _literal_run_command(pr_steps["serial copied bundle"]).endswith(f" {bundle}")
     setup = _workflow_job_block(setup_workflow, "copilot-setup-steps")
     setup_install = _workflow_step_block(setup, name="Install Chromium for offline HTML tests")
     assert "uv run playwright install --with-deps chromium" in setup_install
@@ -411,6 +425,24 @@ def test_unexpected_skip_with_xdist_fails_pytest_session(pytester: pytest.Pytest
             "*novel unrecorded skip reason under xdist*",
         ]
     )
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["classified", "unmarked"])
+def test_engine_gate_is_enforced_on_the_xdist_controller(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """The xdist controller never collects; it must still enforce the engine denominator."""
+    monkeypatch.delenv(conftest.REQUIRE_ENGINE_TESTS_ENV, raising=False)
+    monkeypatch.setenv(conftest.ENGINE_TESTS_NOT_CHECKED_REASON_ENV, "covered-by-pinned-engine-integration-job")
+    nodeid = _make_engine_case(pytester, marked=marked)
+    pytester.makeconftest(_conftest_for_pytester({nodeid: "deterministic tier not installed"}))
+    result = pytester.runpytest("-n", "2", "--dist", "loadfile")
+    if marked:
+        assert result.ret == pytest.ExitCode.OK
+        result.stdout.fnmatch_lines(["*ENGINE-DEPENDENT TESTS NOT_CHECKED (1 test cases did not run)*"])
+    else:
+        assert result.ret == pytest.ExitCode.TESTS_FAILED
+        assert "engine-dependent test collection does not match the reviewed denominator" in result.stdout.str()
 
 
 def test_headroom_padding_is_deterministic_across_path_lengths() -> None:
