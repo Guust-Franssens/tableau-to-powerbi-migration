@@ -433,8 +433,9 @@ def test_every_state_the_assessor_actually_produces_survives_the_strict_parser(t
         _assess(consumer, _da_spec(FLAT), scope="report_only_shared_model", provider=(UP_REF, PROVIDER_LIVE)),
     ]
 
-    assert {result.state for result in produced} == set(pda.DATA_ACCESS_STATES) - {"live_data_ok"}, (
-        "this corpus must cover every producible state; legacy live_data_ok is parse-only now"
+    assert {result.state for result in produced} == set(pda.DATA_ACCESS_STATES) - {"live_data_ok", "snapshot_ready"}, (
+        "cover every spec-only assessor state; live_data_ok is legacy and test_attributable_hyper_import_only "
+        "covers snapshot_ready through the package producer"
     )
     for result in produced:
         assert pda.parse_data_access(result.dumps()) == result, result.state

@@ -1480,6 +1480,7 @@ def _read_package_data(
         )
     status = {
         **dict.fromkeys((*data_access.DIRECT_ACCEPTED_STATES, "provider_inherited"), STATUS_READY),
+        "snapshot_ready": STATUS_READY,
         "blocked": STATUS_FINDINGS,
         "cannot_establish": STATUS_CANNOT_ESTABLISH,
     }[assessment.state]

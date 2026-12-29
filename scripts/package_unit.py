@@ -236,7 +236,7 @@ import package_role_identity as pri  # noqa: E402  # pylint: disable=wrong-impor
 import package_data_access as data_access  # noqa: E402  # pylint: disable=wrong-import-position
 import check_datamodel as m_syntax  # noqa: E402  # pylint: disable=wrong-import-position
 from bundle_corpus import is_reparse_entry  # noqa: E402  # pylint: disable=wrong-import-position
-from migration_bundle import load_bundle  # noqa: E402  # pylint: disable=wrong-import-position
+from migration_bundle import _receipt_artifacts, load_bundle  # noqa: E402  # pylint: disable=wrong-import-position
 
 # The path budget is measured by `check_path_ceiling.py` and NOWHERE else (#476). Its ceilings were
 # taken end to end against Power BI Desktop 2.157.828.0, and its `utf16_len` counts the UTF-16 code
@@ -5159,6 +5159,171 @@ def _cannot_data_access(code: str = "projection-invalid") -> data_access.DataAcc
     )
 
 
+def _snapshot_engine_files(bundle: Path, unit: str, asset_digest: str) -> dict[str, str]:
+    """Intersect the original receipt and engine tree, never the scoped path-only package receipt."""
+    manifest = (bundle / "input_manifest.json").read_bytes()
+    report = (bundle / "report.json").read_bytes()
+    inputs = pfs.parse_manifest_text(manifest.decode("utf-8"))
+    receipt = pfs.parse_manifest_text((bundle / "engine-output-receipt.json").read_text(encoding="utf-8"))
+    (asset,) = inputs["assets"]
+    tree = inputs["engine_output_tree"]
+    records = _receipt_artifacts(receipt["artifacts"])
+    if (
+        asset["sha256"] != asset_digest
+        or not _names_unit(asset["name"], unit)
+        or engine_unit_names(pfs.parse_manifest_text(report.decode("utf-8"))) != ([unit], [])
+    ):
+        return {}
+    if (
+        receipt["engine"]["canonical"] is not True
+        or receipt["engine"]["source"] != "plugin"
+        or receipt["version"] != 1
+        or receipt["report_sha256"] != hashlib.sha256(report).hexdigest()
+        or receipt["input_manifest_sha256"] != hashlib.sha256(manifest).hexdigest()
+    ):
+        return {}
+    if tree["version"] != 1 or not records or len(records) != len(receipt["artifacts"]):
+        return {}
+    csvs = [key for key in records if key.lower().endswith(".csv")]
+    if len(csvs) != 1 or csvs != [key for key in tree["files"] if key.lower().endswith(".csv")]:
+        return {}
+    return {key: row["sha256"] for key, row in records.items() if tree["files"].get(key) == row["sha256"]}
+
+
+def _record_snapshot_csv(bundle: Path, dest: Path, result: dict, files: dict[str, str]) -> None:  # pylint: disable=too-many-locals
+    """Only the engine's exact Import literal and its normal localization may carry the original CSV hash."""
+    asset = result["artifacts"]["asset"]
+    localized = result["data_sources"]
+    if (
+        result["kind"] != KIND_WORKBOOK
+        or not asset
+        or not asset.lower().endswith(".twbx")
+        or len(localized["shipped"]) != 1
+        or data_access.package_spec_facts(read_json(dest / pri.SPEC_NAME)).refusal_code != "source-key-invalid"
+    ):
+        return
+    try:
+        unit = result["unit"]
+        originals = _snapshot_engine_files(bundle, unit, files[asset])
+        if not originals:
+            return
+        prefix = f"{result['artifacts']['model']}/definition/tables/"
+        uses = []
+        for table in files:
+            if table.startswith(prefix) and table.endswith(".tmdl"):
+                key = f"pbip/{unit}/{table.removeprefix('fabric/')}"
+                raw = (bundle / key).read_bytes()
+                if originals.get(key) != hashlib.sha256(raw).hexdigest():
+                    return
+                uses.extend((table, raw, use) for use in _literal_file_uses(raw))
+        if len(uses) != 1:
+            return
+        table, raw, (source, (start, end)) = uses[0]
+        csv = Path(source).relative_to(bundle.absolute()).as_posix()
+        # The engine names the data folder after the datasource, not necessarily the workbook.
+        if not pfs.is_canonical_key(csv) or not csv.startswith("data/") or not csv.lower().endswith(".csv"):
+            return
+        shipped = localized["shipped"][0]
+        relative = _packaged_data_target(source, {})
+        tail = relative.replace("/", os.sep)
+        rewritten = raw[: start - 1] + f'{localized["parameter"]} & "{tail}"'.encode() + raw[end + 1 :]
+        if (
+            originals[csv] == files[shipped["path"]]
+            and shipped["path"] == f"data/{relative}"
+            and files[table] == hashlib.sha256(rewritten).hexdigest()
+        ):
+            shipped["engine_sha256"] = originals[csv]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, pfs._ManifestError):  # pylint: disable=protected-access
+        return
+
+
+def _snapshot_shape(body: str) -> str:
+    """Ignore trivia and text values, never identifiers or executable metadata."""
+    tokens, _ = m_syntax._tokenize(body)  # pylint: disable=protected-access
+    return " ".join('""' if token.text.startswith('"') else token.text for token in tokens)
+
+
+def _snapshot_csv_query(body: str, folder: FolderRoot) -> bool:
+    """Match the engine's complete result chain, not a File.Contents in an unused let binding."""
+    query = _snapshot_shape(body)
+    read = f'Csv.Document ( File.Contents ( {folder.name_token} & "" )'
+    if query in (read + " )", f"let Source = {read} ) in Source"):
+        return True
+    promoted = (
+        f'let Source = {read} , [ Delimiter = "" , Encoding = 1252 , QuoteStyle = QuoteStyle.Csv ] ) , '
+        "Promoted = Table.PromoteHeaders ( Source , [ PromoteAllScalars = true ] )"
+    )
+    if query == promoted + " in Promoted":
+        return True
+    typed = promoted + " , Typed = Table.TransformColumnTypes ( Promoted , "
+    pair = r'\{ "" , (?:Int64\.Type|type (?:number|text|datetime|logical)) \}'
+    return query.startswith(typed) and bool(
+        re.fullmatch(rf'\{{ {pair}(?: , {pair})* \}}(?: , "")? \) in Typed', query[len(typed) :])
+    )
+
+
+def _snapshot_import(documents: list[tuple[str, bytes]], folder: FolderRoot) -> bool:
+    """The only M besides the Import must be inert generated text parameters."""
+    member = folder.tail_spans[0][0]
+    if not member.startswith("definition/tables/") or folder.member != "definition/expressions.tmdl":
+        return False
+    for key, raw in documents:
+        text = raw.decode("utf-8-sig")
+        blocks = m_syntax.iter_m_blocks_text(text)
+        kinds = [match[1] for line in text.splitlines() if (match := _PARTITION_HEADER_RE.fullmatch(line))]
+        if key == member:
+            if kinds != ["m"] or len(blocks) != 1 or not _snapshot_csv_query(blocks[0][0], folder):
+                return False
+            if not re.search(r"(?m)^[ \t]*partition .+ = m\s+mode: import\s+source\s*=", text):
+                return False
+        elif any(kind != "calculated" for kind in kinds) or (blocks and key != folder.member):
+            return False
+        elif key == folder.member:
+            parameter = '"" meta [ IsParameterQuery = true , Type = "" , IsParameterQueryRequired = true ]'
+            if any(_snapshot_shape(body) != parameter for body, _, _ in blocks):
+                return False
+    return True
+
+
+def verified_snapshot_digest(facts: pri._Facts) -> str | None:  # pylint: disable=protected-access,too-many-return-statements
+    """Context for S2's owned workbook only. All inputs are held or read against this S1."""
+    localized = facts.manifest.get("data_sources")
+    sources = facts.spec_document["data_sources"]
+    if (
+        len(sources) != 1
+        or not facts.source_key.lower().endswith(".twbx")
+        or data_access._package_local_facts(localized) != (True, None)  # pylint: disable=protected-access
+        or len(localized.get("shipped", [])) != 1
+    ):
+        return None
+    row = localized["shipped"][0]
+    digest = row.get("engine_sha256")
+    if not digest or not isinstance(row.get("path"), str) or facts.digests.get(row["path"]) != digest:
+        return None
+    asset = facts.verified.read_verified_member(facts.root, facts.source_key)
+    if not isinstance(asset, pfs.HeldVerifiedMember) or not data_access.matches_embedded_extract(
+        asset.content, sources[0].get("connection", {})
+    ):
+        return None
+    documents = []
+    for key in facts.under(facts.model_role):
+        if key.endswith(".tmdl"):
+            held = facts.verified.read_verified_member(facts.root, key)
+            if not isinstance(held, pfs.HeldVerifiedMember):
+                return None
+            documents.append((key.removeprefix(f"{facts.model_role}/"), held.content))
+    folder = interpret_folder_parameter(documents).root
+    if not folder or folder.mode != NAMED_FILES or len(folder.tail_spans) != 1:
+        return None
+    directory = folder.value.replace("\\", "/")
+    if directory not in (f"{PACKAGE_ROOT_TOKEN}/data/", f"{facts.root.as_posix()}/data/"):
+        return None
+    tail = folder.tails[0].replace("\\", "/")
+    if row["path"] != f"data/{tail}" or not tail.lower().endswith(".csv"):
+        return None
+    return digest if _snapshot_import(documents, folder) else None
+
+
 def _checked_data_access(assessment: data_access.DataAccessAssessment) -> data_access.DataAccessAssessment:
     """Validate before shipment, refuse every dropped field, and strictly round-trip the wire bytes."""
     checked = data_access.parse_data_access(assessment.dumps())
@@ -5383,7 +5548,7 @@ def _selected_data_provider(  # pylint: disable=too-many-return-statements
     return (data_access.provider_reference(provider.unit), assessment), None
 
 
-def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-locals,too-many-return-statements
+def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-locals,too-many-return-statements,too-many-branches
     bundle: Path,
     dest: Path,
     localized: dict[str, Any],
@@ -5426,10 +5591,27 @@ def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-
             requested_scope=policy.requested_scope,
             provider=provider,
         )
+        if (
+            assessment == _cannot_data_access("source-key-invalid")
+            and current.topology == pri.TOPOLOGY_OWNED_MODEL
+            and inputs.snapshots[-1].projection is not None
+            and any(row.get("engine_sha256") for row in inputs.localized["shipped"])
+        ):
+            handoff = current.data_access_handoff(dest)
+            if (
+                not isinstance(handoff, pri.PackageDataAccessHandoff)
+                or handoff.migration_spec.content != inputs.snapshots[-1].spec
+            ):
+                return _cannot_data_access(), notes
+            facts = handoff.facts
+            if isinstance(facts, data_access._SnapshotFacts):  # pylint: disable=protected-access
+                assessment = data_access.EMBEDDED_SNAPSHOT
+        else:
+            facts = data_access.package_spec_facts(spec)
         return _checked_data_access(
             data_access.reconcile_package_data_access(
                 assessment,
-                data_access.package_spec_facts(spec),
+                facts,
                 requested_scope=policy.requested_scope,
                 fallback_authorization=policy.fallback_authorization,
                 provider=provider,
@@ -5444,11 +5626,17 @@ def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-
 
 def _data_access_notice(assessment: data_access.DataAccessAssessment) -> str:
     """Only strictly checked, closed fields enter the visible handover/README/CLI summary."""
-    return (
+    notice = (
         f"DATA_ACCESS state={assessment.state} validation={assessment.validation} "
         f"scope={assessment.effective_scope or 'none'} ceiling={assessment.max_phase2_claim} "
         f"codes={','.join(assessment.codes)}"
     )
+    if assessment.state == "snapshot_ready":
+        notice += (
+            " Frozen snapshot for local review only; no original source verification or production readiness."
+            " Stop if a live source is required."
+        )
+    return notice
 
 
 def _seal_package(
@@ -5624,7 +5812,9 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
     }
     provisional = _checked_data_access(_cannot_data_access())
     (dest / DATA_ACCESS_NAME).write_bytes(provisional.dumps().encode("utf-8"))
-    _seal_package(dest, result)
+    files = package_contents(dest)
+    _record_snapshot_csv(bundle, dest, result, files)
+    _seal_package(dest, result, files=files)
     inputs = _data_access_inputs(dest, result["data_sources"], provider_packages)
     assessment, data_notes = _assess_package_data_access(
         bundle, dest, result["data_sources"], gate_root=gate_root, provider_packages=provider_packages, inputs=inputs

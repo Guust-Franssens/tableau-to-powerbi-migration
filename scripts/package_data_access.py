@@ -14,6 +14,7 @@ prefix) so existing companions and locks stay the same objects.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ import stat
 import subprocess
 import time
 import uuid
+import zipfile
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -422,6 +424,7 @@ DATA_ACCESS_SCHEMA = "phase1-data-access/v1"
 
 DATA_ACCESS_STATES = (
     "local_import_ready",
+    "snapshot_ready",
     "live_data_ok",
     "live_unproven",
     "authorized_model_only",
@@ -440,6 +443,7 @@ FALLBACK_POLICIES = ("stop", "model_only_unvalidated")
 ACCEPTED_CODES = frozenset(
     {
         "all-flat-file",
+        "embedded-snapshot",
         "package-self-contained",
         "probe-data-ok",
         "probe-cleared",
@@ -599,6 +603,15 @@ def _cannot_establish(*codes: str) -> DataAccessAssessment:
     return _assessment("cannot_establish", codes=codes)
 
 
+EMBEDDED_SNAPSHOT = _assessment(
+    "snapshot_ready",
+    codes=("embedded-snapshot",),
+    validation="unvalidated",
+    effective_scope="model_and_report",
+    max_phase2_claim="structural_only",
+)
+
+
 def _spec_source_legs(source: object, index: int) -> list[tuple[str, str, str, str]] | None:
     """Validate shapes before the canonical classifier's fallback/equality operations."""
     if not isinstance(source, Mapping) or not isinstance(source.get("connection", {}), Mapping):
@@ -677,6 +690,13 @@ class PackageSpecFacts(NamedTuple):
         return self.direct_applicable and not self.live_source_keys and not self.has_review
 
 
+class _SnapshotFacts(NamedTuple):
+    """S2-only evidence from the held workbook and its matching engine CSV, never the spec alone."""
+
+    asset_sha256: str
+    csv_sha256: str
+
+
 def _published_only_row(row: object) -> bool:
     """A scalar sqlproxy reference; legacy annotations may be absent, never explicitly unknown."""
     if not isinstance(row, Mapping) or set(row) - {
@@ -753,6 +773,42 @@ def package_spec_facts(package_spec: object) -> PackageSpecFacts:
         for row in sources
     )
     return PackageSpecFacts(keys, review, direct, False, refusal)
+
+
+def matches_embedded_extract(content: bytes, connection: Mapping) -> bool:
+    """Check the exact enabled extract, not the parser's basename fallback or the original Hyper name."""
+    from parse_tableau import _conn_attr, _parse_connection, etree  # pylint: disable=import-outside-toplevel
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            (workbook,) = (name for name in archive.namelist() if name.lower().endswith(".twb"))
+            (member,) = (name for name in archive.namelist() if name.lower().endswith(".hyper"))
+            root = etree.fromstring(archive.read(workbook), parser=etree.XMLParser(resolve_entities=False))
+        (source,) = (ds for ds in root.findall("datasources/datasource") if ds.get("name") != "Parameters")
+        (extract,) = source.findall("extract")
+        (active,) = extract.findall("connection")
+        (outer,) = source.findall("connection")
+        original = outer
+        if outer.get("class") == "federated":
+            (original,) = outer.findall("named-connections/named-connection/connection")
+            if outer.get("dbname"):
+                return False
+        connections = set(root.iter("connection"))
+        if any(_conn_attr(c, field) for c in connections for field in ("server", "database", "port")):
+            return False
+        return (
+            root.tag == "workbook"
+            and source.find("repository-location") is None
+            and connections == {outer, original, active}
+            and original.get("class") == active.get("class") == "hyper"
+            and original.get("dbname", "").lower().endswith(".hyper")
+            and extract.get("enabled") == "true"
+            and active.get("dbname") == member
+            and is_canonical_key(member)
+            and connection == _parse_connection(source, {Path(member).name: member})
+        )
+    except (ValueError, OSError, RuntimeError, zipfile.BadZipFile, etree.XMLSyntaxError):
+        return False
 
 
 def _package_local_facts(package_data_sources: object) -> tuple[bool, str | None]:
@@ -944,7 +1000,7 @@ def assess_data_access(  # pylint: disable=too-many-arguments
 
 def reconcile_package_data_access(  # pylint: disable=too-many-return-statements,too-many-branches
     assessment: DataAccessAssessment,
-    facts: PackageSpecFacts,
+    facts: PackageSpecFacts | _SnapshotFacts,
     *,
     requested_scope: str | None,
     fallback_authorization: str | None,
@@ -959,7 +1015,20 @@ def reconcile_package_data_access(  # pylint: disable=too-many-return-statements
         return _cannot_establish("projection-invalid")
     if assessment.state in ("blocked", "cannot_establish"):
         return assessment
-    if not isinstance(facts, PackageSpecFacts):
+    authorized = (
+        requested_scope in EFFECTIVE_SCOPES
+        and fallback_authorization in FALLBACK_POLICIES
+        and assessment.effective_scope == requested_scope
+    )
+    if isinstance(facts, _SnapshotFacts):
+        if (
+            assessment != EMBEDDED_SNAPSHOT
+            or provider is not None
+            or not all(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) for digest in facts)
+        ):
+            return _cannot_establish("projection-invalid")
+        return assessment if authorized else _assessment("blocked", codes=["authorization-mismatch"])
+    if not isinstance(facts, PackageSpecFacts) or assessment.state == "snapshot_ready":
         return _cannot_establish("projection-invalid")
     if assessment.state == "provider_inherited" and not facts.published_only:
         return _cannot_establish(
@@ -971,11 +1040,7 @@ def reconcile_package_data_access(  # pylint: disable=too-many-return-statements
         return _cannot_establish(facts.refusal_code)
     if facts.has_review:
         return _assessment("blocked", codes=["unknown-target"], source_keys=facts.live_source_keys)
-    if (
-        requested_scope not in EFFECTIVE_SCOPES
-        or fallback_authorization not in FALLBACK_POLICIES
-        or assessment.effective_scope != requested_scope
-    ):
+    if not authorized:
         return _assessment("blocked", codes=["authorization-mismatch"], source_keys=facts.live_source_keys)
     if assessment.state != "provider_inherited":
         if not facts.direct_applicable or facts.published_only:
@@ -1096,6 +1161,8 @@ def _check_state_combination(payload: dict) -> None:  # pylint: disable=too-many
             validation == "unvalidated" and ceiling == "data_validated" and scope in DIRECT_SCOPES,
             "illegal-combination",
         )
+    elif state == "snapshot_ready":
+        _require(payload == EMBEDDED_SNAPSHOT.to_json(), "illegal-combination")
     elif state == "local_import_ready":
         _require(not keys and codes == {"all-flat-file", "package-self-contained"}, "illegal-combination")
         _require(
