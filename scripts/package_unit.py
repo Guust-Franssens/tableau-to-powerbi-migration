@@ -276,6 +276,7 @@ from path_flavour import (  # noqa: E402  # pylint: disable=wrong-import-positio
 from path_flavour import separator as flavour_separator  # noqa: E402  # pylint: disable=wrong-import-position
 from path_flavour import inside as inside_lexically  # noqa: E402  # pylint: disable=wrong-import-position
 from path_flavour import join as flavour_join  # noqa: E402  # pylint: disable=wrong-import-position
+from stamp_tableau_provenance import NO_ORIGIN_NOTE  # noqa: E402  # pylint: disable=wrong-import-position
 from tmdl_checks import _QUOTED_NAME_RE  # noqa: E402  # pylint: disable=wrong-import-position
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -1241,16 +1242,75 @@ def filename_luid(asset: Path | None) -> str | None:
     return found.group(1) if found else None
 
 
-def workbook_identity(entries: list[dict[str, Any]], asset: Path | None) -> dict[str, Any]:
+#: What `workbook_identity` reports for a workbook that is established as LOCAL (#933): no LUID, and
+#: that absence is the finding rather than a failure.
+LOCAL_WORKBOOK_REASON = "local workbook: no Tableau Server LUID is recorded for these bytes"
+
+#: `stamp_tableau_provenance` phase statuses under which a sha-only row can mean "this workbook is
+#: not on the server": `local_only` (no lookup was requested) and `success` (a lookup completed).
+_PHASE_LOCAL_ONLY = "local_only"
+_PHASE_SUCCESS = "success"
+
+
+def _local_workbook_refusal(  # pylint: disable=too-many-return-statements
+    entries: list[dict[str, Any]], asset: Path | None, phase: Any
+) -> str | None:
+    """Why a workbook with no recorded LUID is NOT established as local, or None when it is (#933).
+
+    ⚠️ **Absence of a LUID is only evidence of a local workbook when the record says no lookup went
+    wrong.** A row with no origin is also what a failed or incomplete Server lookup, a redaction
+    withhold, and a stale or foreign document leave behind, and shipping it as "local" would turn a
+    contradiction into a clean S2. So this accepts exactly two shapes and refuses everything else:
+
+    * `phase.status == "local_only"`: no lookup was requested, and the row carries nothing but the
+      local fingerprint; or
+    * `phase.status == "success"`: a lookup completed and the row says it found no workbook
+      (`NO_ORIGIN_NOTE`).
+
+    The refusal reasons are constants on purpose: they land in `scope.suppressed_reason` and in
+    `handover.md`, and nothing the document says is interpolated into them.
+    """
+    if filename_luid(asset) is not None:
+        return (
+            "asset filename declares a LUID but source-provenance.json records none for these bytes - "
+            "a filename prefix is not an identity"
+        )
+    if len(entries) != 1:
+        return (
+            f"source-provenance.json holds {len(entries)} rows for this asset's bytes and none records a workbook LUID"
+        )
+    row = entries[0]
+    origin = row.get("origin")
+    if isinstance(origin, dict) and origin.get("datasource_luid"):
+        return "the provenance row carries a datasource LUID, a different identity namespace from a workbook's"
+    if origin is not None:
+        return "the provenance row records an origin but no workbook LUID"
+    if row.get("lookup_error") is not None:
+        return "a Tableau Server lookup for these bytes did not complete"
+    if isinstance(phase, dict) and phase.get("errors"):
+        return "source-provenance.json records errors for this provenance run"
+    status = phase.get("status") if isinstance(phase, dict) else None
+    note = row.get("origin_note")
+    if (status == _PHASE_LOCAL_ONLY and note is None) or (status == _PHASE_SUCCESS and note == NO_ORIGIN_NOTE):
+        return None
+    return "source-provenance.json does not record a completed lookup that found no workbook for these bytes"
+
+
+def workbook_identity(entries: list[dict[str, Any]], asset: Path | None, phase: Any = None) -> dict[str, Any]:
     """The workbook LUID this unit's renders may be attributed to, or a refusal naming why.
 
-    Returns `{"luid", "match", "workbook_name", "reason"}`. `luid` is None whenever the identity is
-    not established, and `reason` then says which precondition failed - which is the whole verdict,
-    because a unit with no workbook LUID attributes nothing at all (see :func:`select_views`).
+    Returns `{"luid", "match", "workbook_name", "reason", "local"}`. `luid` is None whenever the
+    identity is not established, and `reason` then says which precondition failed - which is the
+    whole verdict, because a unit with no workbook LUID attributes nothing at all (see
+    :func:`select_views`).
+
+    ``local`` is True only for the one case where a missing LUID is the FINDING: a workbook whose single
+    sha-matching provenance row says it is not on the server (:func:`_local_workbook_refusal`). Its
+    row is then shipped, and attribution is still refused - there is no LUID to attribute to.
 
     One source, one cross-check: `source-provenance.json` keyed by the asset's **sha256**, checked
     against the asset filename's LUID prefix when there is one. A disagreement fails closed rather
-    than picking whichever was read first.
+    than picking whichever was read first. ``phase`` is the provenance document's own `phase` block.
     """
     stamped = filename_luid(asset)
     luids = {
@@ -1261,7 +1321,12 @@ def workbook_identity(entries: list[dict[str, Any]], asset: Path | None) -> dict
     if len(luids) > 1:
         return _no_identity(f"source-provenance.json maps this asset's bytes onto {len(luids)} workbook LUIDs")
     if not luids:
-        return _no_identity("no source-provenance.json entry for this asset's bytes")
+        if not entries:
+            return _no_identity("no source-provenance.json entry for this asset's bytes")
+        refusal = _local_workbook_refusal(entries, asset, phase)
+        if refusal is not None:
+            return _no_identity(refusal)
+        return {"luid": None, "match": None, "workbook_name": None, "reason": LOCAL_WORKBOOK_REASON, "local": True}
 
     luid = next(iter(luids))
     if stamped and stamped.casefold() != luid.casefold():
@@ -1275,12 +1340,13 @@ def workbook_identity(entries: list[dict[str, Any]], asset: Path | None) -> dict
         "match": origin.get("match"),
         "workbook_name": origin.get("workbook_name"),
         "reason": None,
+        "local": False,
     }
 
 
 def _no_identity(reason: str) -> dict[str, Any]:
     """No usable workbook identity, carrying the precondition that failed."""
-    return {"luid": None, "match": None, "workbook_name": None, "reason": reason}
+    return {"luid": None, "match": None, "workbook_name": None, "reason": reason, "local": False}
 
 
 #: What a synthesized datasource provenance row records as its ``origin.match``: the packager hashed
@@ -5537,7 +5603,7 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
     if handover_note:
         notes.append(handover_note)
 
-    _payload, entries = scope_provenance(read_json(bundle / "source-provenance.json"), sha256_of(asset))
+    provenance_payload, entries = scope_provenance(read_json(bundle / "source-provenance.json"), sha256_of(asset))
     # #480 round 6, the SECOND untrusted document, contained at its own intake for the same reason as
     # the oracle capture. Its `origin.workbook_luid` is server-supplied, and three consumers read it
     # before anything sweeps it: `shippable_provenance` ships it, `render_handover` interpolates it
@@ -5560,8 +5626,10 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
         provenance = shippable_provenance(entries, identity, unit, suppress=bool(identity.get("reason")))
         oracle_identity = _no_identity("a datasource unit has no Tableau views, so nothing is attributed to it")
     else:
-        identity = workbook_identity(entries, asset)
-        provenance = shippable_provenance(entries, identity, unit)
+        identity = workbook_identity(entries, asset, provenance_payload.get("phase"))
+        # A LOCAL workbook ships its one sha-only row: suppressing it deletes the only record of which
+        # bytes were packaged. Every other missing LUID keeps the default, which suppresses (#933).
+        provenance = shippable_provenance(entries, identity, unit, suppress=False if identity["local"] else None)
         oracle_identity = identity
     write_json(dest / "source-provenance.json", provenance)
     write_json(dest / "report.json", scope_report(engine_report, unit))
