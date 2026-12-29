@@ -73,7 +73,7 @@ with its Desktop, bridge and client-library prerequisites; do not create a secon
 | `NO_DATA` (a canary returned zero rows) | The refresh ran but a canary is empty. | Check the canary choice and source filters. Not proof. |
 | `DATA_CHECK_FAILED`, `ERROR`, `ERROR ADOMD_UNAVAILABLE`, `TIMEOUT`, `COMPLETION_UNKNOWN`, `NOT_PERSISTED`, `WRONG_MODEL` | No real-data proof. | Stop; correct the cause and binding before a new attempt. |
 
-- Write the outcome into the unit's handover and `limitations_encountered`. An unproven live source
+- Report the outcome in the unit's closeout. An unproven live source
   is a disclosed limitation, never a silent pass.
 - **COMPLETE needs real-data proof.** `check_unit.py` reports COMPLETE for a live source only with a
   same-run PASS `data-evidence` row: full refresh, persisted, and named canaries that returned rows.

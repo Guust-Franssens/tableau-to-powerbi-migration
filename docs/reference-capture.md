@@ -351,8 +351,8 @@ reporting it is the honest outcome, and is why the exit code distinguishes "grou
 ⚠️ **An oracle capture is NOT `validation_grade`.** Its images land outside `reference/`, carry no
 `capabilities` manifest, and are taken in the view's **default state only** (no `?vf_` filter
 pinning), so they are **layout- and text-grade only**. Grouping moves the files; it does not upgrade
-the evidence. A visual PASS signed off on oracle imagery alone is overstated — log the ceiling in
-`limitations_encountered`.
+the evidence. A visual PASS signed off on oracle imagery alone is overstated — report the ceiling as
+a limitation.
 
 ## Providers — resolve by *fitness*, not availability
 

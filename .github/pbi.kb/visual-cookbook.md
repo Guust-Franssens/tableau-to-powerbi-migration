@@ -218,8 +218,8 @@ Legend: 🟢 render-proven · 🟡 structural template (CLI) · 🔴 needs human
 
 ### ⛔ No native visual — Tableau idioms that need a marketplace `.pbiviz` or are a capability gap
 Sankey (Tableau flow), radar/spider, bullet graph, box-and-whisker, chord, network/node-link,
-custom polygon marks (IronViz triangle/hex geometry via `INDEX()`). Log these as
-`limitations_encountered` HIGH-severity gaps; note the closest native fallback + the marketplace
+custom polygon marks (IronViz triangle/hex geometry via `INDEX()`). Report these as
+high-severity limitations; note the closest native fallback + the marketplace
 visual name if one exists.
 
 ### ➖ Out of scope (not Tableau-migration relevant)
