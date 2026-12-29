@@ -53,7 +53,7 @@ it clears the ownership evidence.
   service-authored state before redeploying local files. Never call a model "Copilot verified".
 
 Stamping does not update an open Desktop model and its effect on `.pbi/cache.abf` is unmeasured: stamp
-last among `definition/` edits, then reopen.
+last among `definition/` edits, validate with `check_datamodel.py <SemanticModel>` (exit 0), then reopen.
 
 ## 3. Run it
 
@@ -87,22 +87,21 @@ work: **stop**.
    (`EVALUATE VALUES('Table'[Col])`) and draft descriptions: business meaning, then unit/grain, then the
    enum domain, e.g. `Latest recorded Body Mass Index (kg/m²), as of the most recent date.` Never invent
    a domain. Close only a clean Desktop you own.
-2. **Author offline.** Capture the exact context (the object's current `///`/declaration lines in the
-   working file) first. `connection_operations` **ConnectFolder** on the `definition` folder loads the
-   model with no Desktop. Set each table, column or measure `description` with the matching `Update`
-   in one pass. This changes **memory only** (Modeling MCP 1.0.0: a reconnect returned the original).
-   `ExportToTmdlFolder` to a **fresh private staging folder**, never the working definition: it
-   rewrites the whole model from memory and clobbers newer disk edits.
-3. **Transfer.** Disconnect. The export emits each description as `/// text` directly above its
-   object. Copy only the requested lines into the working file by exact-context edit of its current
-   bytes; refuse if the target context changed. No blanket copy, no fallback. On a bundle, replay via
-   the wrapper above with `--targets` the edited tables.
-4. **Verify without refreshing.** Reopen, check metadata and cached rows, run `check_ai_readiness.py`.
-   Never Save or Refresh during verification, and no automatic one to repair missing rows or stale evidence, and no change to recorded
-   source evidence: a read is not fresh-data proof, and the refresh/persistence gates elsewhere stand.
+2. **Edit directly.** One writer, Desktop closed. Add or replace the `/// text` line directly above
+   the object's declaration in `definition/tables/*.tmdl` by an exact-context edit of the current
+   bytes: if the surrounding lines changed, write nothing; on any failure restore the original bytes.
+   No MCP write and no `ExportToTmdlFolder` onto the working definition (it rewrites the whole model
+   from memory). On a bundle, replay it through the wrapper above with `--targets` the edited tables;
+   package edits are never declared.
+3. **Validate before reopening.** `check_datamodel.py <SemanticModel>` with its default parser check
+   must exit 0; a malformed model is never opened.
+4. **Verify read-only.** Reopen and read the intended object's `Description` (for example
+   `INFO.MEASURES()`/`INFO.COLUMNS()`) and the cached rows, then run `check_ai_readiness.py`. No
+   automatic Save or Refresh, even to repair missing rows or a refused timestamp gate, and no change to
+   recorded source evidence: a read is not fresh-data proof and the refresh/persistence gates stand.
 
-Limits: current on-disk input, one writer, no interception of an agent's raw MCP calls. Local metadata
-work, separate from service-side post-deployment requirements.
+Limits: current on-disk input, no concurrent-writer safety, no interception of raw MCP calls. Local
+metadata work, separate from service-side post-deployment requirements.
 
 ## 4. Writing good AI instructions
 
