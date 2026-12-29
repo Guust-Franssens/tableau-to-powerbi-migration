@@ -30,9 +30,9 @@ it clears the ownership evidence.
 - **Ownership.** A non-empty value without a valid marker is unowned: **refuse**. Only an operator's
   explicit `--adopt-existing <sha256>` may adopt text equal to the stripped markdown and the pin; an
   agent never adopts or replaces unowned text. The marker is the SHA-256 of the exact decoded string.
-  An absent or empty value can be stamped first time; a non-empty value with a missing, duplicate,
-  malformed or mismatching marker refuses, as does a marker with no `CustomInstructions` member.
-  Empty text is never an AI-ready stamp.
+  An absent or empty value can be stamped first time, but an invalid marker (duplicate, malformed,
+  mismatching, or present without a `CustomInstructions` member) refuses even then; so does a non-empty
+  value with no marker. Empty text is never an AI-ready stamp.
 - **Preservation.** Every byte outside the instruction value, marker, needed `ref cultureInfo` and qna
   member is kept (key order, escaping, whitespace, LF/CRLF, `///`). BOMs, invalid UTF-8, malformed JSON
   and duplicate keys refuse. Markdown is normalized to LF and stripped; nothing else is.
