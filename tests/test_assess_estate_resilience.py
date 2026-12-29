@@ -545,6 +545,7 @@ def test_catalogue_collection_reads_only_listings_and_writes_no_false_zeros(monk
     assert conn.execute(
         "SELECT tier, complexity, complexity_understated, subscriptions, has_user_reference FROM workbook"
     ).fetchall() == [(None,) * 5]
+    assert conn.execute("SELECT COUNT(*) FROM dependency").fetchone() == (1,)
     conn.close()
     assert no_sleep == []
 
