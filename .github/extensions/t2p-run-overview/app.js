@@ -39,7 +39,7 @@ async function api(path, body) {
 function scopeText(env) {
     const sd = env.scope_denominator;
     if (!sd) return "Scope: unknown";
-    const total = sd.counts && Object.values(sd.counts).every(Number.isFinite) ? Object.values(sd.counts).reduce((a, b) => a + b, 0) : null;
+    const total = sd.status === "established" && sd.counts && Object.values(sd.counts).every(Number.isFinite) ? Object.values(sd.counts).reduce((a, b) => a + b, 0) : null;
     return `Scope: ${label(sd.status)}${total === null ? "" : ` · ${total}`}`;
 }
 
@@ -53,7 +53,7 @@ function statusStrip(snap) {
 }
 
 function problemList(env) {
-    const failed = (env.recorded_failures ?? []).concat((env.recorded_phases ?? []).filter((p) => p.failed));
+    const failed = env.recorded_failures ?? (env.recorded_phases ?? []).filter((p) => p.failed);
     const findings = env.findings ?? [];
     return { failed, findings, count: failed.length + findings.length };
 }
@@ -105,9 +105,8 @@ function detail(env, u) {
 }
 
 function unitList(env, units) {
-    const q = filters.q.toLowerCase();
     const kinds = [...new Set(units.map((u) => u.kind ?? "unknown"))].sort();
-    const rows = units.filter((u) => (!filters.stage || (u.stage ?? "unknown") === filters.stage) && (!filters.kind || (u.kind ?? "unknown") === filters.kind) && (!q || `${u.name} ${u.unit} ${u.id}`.toLowerCase().includes(q)));
+    const rows = units.filter((u) => (!filters.stage || (u.stage ?? "unknown") === filters.stage) && (!filters.kind || (u.kind ?? "unknown") === filters.kind));
     const kindBtn = (k) => h("button", { type: "button", class: "chip btn", "aria-pressed": String(filters.kind === k), onclick: () => { filters.kind = filters.kind === k ? "" : k; selected = null; render(); } }, label(k));
     const search = h("input", { type: "search", "aria-label": "Search units", placeholder: "Search units", value: filters.q });
     search.addEventListener("input", () => { filters.q = search.value; redraw(); });
@@ -145,7 +144,9 @@ function render() {
     } else if (snap.mode === "refused") {
         out.push(banner("warn", "No units available.", "run_status refused or could not assess this path."));
     } else if (!snap.counts.total) {
-        out.push(banner("", "Inventory is empty.", "No units recorded (this is not the same as unknown)."));
+        out.push(env.inventory_scope === "unestablished"
+            ? banner("warn", "No units observed.", "Inventory scope could not be established (unknown, not empty).")
+            : banner("", "Inventory is empty.", "No units recorded (this is not the same as unknown)."));
     } else {
         out.push(stageBar(env.units));
     }
@@ -161,8 +162,11 @@ function render() {
 
 async function run(call) {
     try {
+        const prevRun = current?.run;
         current = await call();
-        if (!current.snapshot || current.run !== current.snapshot.run) selected = null;
+        const id = (u) => `${u.kind}|${u.unit ?? u.name}`;
+        const fresh = current.run === prevRun && selected ? current.snapshot?.envelope?.units?.find((u) => id(u) === id(selected)) : null;
+        selected = fresh ?? null;
     } catch (err) {
         current = { run: current?.run ?? null, snapshot: { state: "error", error: err.message } };
     }

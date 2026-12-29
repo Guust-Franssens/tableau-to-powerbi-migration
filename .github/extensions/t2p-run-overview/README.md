@@ -27,7 +27,7 @@ A read-only Copilot canvas that shows **one migration run you pick** at a glance
 - **"Could not read this run"**: use the full absolute path, not an 8.3 short name (`GFRANS~1`).
 - **Python errors**: `python` must be on `PATH` and have the toolkit's dependencies (e.g. `lxml`).
 - **Relative or UNC paths** are rejected on purpose.
-- **Partial banner**: the run exists but `run_status` reported a problem; see its recorded findings.
+- **Partial banner**: `run_status` exited non-zero but still reported; the path may be wrong or the run incomplete. Check the recorded problems.
 
 </details>
 
