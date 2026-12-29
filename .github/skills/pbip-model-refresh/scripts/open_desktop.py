@@ -5,7 +5,7 @@ purpose: open a .pbip in the installed Power BI Desktop, print its PID, and wait
          that ships beside it.
 usage:   python .github/skills/pbip-model-refresh/scripts/open_desktop.py <path-to.pbip>
          python .github/skills/pbip-model-refresh/scripts/open_desktop.py <path-to.pbip-or-its-folder>
-             --refresh [--canaries "A" "B"] [--no-save]
+             --refresh [--canaries "A" "B"] [--no-save] [--verbose]
          python .github/skills/pbip-model-refresh/scripts/open_desktop.py --check
          python .github/skills/pbip-model-refresh/scripts/open_desktop.py --observe PID
              [--process-start TOKEN] [--json]
@@ -79,7 +79,7 @@ from pathlib import Path
 from _desktop_actions import DesktopActionError
 from _desktop_details import collect_command
 from _desktop_frame import fit_launched_frame
-from _desktop_observer import dialog_stop_detail, observe, process_start
+from _desktop_observer import dialog_stop_detail, observation_output, observe, process_start
 from probe_desktop_query import ADOMD_CLIENT_DLL, AdomdUnavailable, _load_adomd_from
 from refresh_pbip_model import (
     _bridge_readiness_result,
@@ -540,7 +540,9 @@ def refresh_and_close(path: Path, canaries: list[str] | None, no_save: bool) -> 
                 argv.append("--no-save")
             # This run started this Desktop moments ago, so an unsaved-changes flag (or Desktop's
             # "files have changed" banner) cannot be a human's work: refresh and Save regardless.
-            result = _run(_build_arg_parser().parse_args(argv), pid, require_clean=False)
+            args = _build_arg_parser().parse_args(argv)
+            args.one_step = True
+            result = _run(args, pid, require_clean=False)
     finally:
         left_for_human = _release(pid, token, result)
     return 3 if left_for_human else result
@@ -636,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--refresh", action="store_true", help="then refresh it, Save and close it")
     parser.add_argument("--canaries", nargs="*", help="with --refresh: tables to verify (see refresh_pbip_model.py)")
     parser.add_argument("--no-save", action="store_true", help="with --refresh: no Save; data discarded on close")
+    parser.add_argument("--verbose", action="store_true", help="with --refresh: raw Desktop observations on stderr")
     parser.add_argument(
         "--observe", metavar="PID|PATH", help="one read-only observation of that Desktop, or of the one with that .pbip"
     )
@@ -649,9 +652,9 @@ def main(argv: list[str] | None = None) -> int:
     modes = [bool(args.pbip), args.check, args.observe is not None, args.collect is not None]
     if modes.count(True) != 1:
         parser.error("give either a .pbip path or --check, or --observe PID|PATH, or --collect PID|PATH")
-    refresh_options = args.canaries is not None or args.no_save
+    refresh_options = args.canaries is not None or args.no_save or args.verbose
     if (refresh_options and not args.refresh) or (args.refresh and not args.pbip):
-        parser.error("--canaries and --no-save need --refresh, which needs a .pbip path")
+        parser.error("--canaries, --no-save and --verbose need --refresh, which needs a .pbip path")
     if args.observe is not None or args.collect is not None:
         return _targeted(args, parser)
     if args.process_start is not None or args.json:
@@ -661,7 +664,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return check()
     if args.refresh:
-        return refresh_and_close(Path(args.pbip), args.canaries, args.no_save)
+        with observation_output(verbose=args.verbose):
+            return refresh_and_close(Path(args.pbip), args.canaries, args.no_save)
     return launch(Path(args.pbip))
 
 

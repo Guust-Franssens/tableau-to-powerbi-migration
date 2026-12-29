@@ -210,8 +210,11 @@ verifies intent or the note.
 
 Hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
 inspection, not a new entry check. Inspection neither grants `START_READY` nor establishes
-receipt acceptance, numeric parity, `COMPLETE` or promotion. Retained extra files still block
-exact namespace checks. DAX and refresh rules are unchanged.
+receipt acceptance, numeric parity, `COMPLETE` or promotion. Completion checks the set of working
+files, not why they changed: a new receipt or clean namespace does not show a human reconciled the
+edits. Keep **new** replay and repair evidence in the private run outside the package from the
+outset; any extra file in the package fails the exact namespace check. Never move or delete
+existing in-package evidence, or reseal, just to pass. DAX and refresh rules are unchanged.
 
 ---
 

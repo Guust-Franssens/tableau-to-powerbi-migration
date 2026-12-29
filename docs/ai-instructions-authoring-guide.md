@@ -15,11 +15,9 @@ The skill covers:
 
 1. The five file-committable levers — descriptions → enumerated domains → synonyms →
    `CustomInstructions` → `qnaEnabled` — and the ⏸️ list of what is *not* committable today.
-2. The storage mechanism, and why the TMDL is edited directly (the Modeling-MCP culture `Update`
-   surface cannot reach `CustomInstructions`, and a direct edit avoids an XMLA refresh).
-3. The commands: `set_ai_instructions.py` (stamp / lint / `--check [--strict] [--model]`) and
-   `check_ai_readiness.py` (description coverage + domain enumeration).
+2. The storage mechanism, and why the TMDL is edited directly.
+3. The cache-first, no-refresh descriptions workflow and the commands (`set_ai_instructions.py`,
+   `check_ai_readiness.py`).
 4. **How to write them:** principles, the section template, patterns that work, anti-patterns, sources.
-5. Evidence and limits — ✅ survives publish byte-for-byte, ⚠️ "Copilot obeys it" unproven, ❌ gated by
-   `qnaEnabled` plus a post-deploy refresh.
+5. Evidence and limits: "Copilot obeys it" unproven, gated by `qnaEnabled` plus a post-deploy refresh.
 6. Migration-produced idioms an agent will mishandle, with a per-source-tool row.

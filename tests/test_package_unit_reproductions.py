@@ -1203,6 +1203,27 @@ def test_canonical_shared_packages_resolve_raw_sources_and_ship_redacted_handove
         assert shipped["workbook"]["source_id"] == source_id
 
 
+def test_an_identity_less_published_reference_has_no_brief_scope_but_a_known_one_is_shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import parse_tableau
+
+    bundle, oracle = _shared_bundle(tmp_path)
+    assets = bundle.parent / "assets"
+    assert pkg._brief_scope(bundle, UNIT, assets) == "report_only_shared_model"
+    monkeypatch.setattr(parse_tableau, "parse_workbook", lambda path: {"data_sources": [{"published_datasource": {}}]})
+    with pytest.raises(pkg.PackagingError, match="^brief_scope_unassessable$"):
+        pkg.package_unit(
+            bundle,
+            UNIT,
+            tmp_path / "out",
+            oracle_dir=oracle,
+            assets_dir=assets,
+            brief=_brief(tmp_path, UNIT, "report_only_shared_model", numeric_obligation="none"),
+        )
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("failure", ["refused"])
 def test_selected_failed_provider_never_reuses_even_an_explicit_stale_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str

@@ -26,6 +26,8 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
    explicit numeric comparison `none|required`; stop-or-degrade policy; refresh strategy (`uia` default
    or `operator` human handoff only).
    Numeric scope has **no default**; the other defaults and modes follow the runbook.
+   A single workbook requests one owned report/model unless a shared target is chosen explicitly;
+   confirm that before any provider brief (a published source is a dependency, not a delivery request).
 3. **Issue each unit's current v2 brief before packaging** at
    `<absolute-run>\assessment\briefs\<exact-unit>\migration-brief.md`, using the front door's printed
    bundle/handover/reference paths. For compact-ID runs, `<exact-unit>` is the printed unit ID and the
