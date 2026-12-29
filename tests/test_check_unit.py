@@ -6105,6 +6105,13 @@ def test_r2_v4_json_output_cannot_overwrite_the_approval_record(tmp_path: Path) 
             ]
         )
     assert record_path.read_text(encoding="utf-8") == "{}"
+    missing = tmp_path / "missing-approval.json"
+    with pytest.raises(SystemExit):
+        cu.main(
+            [str(tmp_path / "pkg"), "--receipt-sha256", "a" * 64]
+            + ["--approval-record", str(missing), "--json", str(missing)]
+        )
+    assert not missing.exists()
 
 
 @pytest.mark.parametrize(

@@ -2358,6 +2358,13 @@ def test_r2_promotion_forwards_artifact_bound_approval_without_publishing_its_pa
             ]
         )
     assert json.loads(record_path.read_bytes())["schema_version"] == 1
+    missing = tmp_path / "missing-approval.json"
+    with pytest.raises(SystemExit):
+        pu.main(
+            ["--package", str(package), "--slug", "wb", "--receipt-sha256", token]
+            + ["--approval-record", str(missing), "--json", str(missing)]
+        )
+    assert not missing.exists()
 
 
 @pytest.mark.parametrize("order", [False, True])
