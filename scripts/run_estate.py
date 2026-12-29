@@ -3718,11 +3718,7 @@ def check_pbir_validity(out_dir: Path, report_free: bool = False) -> dict:
     Only ``report_free`` (the engine explicitly declared the report question inapplicable) waives an
     empty discovery; every discovered report is validated regardless.
     """
-    # No shipping tree means nothing ships to validate: never fall back to the pristine `reports/` baseline.
-    # With a shipping tree, hand over the bundle root (not `pbip/` itself, which would treat a unit
-    # folder named `pbip` as the tree). Without one, pass the absent `pbip/` so `reports/` is never scanned.
-    shipping = out_dir if (out_dir / "pbip").is_dir() else out_dir / "pbip"
-    report = scan_pbir_validity(shipping, report_free=report_free)
+    report = scan_pbir_validity(out_dir, report_free=report_free)
     (out_dir / PBIR_VALID_REPORT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
@@ -4178,8 +4174,8 @@ def final_verdict(gates: GateResults, out_dir: Path) -> int:  # pylint: disable=
         print(
             f"\nESTATE: EMPTY_MODEL - {gates.empty_models['models_empty']} of "
             f"{gates.empty_models['models_scanned']} model(s) would open and load NO ROWS\n"
-            "  These passed the definition of done: they built, they bound, and (per the check\n"
-            "  above) they validate. They have no data. Nothing else in this pipeline can tell\n"
+            "  These passed the definition of done: they built and they bound.\n"
+            "  They have no data. Nothing else in this pipeline can tell\n"
             f"  'migrated' from 'migrated and empty'. Details: {out_dir / EMPTY_MODEL_REPORT}"
         )
         return EXIT_EMPTY_MODEL

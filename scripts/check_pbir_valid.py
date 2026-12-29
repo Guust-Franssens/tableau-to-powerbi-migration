@@ -95,7 +95,8 @@ SCHEMA_GAP_DETAIL = (
 )
 _RANK = {"OK": 0, "ERROR": 1, "INVALID": 2}
 
-_HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)[ \t]+\[([A-Z][A-Z0-9_]{3,})\]", re.MULTILINE)
+_HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)[ \t]+\[([^\]\r\n]*)\]", re.MULTILINE)
+_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 _SUMMARY_RE = re.compile(
     r"^(\d+) error\(s\), (\d+) warning\(s\); result=(succeeded|succeededWithWarnings|failed)[ \t]*$", re.MULTILINE
 )
@@ -115,7 +116,11 @@ def find_cli(explicit: str | None = None) -> str | None:
     return None
 
 
-find_reports = shipping_reports
+def find_reports(root: Path) -> list[Path]:
+    """Shipping reports under `root`; a bundle with only the pristine `reports/` baseline ships none."""
+    if (root / "reports").is_dir() and not (root / "pbip").is_dir():
+        return []
+    return shipping_reports(root)
 
 
 def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
@@ -146,7 +151,8 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     summaries = _SUMMARY_RE.findall(out)
     counts = summaries[0] if len(summaries) == 1 else None  # several summaries are ambiguous
     # Only the code in an unindented header names a diagnostic; prose lines below it are never read.
-    headers = _HEADER_RE.findall(out)
+    # An unrecognisable code still marks a header; its text is never reflected.
+    headers = [(level, code if _CODE_RE.fullmatch(code) else "UNRECOGNISED") for level, code in _HEADER_RE.findall(out)]
     defects = sorted({code for level, code in headers if level == "ERROR"})
     gap = any(code == SCHEMA_UNREACHABLE for _level, code in headers)
     exit_code = proc.returncode

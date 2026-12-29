@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -55,6 +56,7 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
             "invalid",
             [],
         ),  # no cross-line code
+        (0, "ERROR [E1] secret\n" + PASS_TEXT, "error", None),  # short or odd code is still a conflicting error header
         (0, GAP_TEXT, "error", None),  # schema gap alone is not a pass
         (
             0,
@@ -139,3 +141,5 @@ def test_find_reports_scans_pbip_only_unless_pointed_at_a_report(tmp_path) -> No
     assert [p.parent.name for p in cpv.find_reports(tmp_path)] == ["pbip"]
     target = tmp_path / "reports" / "W.Report"
     assert cpv.find_reports(target) == [target.resolve()]
+    shutil.rmtree(tmp_path / "pbip")
+    assert cpv.find_reports(tmp_path) == []  # a baseline-only bundle ships nothing
