@@ -1196,7 +1196,8 @@ Required A1 observations are a requested full database refresh, explicit named c
 positive returned rows, one binding/catalogue, and Save/readback matching current cache bytes.
 Zero rows is a finding; missing/refused/unestablished observations are non-success. Every whole
 page and visual must have a `pass` judgement over stable valid PNGs and source-digest-bound
-**validation-grade** references. Oracle/layout-text, `layout_match`, subsets and unverified
+**validation-grade** references, except a #930 hidden tooltip page with no Tableau reference.
+Oracle/layout-text, `layout_match`, subsets and unverified
 judgements are insufficient. Findings and current limitation references remain adjudicated and
 history-bound. H, R/target, original W, current brief, namespace and model class are rechecked before
 the terminal `finalized` fold.

@@ -4456,12 +4456,12 @@ def _r2_declare(package: Path, *names: str) -> None:
     _r2_put(package, "package-manifest.json", manifest)
 
 
-def _r2_package(root: Path, *, numeric: str = "none") -> Path:
+def _r2_package(root: Path, *, numeric: str = "none", workbook: bytes = b"<workbook name='Book'/>\n") -> Path:
     from png_fixtures import valid_png
 
     package = root / "packages" / "Book"
     asset = f"assets/{UNIT_LUID}_Book.twb"
-    _r2_put(package, asset, b"<workbook name='Book'/>\n")
+    _r2_put(package, asset, workbook)
     _r2_put(
         package,
         "migration-spec.json",
@@ -4739,6 +4739,7 @@ def _r2_seal(
     unavailable: str | None = None,
     page_ids: frozenset[str] | None = None,
     schema_version: int = 3,
+    page_status: dict[str, str] | None = None,
 ) -> tuple[str, dict, list]:
     """Exercise real capture/finalization with separate invocation-owned A1 software observations."""
     import capture_powerbi_pages as capture
@@ -4796,7 +4797,7 @@ def _r2_seal(
         clock[0] += seconds
 
     def shot(page: str, pid: str, dest: Path) -> bool:
-        assert page in ("p1", "p2") and pid == "1234"
+        assert page in ("p1", "p2", *(page_status or {})) and pid == "1234"
         events.append("frame")
         dest.write_bytes(valid_png(320, 240 if page == "p1" else 241))
         return True
@@ -4826,11 +4827,12 @@ def _r2_seal(
         )
     judgement = copy.deepcopy(pending["judgement"])
     for page in judgement["pages"]:
+        verdict = (page_status or {}).get(page["page_id"], review_status)
         if schema_version == 4:
-            page["fidelity_score"] = 5 if review_status == "pass" else 3
-        page["whole_page_status"] = review_status
+            page["fidelity_score"] = 5 if verdict == "pass" else 3
+        page["whole_page_status"] = verdict
         for visual in page["visual_results"]:
-            visual["status"] = review_status
+            visual["status"] = verdict
     judgement["findings"] = findings or []
     final = receipt.finalize(package, receipt.receipt_sha256(pending), judgement, state_reader=status)
     token = receipt.receipt_sha256(final)
@@ -5481,6 +5483,53 @@ def test_r2_engine_drift_stays_visible_without_blocking_complete(
     report = cu.run_all(package, receipt_sha256=token)
     assert report["status"] == "COMPLETE" and _r2_check(report, "engine-receipt")["native_exit"] == 1
     assert "receipt engine.version 2.368.0 is older than installed canonical engine 2.999.0" in cu.render(report)
+
+
+R2_TOOLTIP_WORKBOOK = (
+    "<workbook name='Book'><worksheets><worksheet name='Summary'><customized-tooltip><formatted-text>"
+    '<run>&lt;Sheet name="Detail"&gt;</run></formatted-text></customized-tooltip></worksheet>'
+    "<worksheet name='Detail'/></worksheets><dashboards><dashboard name='Executive'><zones>"
+    "<zone name='Summary'/></zones></dashboard></dashboards></workbook>\n"
+)
+
+
+@pytest.mark.parametrize("case", ["hidden-tooltip", "visible-tooltip", "hidden-not-tooltip"])
+def test_r2_hidden_tooltip_page_without_reference_is_optional_but_stays_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, case: str
+) -> None:
+    import check_reference_readiness as crr
+
+    workbook = R2_TOOLTIP_WORKBOOK
+    if case == "hidden-not-tooltip":
+        workbook = workbook.replace('name="Detail"', 'name="Other"')
+    package = _r2_package(tmp_path, workbook=workbook.encode())
+    page = crr.SourceObject("Detail", crr.KIND_WORKSHEET).page_id
+    pages = f"{R2_REPORT}/definition/pages"
+    visual = json.loads((package / pages / "p1/visuals/v1/visual.json").read_bytes())
+    visual["name"] = "d1"
+    _r2_put(package, f"{pages}/{page}/visuals/d1/visual.json", visual)
+    hidden = {} if case == "visible-tooltip" else {"visibility": "HiddenInViewMode"}
+    _r2_put(
+        package,
+        f"{pages}/{page}/page.json",
+        {"name": page, "displayName": "Detail", "width": 1280, "height": 720, **hidden},
+    )
+    _r2_put(package, f"{pages}/pages.json", {"pageOrder": ["p1", page]})
+    spec = json.loads((package / "migration-spec.json").read_bytes())
+    spec["worksheets"] = [{"id": "detail", "name": "Detail"}]
+    _r2_put(package, "migration-spec.json", spec)
+    _r2_declare(package, "migration-spec.json")
+    token, _, _ = _r2_seal(package, monkeypatch, page_status={page: "unverified"})
+    report = cu.run_all(package, receipt_sha256=token)
+    coverage, comparison = _r2_check(report, "oracle-coverage"), _r2_check(report, "visual-comparison-done")
+    if case == "hidden-tooltip":
+        assert report["status"] == "COMPLETE", cu.render(report)
+        assert coverage["pages"] == 1 and coverage["hidden_tooltips"] == ["Detail"]
+        assert comparison["hidden_tooltips"] == [page]
+        assert f"Detail: {crr.TOOLTIP_WARNING}" in cu.render(report)
+    else:
+        assert report["exit_code"] == 2 and coverage["hidden_tooltips"] == comparison["hidden_tooltips"] == []
+        assert coverage["status"] == comparison["status"] == "NOT_CHECKED", cu.render(report)
 
 
 @pytest.mark.parametrize(

@@ -38,6 +38,7 @@ from typing import Any, Generic, TypeVar
 
 import check_desktop_orphans as check_desktop_orphans_module
 import check_empty_model as empty_model
+import check_reference_readiness as readiness
 import package_data_access
 import current_artifact_revision as revision
 import iteration_receipt
@@ -2340,6 +2341,15 @@ def _unit_source_sha256(target: Path) -> str | None:
     fail-CLOSED by design: an unlocatable source means a sha-bearing record certifies nothing, and
     the refusal is counted in ``unattributed_evidence`` rather than dropped.
     """
+    source = _unit_source_path(target)
+    try:
+        return hashlib.sha256(source.read_bytes()).hexdigest() if source else None
+    except OSError:
+        return None
+
+
+def _unit_source_path(target: Path) -> Path | None:
+    """This unit's Tableau source asset, or None when it cannot be located."""
     unit = _unit_dir(target)
     bases = [unit, target, unit.parent, unit.parent.parent]
     for recorded in _unit_source_claims(target)[0]:
@@ -2351,10 +2361,20 @@ def _unit_source_sha256(target: Path) -> str | None:
         for candidate in candidates:
             try:
                 if candidate.is_file():
-                    return hashlib.sha256(candidate.read_bytes()).hexdigest()
+                    return candidate
             except OSError:
                 continue
     return None
+
+
+def _hidden_tooltips(target: Path) -> list[readiness.SourceObject]:
+    """Worksheets the entry gate's #930 predicate calls hidden tooltips; optional only without a reference."""
+    source = _unit_source_path(target)
+    emitted: dict[str, str] = {}
+    for report in shipping_reports(target):
+        emitted.update(readiness.page_map(report)[0])
+    objects = readiness.source_objects(source) if source else None
+    return [obj for obj in objects or [] if readiness.hidden_tooltip(obj, emitted)]
 
 
 def _unit_workbook_identities(target: Path) -> list[oid.WorkbookIdentity]:
@@ -2496,7 +2516,9 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
     There is no fallback now: an expected set that cannot be established is a blocking
     ``NOT_CHECKED``, never a PASS.
 
-    Only a page whose omission a HUMAN accepted is removed from the denominator. An engine-declared
+    Only a page whose omission a HUMAN accepted is removed from the denominator, plus a #930 hidden
+    tooltip worksheet (:func:`_hidden_tooltips`) with no visual oracle, which stays listed in
+    ``hidden_tooltips`` with the entry gate's warning. An engine-declared
     omission is not: ``tier: "empty"`` reports what the engine did, and letting it shrink this
     denominator too meant a unit missing a page reported validation-grade coverage of everything it
     still had. A signed page-parity exemption is the only thing that takes a page out.
@@ -2528,7 +2550,19 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
             excluded=accepted,
         )
     evidence = _resolve_oracle_evidence(reference + oracle, pages, _unit_workbook_identities(target))
-    rows = [_oracle_row(page, expectation["index"], evidence) for page in pages]
+    hidden = {(obj.kind, obj.name) for obj in _hidden_tooltips(target)}
+    rows, optional = [], []
+    for row in (_oracle_row(page, expectation["index"], evidence) for page in pages):
+        blind = (row["page"]["kind"], row["page"]["name"]) in hidden
+        if blind and not (row["visual"] or row["contested"] or row["refusal"]):
+            optional.append(row["page"]["name"])
+        else:
+            rows.append(row)
+    if not rows:
+        return _oracle_not_assessable(
+            "cannot assess oracle coverage: every remaining expected page is a hidden tooltip worksheet",
+            excluded=accepted,
+        )
     visual_missing = [row["page"] for row in rows if not row["visual"]]
     numeric_missing = [row["page"] for row in rows if not row["numeric"]]
     return {
@@ -2552,6 +2586,7 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
         # "nobody captured that page" from "the capture could not say what it was a picture of".
         "admitted_evidence": evidence.admitted,
         "excluded_omissions": accepted,
+        "hidden_tooltips": optional,
         "grade": _oracle_grade(reference_grades | oracle_grades, evidence),
         "known_gap_caveats": _oracle_caveats(rows, evidence),
         "rows": rows,
@@ -3462,15 +3497,24 @@ def _data_observations(generated: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:
+def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:  # pylint: disable=too-many-locals
     payload = snapshot.chain[-1].payload
     generated, judgement = payload["generated"], payload["judgement"]
     stable = all(page["powerbi"]["capture"]["converged"] and page["expected_visual_ids"] for page in generated["pages"])
-    grades = all(page["tableau"] and page["tableau"]["grade"] == "validation-grade" for page in generated["pages"])
+    # A #930 hidden tooltip page without a Tableau render owes no grade or pass; its mismatch still counts.
+    optional = {page["page_id"] for page in generated["pages"] if not page["tableau"]} & {
+        obj.page_id for obj in _hidden_tooltips(snapshot.handoff.package_root)
+    }
+    grades = all(
+        page["tableau"] and page["tableau"]["grade"] == "validation-grade"
+        for page in generated["pages"]
+        if page["page_id"] not in optional
+    )
     statuses = [
         status
         for page in judgement["pages"]
         for status in (page["whole_page_status"], *(visual["status"] for visual in page["visual_results"]))
+        if page["page_id"] not in optional or status == "mismatch"
     ]
     visual_status = STATUS_PASS if grades and all(status == "pass" for status in statuses) else STATUS_NOT_CHECKED
     if "mismatch" in statuses:
@@ -3524,12 +3568,15 @@ def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:
             "stable_complete_inventory" if stable else "visual_capture_unestablished",
             STATUS_PASS if stable else STATUS_NOT_CHECKED,
         ),
-        _completion_row(
-            "visual-comparison-done",
-            "VISUAL",
-            "every_page_and_visual_pass" if visual_status == STATUS_PASS else "visual_comparison_not_pass",
-            visual_status,
-        ),
+        {
+            **_completion_row(
+                "visual-comparison-done",
+                "VISUAL",
+                "every_page_and_visual_pass" if visual_status == STATUS_PASS else "visual_comparison_not_pass",
+                visual_status,
+            ),
+            "hidden_tooltips": sorted(optional),
+        },
         {
             **_completion_row("iteration-findings", "FINDINGS", limitation_code, limitation_status),
             "findings": findings,
@@ -4214,6 +4261,9 @@ def _render_check_headline(check: dict[str, Any]) -> list[str]:  # pylint: disab
         # A payload key nobody prints is not a disclosure. These say WHICH pages' PASS to distrust
         # and why; see issue #438 and :func:`_oracle_caveats`.
         lines.extend(f"                    {caveat}" for caveat in check.get("known_gap_caveats", []))
+        lines.extend(
+            f"                    {name}: {readiness.TOOLTIP_WARNING}" for name in check.get("hidden_tooltips", [])
+        )
         return lines
     if check_id == "page-parity" and "expected_count" in check:
         lines = [
