@@ -14,6 +14,7 @@ import copy
 import io
 import hashlib
 import inspect
+import dataclasses
 import json
 import os
 import time
@@ -1859,6 +1860,44 @@ def test_native_gate_skipped_is_not_a_pass(tmp_path: Path, monkeypatch: pytest.M
 
     assert report["status"] == cu.STATUS_NOT_CHECKED
     assert report["exit_code"] == cu.EXIT_NOT_CHECKED
+
+
+def test_unestablished_pbir_validation_propagates_through_the_real_adapter(tmp_path: Path) -> None:
+    """The real checker (no report to validate, so no CLI is needed) exits 2; the adapter must not read a pass."""
+    gate = _gate_by_id("pbir-valid")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    check = cu._run_cli_gate(gate, tmp_path, out)
+
+    assert check["native_status"] == "SKIPPED" and check["native_exit"] == 2
+    assert check["status"] == cu.STATUS_NOT_CHECKED
+
+
+def test_pbir_defect_beside_a_schema_gap_reaches_the_operator_output(tmp_path: Path) -> None:
+    """A real defect plus the schema gap both survive the checker, the adapter and the rendered findings."""
+    body = (
+        "ERROR [PBIR_ROLE_REQUIRED_MISSING] x\nWARN [PBIR_SCHEMA_UNREACHABLE] y\n"
+        "1 error(s), 1 warning(s); result=failed\n"
+    )
+    (tmp_path / "body.txt").write_text(body, encoding="utf-8")
+    if sys.platform == "win32":
+        cli = tmp_path / "fakecli.cmd"
+        cli.write_text(f'@echo off\r\ntype "{tmp_path / "body.txt"}"\r\nexit /b 1\r\n', encoding="utf-8")
+    else:
+        cli = tmp_path / "fakecli"
+        cli.write_text(f'#!/bin/sh\ncat "{tmp_path / "body.txt"}"\nexit 1\n', encoding="utf-8")
+        cli.chmod(0o755)
+    (tmp_path / "pbip" / "W.Report").mkdir(parents=True)
+    gate = dataclasses.replace(_gate_by_id("pbir-valid"), args=("--cli", str(cli)))
+    out = tmp_path / "out"
+    out.mkdir()
+
+    check = cu._run_cli_gate(gate, tmp_path, out)
+
+    assert check["status"] == cu.STATUS_FINDINGS and check["native_exit"] == 1
+    shown = json.dumps(check)
+    assert "PBIR_ROLE_REQUIRED_MISSING" in shown and "schema validation was not established" in shown
 
 
 def test_summary_line_counts_findings_and_not_checked_classes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

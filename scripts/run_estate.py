@@ -176,6 +176,7 @@ from check_blank_placeholders import STATUS_REFERENCED as BLANK_PLACEHOLDER_REFE
 from check_blank_placeholders import render as render_blank_placeholders
 from check_blank_placeholders import scan as scan_blank_placeholders
 from check_pbir_valid import REPORT_NAME as PBIR_VALID_REPORT
+
 from check_pbir_valid import render as render_pbir_valid
 from check_pbir_valid import scan as scan_pbir_validity
 from check_path_ceiling import (
@@ -221,6 +222,7 @@ EXIT_BUNDLE_REWRITE = 9
 EXIT_PATH_CEILING = 10
 EXIT_PROVENANCE_FAILED = 11
 EXIT_UNIT_IDS = 12
+EXIT_VALIDATION_UNAVAILABLE = 13
 GENERATED_ARTIFACTS_KEY = "generated_artifacts"
 SLICE_ONLY_COVERAGE = "slice_only_backfill"
 SOURCE_PROVENANCE_REPORT = "source-provenance.json"
@@ -3694,7 +3696,7 @@ def check_empty_models(out_dir: Path) -> dict:
     return report
 
 
-def check_pbir_validity(out_dir: Path) -> dict:
+def check_pbir_validity(out_dir: Path, report_free: bool = False) -> dict:
     """Run the FIRST-PARTY PBIR validator over the reports that ship, and let its verdict bind.
 
     THE THIRD reason this script exists. `check_empty_models` catches a model that opens with no
@@ -3709,10 +3711,14 @@ def check_pbir_validity(out_dir: Path) -> dict:
     linter (`pbir_lint.py`) is hand-rolled and has no required-role rule. Filed as #220 / #221.
 
     Delegated, not reimplemented: the role-requirement catalog belongs to Microsoft's CLI and is
-    versioned with it. Degrades to SKIPPED when that CLI is absent, so a machine without Node still
-    completes a run. The verdict is written to ``<bundle>/pbir-validity-check.json``.
+    versioned with it. Degrades to SKIPPED when that CLI is absent (not validated, never a pass).
+    The verdict is written to ``<bundle>/pbir-validity-check.json``.
+
+    A missing CLI, unreachable schema or no discovered report is NOT a pass (`EXIT_VALIDATION_UNAVAILABLE`).
+    Only ``report_free`` (the engine explicitly declared the report question inapplicable) waives an
+    empty discovery; every discovered report is validated regardless.
     """
-    report = scan_pbir_validity(out_dir)
+    report = scan_pbir_validity(out_dir, report_free=report_free)
     (out_dir / PBIR_VALID_REPORT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
@@ -4124,7 +4130,7 @@ class GateResults(NamedTuple):
     empty_models: dict
 
 
-def final_verdict(gates: GateResults, out_dir: Path) -> int:
+def final_verdict(gates: GateResults, out_dir: Path) -> int:  # pylint: disable=too-many-return-statements
     """The verdict the engine's own exit code cannot give us.
 
     Precedence is collision > definition of done > invalid PBIR > empty model. All four refuse the
@@ -4168,11 +4174,21 @@ def final_verdict(gates: GateResults, out_dir: Path) -> int:
         print(
             f"\nESTATE: EMPTY_MODEL - {gates.empty_models['models_empty']} of "
             f"{gates.empty_models['models_scanned']} model(s) would open and load NO ROWS\n"
-            "  These passed the definition of done: they built, they bound, and (per the check\n"
-            "  above) they validate. They have no data. Nothing else in this pipeline can tell\n"
+            "  These passed the definition of done: they built and they bound.\n"
+            "  They have no data. Nothing else in this pipeline can tell\n"
             f"  'migrated' from 'migrated and empty'. Details: {out_dir / EMPTY_MODEL_REPORT}"
         )
         return EXIT_EMPTY_MODEL
+    if gates.pbir_valid.get("status") in ("SKIPPED", "ERROR"):
+        print(
+            "\nESTATE: VALIDATION_UNAVAILABLE - applicable PBIR validation was not established "
+            f"({gates.pbir_valid.get('reason') or 'see the PBIR VALIDITY CHECK above'}).\n"
+            "  The output is retained as partial evidence and is NOT validated. This does not say what\n"
+            "  failed; a credential change is not indicated. If a schema fetch failed, "
+            "`powerbi-report-author doctor --check-network` is a diagnostic only.\n"
+            f"  Details: {out_dir / PBIR_VALID_REPORT}"
+        )
+        return EXIT_VALIDATION_UNAVAILABLE
     print(
         "\nESTATE: READY - definition of done is not failed, no approval collisions, "
         "no invalid reports, no report-referenced BLANK() placeholders, no empty models."
@@ -4272,7 +4288,11 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         collisions=find_approval_collisions(report),
         dod_ok=dod_ok,
         dod_detail=dod_detail,
-        pbir_valid=check_pbir_validity(args.output),
+        pbir_valid=check_pbir_validity(
+            args.output,
+            # An explicit applicable=False is contradicted by any workbook in the inventory.
+            (report.get("definition_of_done") or {}).get("applicable") is False and report.get("workbooks") == [],
+        ),
         blank_placeholders=check_blank_placeholders(args.output),
         empty_models=check_empty_models(args.output),
     )
