@@ -530,6 +530,11 @@ def test_catalogue_collection_reads_only_listings_and_writes_no_false_zeros(monk
     survey = {"workbooks": [{"name": "Sales", "published_dependencies": [{"datasource_name": "ds-1"}]}]}
     raw = assess_estate.collect(site, survey, catalogue=True)
     paths = server.paths()
+    assert [k for k in ("workbooks", "datasources", "projects") if any(k in p for p in paths)] == [
+        "workbooks",
+        "datasources",
+        "projects",
+    ]
     for skipped in ("/views?", "/groups", "/flows", "/subscriptions", "/dataAlerts", "/customviews", "/permissions"):
         assert not any(skipped in p for p in paths), skipped
     assert not any("graphql" in p or "serverinfo" in p for p in paths)

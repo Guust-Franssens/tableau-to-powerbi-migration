@@ -337,14 +337,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point. Exit 0 RESOLVED, 1 ABSENT, 2 AMBIGUOUS, 3 catalogue-only evidence refused."""
+    """CLI entry point. Exit 0 RESOLVED, 1 ABSENT, 2 AMBIGUOUS, 3 structure evidence missing, refused."""
     args = _build_parser().parse_args(argv)
-    root = args.raw if (args.raw / "raw").is_dir() else args.raw.parent
-    summary = root / "assessment.json"
-    if summary.is_file() and _read_json(summary).get("coverage") == "catalogue":
-        print("REFUSED: a catalogue-only assessment has no embedded-datasource structure; run the full assessment.")
-        return 3
     raw = load_raw(args.raw)
+    if raw["structure"] is None:
+        print(
+            "REFUSED: no embedded-datasource structure (catalogue-only or failed GraphQL); run the full assessment."
+        )
+        return 3
     resolution = resolve(raw, args.name, args.cls)
     print(_render(resolution))
     if args.json:
