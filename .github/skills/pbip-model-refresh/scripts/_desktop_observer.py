@@ -23,7 +23,8 @@ import sys
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -289,11 +290,27 @@ def observation_token(raw: str) -> str | None:
     return _LEGACY_TOKENS[payload["state"]]
 
 
+_PRINT_OBSERVATIONS = True
+
+
+@contextmanager
+def observation_output(*, verbose: bool) -> Iterator[None]:
+    """The one-step CLI owns its process, including the bound reader's worker threads."""
+    global _PRINT_OBSERVATIONS  # pylint: disable=global-statement
+    previous = _PRINT_OBSERVATIONS
+    _PRINT_OBSERVATIONS = verbose
+    try:
+        yield
+    finally:
+        _PRINT_OBSERVATIONS = previous
+
+
 def emit_observation(observation: Observation, *, stream=None) -> None:
     """Emit validated closed metadata on a diagnostic channel, never operation success."""
     raw = observation.to_json()
     observation_token(raw)
-    print("DESKTOP_OBSERVATION " + raw, file=stream or sys.stderr, flush=True)
+    if _PRINT_OBSERVATIONS or stream is not None:
+        print("DESKTOP_OBSERVATION " + raw, file=stream or sys.stderr, flush=True)
 
 
 def observation_refusal_events(events: Iterable[str], *, terminal_only: bool = False) -> str | None:

@@ -23,7 +23,7 @@ How it works
   run the canaries, then Desktop's own guarded Save, then print one `REFRESH:` verdict. `--no-save`
   skips Save only. A dialog stops the run for a human (`DIALOG_NEEDS_HUMAN`); on failure its Copy details
   link is collected automatically to stderr. No other prompt action is taken, and the verdict is unchanged.
-- Progress: `REFRESH_STATUS` lines stream on every field change and at least every 30 seconds, read
+- Progress: `REFRESH_STATUS` lines stream on field changes and about every 10 seconds while waiting, read
   from a separate ADOMD connection that stays readable while Desktop's refresh popup is up. Progress
   never decides the result. `REFRESH_SUMMARY` precedes the data verdict; on a refusal it follows the
   refusal line.
@@ -98,6 +98,7 @@ from _desktop_actions import (
     ActionResult,
     CompletionResult,
     DesktopActionError,
+    DirectQuery,
     PartitionSnapshot,
     _scope_reads,
     check_automatic_source_scope,
@@ -191,7 +192,7 @@ PERSIST_LOCK_TIMEOUT_SECONDS = 120.0
 # refreshes.
 REFRESH_ABSOLUTE_TIMEOUT_SECONDS = 3600.0
 REFRESH_CREDENTIAL_POLL_SECONDS = POLL_INTERVAL_SECONDS
-REFRESH_HEARTBEAT_SECONDS = 30.0
+REFRESH_HEARTBEAT_SECONDS = 10.0
 # After a UI Refresh completes or a UI Save returns, Desktop's own popup can linger briefly. The UI
 # route waits at most this long (inside the operation deadline) for READY before judging what is left.
 UI_SETTLE_SECONDS = 60.0
@@ -1433,6 +1434,19 @@ def _ui_refresh_locked(
         return _ui_refresh_steps(context, cache, args, deadline, progress)
 
 
+def _preflight_hint(exc: DesktopActionError) -> None:
+    """Explain only recognized structural refusals, never interpreting model or driver text."""
+    if exc.reason == "unresolved_argument":
+        decision = "Ask the model owner to check whether the trusted emission defines an allowed shared text literal."
+    elif exc.reason == "connector_options":
+        decision = "Keep the requested options and escalate this unsupported verification route; role unverified."
+    elif isinstance(exc.reason, DirectQuery):
+        decision = "Request separate DirectQuery verification; Import is not proof."
+    else:
+        return
+    print(f"  next   : No Refresh, canaries or Save; data unvalidated. {decision}")
+
+
 def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-branches,too-many-locals,too-many-statements
     context: UIRefreshContext,
     cache: Path,
@@ -1461,6 +1475,8 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
         check_baseline(baseline)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         print(f"REFRESH: UI_PREFLIGHT_REFUSED ({type(exc).__name__}: {exc})")
+        if isinstance(exc, DesktopActionError):
+            _preflight_hint(exc)
         return 2
 
     try:
@@ -1495,7 +1511,9 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
             return 3
         progress.phase("canaries")
         canaries = _canary_tables(args)
-        implicit = not canaries
+        all_sources = getattr(args, "one_step", False) and not canaries
+        if all_sources:
+            canaries = list({part.table_id: part.table_name for part in baseline.partitions}.values())
         if deadline - time.monotonic() <= 0:
             print("REFRESH: TIMEOUT - data checks did not begin before the operation deadline")
             return 3
@@ -1505,16 +1523,19 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
             print("REFRESH: TIMEOUT - data-check result arrived after the operation deadline")
             return 3
         results = [(item.table, item.returned_rows) for item in observations]
+        if all_sources and [table for table, _ in results] != targets:
+            raise DesktopActionError("incomplete or invalid source table observations")
+        verdict = derive_data_verdict(results, implicit=not canaries, allow_mixed=all_sources)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         return _ui_stop(exc, "Completion", f"DATA_CHECK_FAILED ({type(exc).__name__}: {exc})", 2)
 
-    if not args.no_save and all(rows > 0 for _, rows in results):
+    if not args.no_save and verdict.code != "NO_DATA":
         progress.phase("saving")
         refused = _cli_save(context, cache, deadline, model_gate=True)
         if refused is not None:
             return refused
     print(progress.finish())
-    return _emit_data_verdict(cache, before_stamp, args, results, implicit)
+    return _emit_data_verdict(cache, before_stamp, args, results, verdict)
 
 
 def _ui_save_only_locked(
@@ -1551,7 +1572,7 @@ def _ui_save_only_locked(
             if not _identity_gate(context.port, cache):
                 return 2
         print(progress.finish())
-    return _emit_data_verdict(cache, before_stamp, args, results, False)
+    return _emit_data_verdict(cache, before_stamp, args, results, derive_data_verdict(results, False))
 
 
 def _api_refusal(exc: Exception) -> Exception:
@@ -1724,8 +1745,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--canaries",
         nargs="*",
         help="Tables to VERIFY after the refresh, one per distinct live source. A refresh whose "
-        "canaries all return rows earns the model-level DATA_OK; with none, the first queryable table "
-        "is probed and the verdict is downgraded to name that single table",
+        "canaries all return rows earns DATA_OK. With no names, direct --pid checks only the first "
+        "queryable table (TABLE_OK); one-step refresh checks every Import M table",
     )
     parser.add_argument("--save", action="store_true", help="Accepted no-op: Save is the default")
     parser.add_argument(
@@ -1877,7 +1898,7 @@ def _run_operation(  # pylint: disable=too-many-return-statements,too-many-local
         if not _identity_gate(port, cache):
             return 2
         results, implicit = row_counts(port, _canary_tables(args))
-        return _emit_data_verdict(cache, before_stamp, args, results, implicit)
+        return _emit_data_verdict(cache, before_stamp, args, results, derive_data_verdict(results, implicit))
     # Gate on identity before Refresh: refreshing a sibling's model is a self-consistent false positive.
     # `--save-only` checks the model only after Save, because MCP edits legitimately differ from disk;
     # its canaries and the PID/port/catalogue binding still refuse before Save.

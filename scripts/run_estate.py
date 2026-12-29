@@ -981,7 +981,7 @@ def _scope_unresolved_issues(nested: list[dict], declared: list) -> list[str]:
     return issues
 
 
-def _scope_dependencies(workbooks: list, required: list, unresolved: list) -> tuple[int, list[str], list[dict]]:
+def _scope_dependencies(workbooks: list, required: list) -> tuple[int, list[str], list[dict]]:
     issues = []
     dependent = 0
     resolved = set()
@@ -1022,7 +1022,6 @@ def _scope_dependencies(workbooks: list, required: list, unresolved: list) -> tu
     required_ids = {row["luid"] for row in required if isinstance(row, dict) and _scope_text(row.get("luid"))}
     if resolved != required_ids:
         issues.append("dependency_collections_disagree")
-    issues.extend(_scope_unresolved_issues(nested, unresolved))
     return dependent, issues, nested
 
 
@@ -1115,24 +1114,96 @@ def _scope_occurrences(arrays: dict[str, list], unresolved: list[dict]) -> list[
     return occurrences
 
 
-def _scope_inventory(document: ScopeDocument) -> dict:
+def _survey_rows(document: ScopeDocument) -> tuple[dict, list[dict], list[str]]:
+    """Shared discovery checks, before the migration-only occurrence identity gate."""
     survey = document.value if isinstance(document.value, dict) else {}
     issues = [f"survey_{document.issue}"] if document.issue else []
     if survey.get("schema_version") != "1.0":
         issues.append("unsupported_survey_schema")
     arrays = {}
-    counts = {}
     for collection in (*SCOPE_COLLECTIONS, "fetch_order"):
         rows = survey.get(collection)
-        counts[collection] = len(rows) if isinstance(rows, list) else None
         arrays[collection] = rows if isinstance(rows, list) else []
         if not isinstance(rows, list):
             issues.append(f"invalid_{collection}_array")
-    dependent, dependency_issues, unresolved = _scope_dependencies(
-        arrays["workbooks"], arrays["required_datasources"], arrays["unresolved_dependencies"]
-    )
+    dependent, dependency_issues, unresolved = _scope_dependencies(arrays["workbooks"], arrays["required_datasources"])
     issues.extend(dependency_issues)
     issues.extend(_scope_completeness(survey, arrays, dependent))
+    return arrays, unresolved, issues
+
+
+def _assessment_identities_match(books: list[dict], sources: list[dict]) -> bool:
+    for rows, caption in ((books, "name"), (sources, "datasource_name")):
+        if any(
+            not isinstance(row, dict)
+            or not _scope_text(row.get("luid"))
+            or not _scope_text(row.get(caption))
+            or not isinstance(row.get("project"), str)
+            for row in rows
+        ):
+            return False
+    providers = {ds["luid"]: (ds["datasource_name"].lower(), ds["project"]) for ds in sources}
+    candidates_by_name: dict[str, frozenset[str]] = {}
+    for wb in books:
+        for dep in wb["published_dependencies"]:
+            if not _scope_text(dep.get("datasource_name")) or not isinstance(dep.get("project"), str):
+                return False
+            name = dep["datasource_name"].lower()
+            luids = frozenset(item["luid"] for item in dep["candidates"])
+            if candidates_by_name.setdefault(name, luids) != luids:
+                return False
+            if dep["status"] == "resolved" and providers[dep["luid"]] != (name, dep["project"]):
+                return False
+            for item in dep["candidates"]:
+                identity = (name, item.get("project"))
+                if (
+                    not _scope_text(item.get("name"))
+                    or item["name"].lower() != name
+                    or not isinstance(item.get("project"), str)
+                    or providers.setdefault(item["luid"], identity) != identity
+                ):
+                    return False
+    return True
+
+
+def ambiguous_assessment_survey(path: Path) -> dict | None:
+    """Accept only a complete site survey whose sole gap is ambiguous published names."""
+    document = _scope_document(path)
+    arrays, unresolved, issues = _survey_rows(document)
+    survey = document.value
+    if issues or not unresolved or not isinstance(survey, dict) or survey["scope"]["scoped"]:
+        return None
+    books = arrays["workbooks"]
+    sources = arrays["required_datasources"]
+    if not _assessment_identities_match(books, sources):
+        return None
+    if any(row["status"] != "ambiguous" or row.get("luid") != "" or row.get("project") != "" for row in unresolved):
+        return None
+    # Engine 1.0 repeats a display-only summary, without parent LUIDs or ordinals.
+    # Compare its projection exactly; never use captions to assign an identity.
+    expected = [
+        {
+            "workbook": books[row["survey_workbook_index"]]["name"],
+            "datasource_name": row["datasource_name"],
+            "status": "ambiguous",
+            "candidates": row["candidates"],
+        }
+        for row in unresolved
+    ]
+    if arrays["unresolved_dependencies"] != expected:
+        return None
+    planned = [("datasource", row["luid"]) for row in sources] + [("workbook", row["luid"]) for row in books]
+    actual = [(row.get("kind"), row.get("luid")) for row in arrays["fetch_order"] if isinstance(row, dict)]
+    if len(set(planned)) != len(planned) or len(actual) != len(arrays["fetch_order"]) or actual != planned:
+        return None
+    return survey
+
+
+def _scope_inventory(document: ScopeDocument) -> dict:
+    arrays, unresolved, issues = _survey_rows(document)
+    survey = document.value if isinstance(document.value, dict) else {}
+    counts = {key: len(rows) if isinstance(survey.get(key), list) else None for key, rows in arrays.items()}
+    issues.extend(_scope_unresolved_issues(unresolved, arrays["unresolved_dependencies"]))
     occurrences = _scope_occurrences(arrays, unresolved)
     fetch_order = [
         {
@@ -1621,8 +1692,13 @@ def _validated_error(error: object) -> None:
         _require(_is_count(error["http_status"]) and (error["http_status"] == 0 or 100 <= error["http_status"] <= 599))
 
 
-def _validated_inventory_facts(facts: object) -> None:
-    _require(type(facts) is dict and facts.keys() == prov.INVENTORY_RAW_FACT_KEYS)
+def _validated_inventory_facts(facts: object, *, catalog: bool = False) -> None:
+    _require(type(facts) is dict)
+    keys = prov.INVENTORY_RAW_FACT_KEYS
+    if "pages_read" in facts:
+        _require(not catalog and _is_count(facts["pages_read"]))
+        keys = keys | {"pages_read"}
+    _require(facts.keys() == keys)
     for key in ("returned_count", "requested_page_size", "invalid_fields"):
         _require(_is_count(facts[key]))
     _require(facts["requested_page_size"] == prov.INVENTORY_PAGE_SIZE)
@@ -1755,7 +1831,7 @@ def _validated_dependency_acquisition(row: dict) -> None:
     )
     _require(type(acquired["visible"]) is bool)
     if acquired["catalog"] is not None:
-        _validated_inventory_facts(acquired["catalog"])
+        _validated_inventory_facts(acquired["catalog"], catalog=True)
     for key in ("candidate_luid_sha256", "candidate_sha256", "detail_sha256"):
         if acquired[key] is not None:
             _digest(acquired[key])
@@ -1936,6 +2012,7 @@ def _validated_dependency_history(record: dict, checkpoint: dict, success: bool)
     evidence = checkpoint.get("published_evidence")
     _require(evidence is not None)
     source_match = evidence["source_match"]
+    _require(not success or not prov.published_inventory_unavailable(source_match, evidence["current_workbook"]))
     if (
         not prov.published_workbook_agrees(evidence["current_workbook"], identity)
         or evidence["current_sha256"] != evidence["source_sha256"]
@@ -2182,6 +2259,8 @@ class _ProvenanceState:  # pylint: disable=too-many-instance-attributes
             _require(self.inventory is not None and self.inventory.status == "complete")
             launched_luid = checkpoint["launch_identity"]["workbook_luid_sha256"]
             _require(launched_luid is None or evidence["identity"]["workbook_luid_sha256"] == launched_luid)
+        else:
+            _require(evidence["current_workbook"] is None and evidence["current_remote"] is None)
         self.checkpoints = {**self.checkpoints, index: {**checkpoint, "published_evidence": evidence}}
 
     def validate_result_history(self, result: dict, *, terminal: bool) -> None:

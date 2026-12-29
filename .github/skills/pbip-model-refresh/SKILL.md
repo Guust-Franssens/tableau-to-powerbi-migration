@@ -76,8 +76,8 @@ Existing capture API callers are unchanged.
 ### One step: open, refresh, Save, close (#863)
 
 ```
-python scripts/open_desktop.py <pbip-or-folder> --refresh [--canaries <table> ...] [--no-save]
-t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--json]
+python scripts/open_desktop.py <pbip-or-folder> --refresh [--canaries <table> ...] [--no-save] [--verbose]
+t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
 ```
 
 For an operator who wants the whole sequence in one command. It opens the model in a NEW Desktop,
@@ -85,6 +85,10 @@ runs the default refresh on that PID, Saves, then closes that PID with its engin
 (`taskkill /T`), so an idle Desktop does not stay in RAM, apart from the cases below. The PID is printed at once, and the run streams
 `OPEN_DESKTOP:` and `REFRESH_STATUS` lines before the one `REFRESH:` verdict. The exit code is that
 verdict's: 0 OK, 1 data or persist failure, 2 refused or error, 3 a human is needed.
+
+Use `--verbose` for raw `DESKTOP_OBSERVATION` lines on stderr. `t2p refresh --json` keeps those
+diagnostics on stderr and the single JSON result on stdout. A `data present` probe found at least
+one row, not the table's total row count.
 
 - **The unsaved-changes flag is ignored here, and only here.** This run started that Desktop moments
   ago, so a dirty flag or Desktop's "files have changed" banner cannot be a human's work. Every
@@ -96,7 +100,14 @@ verdict's: 0 OK, 1 data or persist failure, 2 refused or error, 3 a human is nee
   or is skipped, the run prints the PID and keeps the refresh verdict as its exit code, so a Desktop
   can stay running after a successful refresh: check the last `OPEN_DESKTOP:` line. Ctrl+C during the
   launch wait (up to 180 s) also leaves that Desktop open; its PID was printed at once.
-- `--no-save` discards the refreshed data on close.
+- Without named `--canaries`, this one-step command checks each distinct Import M table once,
+  excluding calculated tables (including parameter scaffolding) and automatic date tables. This
+  checks row presence, not numerical parity or proof of an external read. If all return rows,
+  the result is `DATA_OK`. If only some return rows, `DATA_WARNING` names the empty tables and
+  still allows guarded Save. If all tables are empty (`NO_DATA`) or a check fails or is incomplete,
+  the command stops before Save.
+- Named `--canaries` replace those checks, not the whole-model Refresh. Every named table must
+  return rows or Save is withheld. `--no-save` discards the refreshed data on close.
 - This form passes no `--automatic-source-scope`, so it is operator-run only, like any scopeless
   refresh. An agent's automatic refresh keeps the two-step route below with the scope file.
 - Give the path before `--canaries`, which takes several names. A folder must hold exactly one `.pbip`.
@@ -135,8 +146,9 @@ linked [#692](https://github.com/Guust-Franssens/tableau-to-powerbi-migration/is
   is never retried. A dialog still open after completion refuses with `DIALOG_NEEDS_HUMAN` (exit 3)
   and withholds canaries and Save. The helper never takes focus, clicks or types; Desktop may raise
   its own window. Do not type into Desktop while a refresh runs: Save persists whatever is loaded.
-- **Guarded Save.** Invoked only after completion, positive canary rows, a fresh READY state and the
-  identity check. Afterwards the tool waits for READY, rechecks the binding, and requires
+- **Guarded Save.** Requires completion, positive rows in every checked table (except the one-step
+  `DATA_WARNING` case), a fresh READY state and the identity check. Afterwards the tool waits for
+  READY, rechecks the binding, and requires
   `hasUnsavedChanges: false` and an unchanged cache path. Measured on synthetic fixtures: Desktop's
   Save after a UI refresh wrote `.pbi/cache.abf`, and a cold reopen without refresh showed correct
   rows and measures. That is evidence for the route, not proof for your run.
@@ -163,6 +175,24 @@ exit 2, no action; it names tables and fields, never values. Stop and route the 
 this structural refusal is not proof of missing credentials. Never remove the flag or switch
 refresh routes to evade qualification; any actual Desktop dialog needs a human.
 
+**When verification stops (#859), give one summary:** relay the failed check and its evidence,
+the stages withheld and the decision needed. For these preflight refusals, use the `next` line:
+no Refresh, canaries or Save ran. Stop dependent report work and validation. Only explicitly
+authorized model-only work may proceed, marked **unvalidated**. Get explicit consent before
+changing any connection setting or storage mode.
+
+- **Unresolved argument:** confirm the allowed literal against the trusted emission. A nonliteral
+  shared expression can fail first; that alone identifies no connector.
+- **Snowflake options:** keep the requested options and escalate the unsupported verification
+  route. A third argument always refuses. `Role` and `Implementation` are field names only;
+  the requested role is unverified whether `Role` appears or not.
+- **DirectQuery:** the model default or a partition failed the Import check, not a connector
+  test. Request separate DirectQuery verification. Import success is not proof.
+
+A real sign-in prompt requires the human to sign in. Report a permissions problem only with an
+explicit access denial; ask the source owner to review it. Never infer either from a structural
+refusal, mine dialog titles or diagnostic text for a diagnosis, or retry authentication.
+
 ```json
 {"version": 1, "sources": [
   {"table": "Orders", "connector": "Sql.Database", "server": "srv", "database": "Sales",
@@ -187,7 +217,8 @@ REFRESH_STATUS elapsed=<n>s phase=<invoke|refreshing|committed|canaries|saving|d
 REFRESH_SUMMARY total=<n>s refresh=<n>s canaries=<n>s save=<n>s|skipped
 ```
 
-`REFRESH_STATUS` prints on every change and at least every 30 s. `process_jobs` counts the engine's
+`REFRESH_STATUS` prints on observed changes and about every 10 s while waiting. A repeated status
+means the command is alive, not that the refresh advanced. Slow reads can delay it. `process_jobs` counts the engine's
 `DISCOVER_JOBS` rows whose `JOB_DESCRIPTION` is `Process` (measured: 4 to 0 during a long refresh
 while Desktop's untitled progress popup showed as `dialog=""`); `?` means unreadable, and `dialog=?` means the dialog check
 did not complete. There is no percentage and no ETA, and
@@ -257,9 +288,9 @@ Desktop diagnosis is `t2p desktop observe <pbip-or-folder>` and, for a dialog's 
 python scripts/probe_desktop_query.py --pid <pid> [--canaries <table> ...]
 ```
 
-The probe proves credentials and source reachability without changing anything. For smoke tests use
-a model with a persisted `.pbi/cache.abf`: a PBIP whose live source does not exist in the current
-tenant always opens behind a credential dialog.
+The probe checks whether the loaded model returns rows. Import can answer from a persisted
+`.pbi/cache.abf` without contacting the source, so those rows do not prove current credentials,
+source reachability, the effective role or DirectQuery operation.
 
 **Name one canary table per distinct live source** with `--canaries`. A model-level `DATA_OK` needs
 *every* named canary to return rows. With **no** table named, only the first queryable table is
@@ -271,14 +302,16 @@ return rows while a live source never loaded. *Prove a REAL read per live source
 Each completed run prints one authoritative `REFRESH:` line; `save` and `cache` lines explain it.
 
 - Success: `DATA_OK + PERSISTED` (default), `DATA_OK` (`--no-save` or `--verify-only`), `SAVE_OK`
-  (`--save-only`), `TABLE_OK '<table>'` (no canaries; single-table probe).
+  (`--save-only`), `TABLE_OK '<table>'` (direct `--pid` without names; single-table probe).
+- One-step warning: `DATA_WARNING (empty: <names>) + PERSISTED` (without the suffix for `--no-save`).
+  Exit 0 means the command succeeded, not that every table returned rows. A failed Save still fails.
 - No proof: `NO_DATA`, `UI_PREFLIGHT_REFUSED`, `UI_ACTION_REFUSED`, `UI_ACTION_FAILED`,
   `COMPLETION_UNKNOWN`, `DATA_CHECK_FAILED`, `NOT_PERSISTED`, `TIMEOUT`, `WRONG_MODEL`, `ERROR <msg>`,
   `ERROR ADOMD_UNAVAILABLE <detail>` (exit 2), and the observer stops above (exit 3).
 
 The probe prints `PREFLIGHT: DATA_OK` / `TABLE_OK '<table>'` / `NO_DATA` / `ERROR`. Exit 0 also covers
-the single-table `TABLE_OK`, so a gate that needs model-level certainty must require the literal
-`DATA_OK` from a run with named `--canaries`, not merely exit 0.
+the single-table `TABLE_OK`, so require the literal `DATA_OK` for all named checks or all one-step
+Import M checks to have passed. Neither exit 0 nor the one-step check replaces named handoff evidence.
 
 ## Read persistence output as an observation, not a durability guarantee (#641)
 
@@ -294,7 +327,9 @@ Desktop **discards `cache.abf` when the model definition is newer than the cache
 `definition/*.tmdl` opened `NO_DATA` with a cache present). So:
 
 > make **all** TMDL edits, **load them into Desktop** (reload a clean Desktop, or close it by PID and
-> reopen), then refresh, then save.
+> reopen), then refresh, then save. A metadata-only description pass
+> ([`powerbi-ai-readiness`](../powerbi-ai-readiness/SKILL.md#descriptions-cache-first-no-refresh)) is
+> the exception: it does not by itself require or trigger a refresh or save.
 
 For an operator, [one step](#one-step-open-refresh-save-close-863) does the reopen, refresh and save
 in one command. It opens a fresh Desktop on the current disk definition, so finish all edits first.
@@ -311,8 +346,9 @@ keys the cache to the definition it was built from. Whether a culture-only, desc
 byte-identical rewrite also invalidates it is **UNMEASURED**.
 
 > ⚠️ **Do NOT gate on `cache.abf` mtime >= newest definition-file mtime.** That cache 15 s newer than
-> its definition is exactly the false green it would pass. After any TMDL rewrite, refresh and save
-> again, then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
+> its definition is exactly the false green it would pass. A refused timestamp gate after a
+> metadata-only description pass (`powerbi-ai-readiness`) never triggers an automatic refresh or save;
+> report it. When handoff evidence needs fresh data, an operator-directed refresh and save, then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
 > `PREFLIGHT: DATA_OK` with no refresh). Compare behaviour, never timestamps.
 
 > **Hand-off rule:** leave the model **localized + refreshed**, and tell whoever commits to refresh

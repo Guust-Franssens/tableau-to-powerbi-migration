@@ -26,6 +26,7 @@ import pytest
 import _desktop_actions as actions
 import _desktop_details as details
 import _source_scope as scope
+import _verdict
 import open_desktop
 import probe_desktop_query as query_probe
 import refresh_pbip_model
@@ -870,6 +871,7 @@ def _snapshot(
             SourcePartition(
                 catalogue="catalog-1",
                 table_id=table_id,
+                table_name="Orders",
                 partition_id=partition_id,
                 source_kind="M",
                 effective_mode="Import",
@@ -2294,24 +2296,27 @@ def test_progress_read_error_prints_unknown_then_reconnects_without_a_stale_valu
     assert connections == ["open", "close", "open"]
 
 
-def test_progress_prints_on_any_change_and_at_least_every_thirty_seconds(
+def test_progress_prints_on_changes_and_every_ten_seconds_while_waiting(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clock, _connections = _scripted_progress(monkeypatch, [1, 1, 1, 2, 2, 2])
-    progress = refresh_pbip_model._Progress(_held_ui_context())
-    for moment in (0, 29, 30, 31):
+    progress = refresh_pbip_model._Progress(_held_ui_context(), "refreshing")
+    for moment in (0, 9, 10, 11):
         clock[0] = moment
         progress._tick()
+    monkeypatch.setattr(refresh_pbip_model, "_dialog_field", lambda _context: '"Sign in"')
+    clock[0] = 12
+    progress._tick()
     progress.phase("canaries")
-    for moment in (32, 33):
-        clock[0] = moment
-        progress._tick()
+    clock[0] = 13
+    progress._tick()
 
     assert capsys.readouterr().out.splitlines() == [
-        "REFRESH_STATUS elapsed=0s phase=invoke process_jobs=1 dialog=none",
-        "REFRESH_STATUS elapsed=30s phase=invoke process_jobs=1 dialog=none",
-        "REFRESH_STATUS elapsed=31s phase=invoke process_jobs=2 dialog=none",
-        "REFRESH_STATUS elapsed=32s phase=canaries process_jobs=2 dialog=none",
+        "REFRESH_STATUS elapsed=0s phase=refreshing process_jobs=1 dialog=none",
+        "REFRESH_STATUS elapsed=10s phase=refreshing process_jobs=1 dialog=none",
+        "REFRESH_STATUS elapsed=11s phase=refreshing process_jobs=2 dialog=none",
+        'REFRESH_STATUS elapsed=12s phase=refreshing process_jobs=2 dialog="Sign in"',
+        'REFRESH_STATUS elapsed=13s phase=canaries process_jobs=2 dialog="Sign in"',
     ]
 
 
@@ -3388,6 +3393,144 @@ def test_refresh_ignores_the_unsaved_flag_of_the_desktop_it_opened_then_closes_i
     assert out.rstrip().endswith("OPEN_DESKTOP: closed PID 123")
 
 
+@pytest.fixture(name="operator_model")
+def _operator_model(ui_refresh_route, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
+    """Keep the real one-step, snapshot, verification and Save decisions, without a Desktop."""
+    controls, _, calls, _ = ui_refresh_route
+    connection = _Connection(
+        [
+            (1, "Parameters"),
+            (2, "LocalDateTable_12345678-1234-1234-1234-123456789abc"),
+            (10, "Orders"),
+            (11, "Returns"),
+        ],
+        [
+            _partition(1, table_id=1, kind=2),
+            _partition(2, table_id=2),
+            _partition(3, table_id=11),
+            _partition(4),
+            _partition(5),
+        ],
+    )
+    cache = tmp_path / "cache.abf"
+    model = SimpleNamespace(pbip=_pbip(tmp_path), calls=calls, targets=[], rows=[1, 1], persist=True, controls=controls)
+    invoke = refresh_pbip_model.invoke_desktop_action
+
+    def action(name: str, **kwargs) -> ActionResult:
+        if name == "Save" and model.persist:
+            cache.write_bytes(b"synthetic cache")
+        return invoke(name, **kwargs)
+
+    def probe(_bound, targets: list[str], **_kwargs) -> list[SimpleNamespace]:
+        model.targets.extend(targets)
+        if isinstance(model.rows, Exception):
+            raise model.rows
+        return [SimpleNamespace(table=name, returned_rows=rows) for name, rows in zip(targets, model.rows)]
+
+    monkeypatch.setattr(open_desktop, "open_pbip", lambda _path: (123, {"pid": 123}, "tok"))
+    monkeypatch.setattr(open_desktop, "_release", lambda *_args: False)
+    monkeypatch.setattr(refresh_pbip_model, "process_start", lambda _pid: "456")
+    monkeypatch.setattr(refresh_pbip_model, "collect_command", lambda *_args: None)
+    monkeypatch.setattr(refresh_pbip_model, "cache_file", lambda *_args, **_kwargs: cache)
+    monkeypatch.setattr(
+        refresh_pbip_model,
+        "read_partition_snapshot",
+        lambda *_a, **_kw: _snapshot_from_connection(connection, "catalog-1"),
+    )
+    monkeypatch.setattr(refresh_pbip_model, "invoke_desktop_action", action)
+    monkeypatch.setattr(refresh_pbip_model, "probe_observations", probe)
+    monkeypatch.setattr(refresh_pbip_model, "_emit_data_verdict", _verdict._emit_data_verdict)
+    return model
+
+
+@pytest.mark.parametrize(
+    "options,rows,expected",
+    [
+        ([], [1, 1], "DATA_OK + PERSISTED"),
+        (["--canaries"], [1, 1], "DATA_OK + PERSISTED"),
+        (["--no-save"], [1, 1], "DATA_OK"),
+        ([], [1, 0], "DATA_WARNING (empty: Returns) + PERSISTED"),
+        (["--no-save"], [0, 1], "DATA_WARNING (empty: Orders)"),
+    ],
+)
+def test_one_step_checks_each_import_table_once(operator_model, capsys, options, rows, expected) -> None:
+    operator_model.rows = rows
+    assert open_desktop.main([str(operator_model.pbip), "--refresh", *options]) == 0
+    assert operator_model.targets == ["Orders", "Returns"]
+    assert operator_model.calls == (["Refresh"] if "--no-save" in options else ["Refresh", "Save"])
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("REFRESH:")] == [f"REFRESH: {expected}"]
+
+
+@pytest.mark.parametrize(
+    "rows,code,expected",
+    [
+        ([0, 0], 1, "NO_DATA (empty: Orders, Returns"),
+        ([1], 2, "DATA_CHECK_FAILED"),
+        ([1, -1], 2, "DATA_CHECK_FAILED"),
+        (RuntimeError("probe failed"), 2, "DATA_CHECK_FAILED"),
+    ],
+)
+def test_one_step_empty_or_unverified_sources_block_save(operator_model, capsys, rows, code, expected) -> None:
+    operator_model.rows = rows
+    assert open_desktop.main([str(operator_model.pbip), "--refresh"]) == code
+    assert operator_model.targets == ["Orders", "Returns"]
+    assert operator_model.calls == ["Refresh"]
+    output = capsys.readouterr().out
+    assert f"REFRESH: {expected}" in output
+    assert "DATA_WARNING" not in output and "DATA_OK" not in output
+
+
+@pytest.mark.parametrize("dirty", [True, False])
+def test_one_step_warning_never_masks_unconfirmed_save(operator_model, capsys, dirty: bool) -> None:
+    operator_model.rows = [1, 0]
+    operator_model.controls["initial"]["hasUnsavedChanges"] = dirty
+    operator_model.persist = dirty  # Either a dirty post-Save bridge or no new cache.
+    assert open_desktop.main([str(operator_model.pbip), "--refresh"]) == 1
+    assert operator_model.calls == ["Refresh", "Save"]
+    output = capsys.readouterr().out
+    assert "REFRESH: NOT_PERSISTED" in output
+    assert "DATA_WARNING" not in output and "DATA_OK" not in output
+
+
+def test_one_step_named_subset_replaces_only_verification(operator_model, capsys) -> None:
+    assert open_desktop.main([str(operator_model.pbip), "--refresh", "--canaries", "Returns"]) == 0
+    assert operator_model.targets == ["Returns"]
+    assert operator_model.calls == ["Refresh", "Save"]
+    assert "REFRESH: DATA_OK + PERSISTED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ["one-step", "direct", "save-only", "verify-only"])
+def test_named_checks_stay_strict_on_mixed_rows(operator_model, monkeypatch, capsys, mode: str) -> None:
+    operator_model.rows = [1, 0]
+    names = ["Returns", "Orders"]
+    options = ["--canaries", *names]
+    if mode == "one-step":
+        code = open_desktop.main([str(operator_model.pbip), "--refresh", *options])
+    else:
+        if mode == "verify-only":
+            monkeypatch.setattr(
+                refresh_pbip_model, "_credential_state", lambda _pid: operator_model.controls["observer"]
+            )
+            monkeypatch.setattr(
+                refresh_pbip_model, "row_counts", lambda _port, tables: (list(zip(tables, [1, 0])), False)
+            )
+        flags = [] if mode == "direct" else [f"--{mode}"]
+        code = refresh_pbip_model.main(["--pid", "123", *flags, *options])
+    assert code == 1
+    assert operator_model.calls == (["Refresh"] if mode in {"direct", "one-step"} else [])
+    if mode != "verify-only":
+        assert operator_model.targets == names
+    assert "REFRESH: NO_DATA (empty: Orders" in capsys.readouterr().out
+
+
+def test_direct_pid_without_names_keeps_single_table_probe(operator_model, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(refresh_pbip_model, "bound_call", lambda *_a, **_kw: "Parameters")
+    assert refresh_pbip_model.main(["--pid", "123", "--no-save"]) == 0
+    assert operator_model.targets == ["Parameters"]
+    assert "REFRESH: TABLE_OK 'Parameters'" in capsys.readouterr().out
+
+
 @pytest.fixture(name="self_open")
 def _self_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """`open_desktop --refresh` with `open_pbip` and `_run` controlled; returns the .pbip and a log."""
@@ -3426,6 +3569,33 @@ def test_the_desktop_refresh_opened_is_closed_whatever_the_verdict_without_a_dia
 def test_refresh_without_options_runs_the_skill_defaults(self_open) -> None:
     assert open_desktop.main([str(self_open.pbip), "--refresh"]) == 0
     assert self_open.log["run"] == [(123, False, 123, None, False)]
+
+
+@pytest.mark.parametrize("flags", [[], ["--verbose"]])
+def test_refresh_raw_observations_are_opt_in_but_failure_details_always_print(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], self_open, flags: list[str]
+) -> None:
+    ready = _settle_observation("ready")
+
+    def fail(*_args, **_kwargs) -> int:
+        refresh_pbip_model.emit_observation(ready)
+        with pytest.raises(ValueError):
+            refresh_pbip_model.emit_observation(replace(ready, pid="invalid"))
+        worker = threading.Thread(target=query_probe.emit_observation, args=(ready,))
+        worker.start()
+        worker.join()
+        print("REFRESH: DATA_CHECK_FAILED")
+        print("DESKTOP_DETAILS: failed read", file=sys.stderr)
+        return 2
+
+    monkeypatch.setattr(open_desktop, "_run", fail)
+    assert open_desktop.main([str(self_open.pbip), "--refresh", *flags]) == 2
+    captured = capsys.readouterr()
+    assert captured.err.count("DESKTOP_OBSERVATION ") == (2 if flags else 0)
+    assert "DESKTOP_DETAILS: failed read" in captured.err
+    assert "REFRESH: DATA_CHECK_FAILED" in captured.out and "closed PID 123" in captured.out
+    refresh_pbip_model.emit_observation(ready)
+    assert capsys.readouterr().err.startswith("DESKTOP_OBSERVATION ")
 
 
 def test_a_dialog_after_a_failed_refresh_leaves_the_desktop_open_for_a_human(
@@ -3533,12 +3703,13 @@ def test_a_launch_that_started_nothing_is_not_released(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        (["{pbip}", "--canaries", "Orders"], "--canaries and --no-save need --refresh"),
-        (["{pbip}", "--no-save"], "--canaries and --no-save need --refresh"),
-        (["--check", "--refresh"], "--canaries and --no-save need --refresh"),
+        (["{pbip}", "--canaries", "Orders"], "need --refresh"),
+        (["{pbip}", "--no-save"], "need --refresh"),
+        (["{pbip}", "--verbose"], "--verbose need --refresh"),
+        (["--check", "--refresh"], "need --refresh"),
         (["--refresh"], "give either a .pbip path or --check"),
     ],
-    ids=["canaries", "no-save", "check", "no-path"],
+    ids=["canaries", "no-save", "verbose", "check", "no-path"],
 )
 def test_refresh_options_without_a_refresh_or_a_path_start_nothing(
     capsys: pytest.CaptureFixture[str], self_open, argv: list[str], message: str

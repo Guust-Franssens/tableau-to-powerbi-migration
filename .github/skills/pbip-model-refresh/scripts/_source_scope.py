@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Literal
 
 # Second connector argument key per admitted root; Oracle's second argument is a fixed option record.
 SECOND_KEY = {
@@ -29,10 +30,15 @@ _TOKEN = re.compile(
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_.]*)|(?P<p>[=,()\[\]{}])"
 )
 _TEMPLATE = "not the connector template"
+ScopeReason = Literal["unresolved_argument", "connector_options"]
 
 
 class SourceScopeError(ValueError):
     """The model or the expected-sources input is outside the automatic source scope."""
+
+    def __init__(self, *args: object, reason: ScopeReason | None = None) -> None:
+        super().__init__(*args)
+        self.reason = reason
 
 
 def tokenize(m_text: str) -> list[tuple[str, str]]:
@@ -116,6 +122,15 @@ def resolve_partition_identity(m_text: str, expressions: dict[str, str]) -> dict
         raise SourceScopeError(_TEMPLATE)
     if SECOND_KEY[connector] is not None:
         arguments.append(cursor.take("text id"))
+    if connector == "Snowflake.Databases" and cursor.skip("p", ","):
+        # Recognize only enough to explain the refusal. No third argument is admitted.
+        options = cursor.record("text bool id")
+        cursor.take("p", ")")
+        if not options.keys() <= {"Role", "Implementation"}:
+            raise SourceScopeError(_TEMPLATE)
+        raise SourceScopeError(
+            f"unsupported Snowflake.Databases options: {', '.join(options)}", reason="connector_options"
+        )
     cursor.take("p", ")")
     navigation: list[dict[str, str]] = []
     while cursor.skip("p", ","):
@@ -136,9 +151,9 @@ def resolve_partition_identity(m_text: str, expressions: dict[str, str]) -> dict
     if not 1 <= len(navigation) <= 3:
         raise SourceScopeError(_TEMPLATE)
     values = []
-    for kind, value in arguments:
+    for field, (kind, value) in zip(("server", SECOND_KEY[connector]), arguments):
         if kind == "id" and (value in bindings or value not in expressions):
-            raise SourceScopeError("argument is not a parameter")
+            raise SourceScopeError(f"unresolved {field} argument", reason="unresolved_argument")
         values.append(parameter_value(expressions[value]) if kind == "id" else value)
     identity: dict[str, object] = {"connector": connector, "server": values[0], "navigation": navigation}
     if SECOND_KEY[connector]:
@@ -202,7 +217,9 @@ def check_source_scope(
         try:
             parameter_value(text if isinstance(text, str) else "")
         except SourceScopeError as exc:
-            raise SourceScopeError(f"{name}: expression is not a literal parameter") from exc
+            raise SourceScopeError(
+                f"{name}: expression is not a literal parameter", reason="unresolved_argument"
+            ) from exc
     resolved: dict[str, dict[str, object]] = {}
     for table, kind, query in partitions:
         if kind == "Calculated":
@@ -212,7 +229,7 @@ def check_source_scope(
         try:
             resolved[table] = resolve_partition_identity(query, expressions)  # type: ignore[arg-type]
         except SourceScopeError as exc:
-            raise SourceScopeError(f"{table}: {exc}") from exc
+            raise SourceScopeError(f"{table}: {exc}", reason=exc.reason) from exc
     for canary in canaries:
         if canary not in resolved:
             raise SourceScopeError(f"{canary}: canary is not a connector table")

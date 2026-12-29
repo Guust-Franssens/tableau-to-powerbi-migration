@@ -129,6 +129,7 @@ RESULT_STATUSES = SUCCESS_STATUSES | {"partial", "failed", "empty"}
 NO_ORIGIN_NOTE = "no workbook of this LUID or name on the site - local-only input"
 INCOMPLETE_INVENTORY_NOTE = "workbook not found in the incomplete inventory page - origin cannot be established"
 INVENTORY_PAGE_SIZE = 1000
+INVENTORY_MAX_PAGES = 1000
 INVENTORY_MAX_COUNT = (1 << 63) - 1
 INVENTORY_ERROR_CODES = frozenset({"inventory-truncated", "inventory-cannot-establish"})
 INVENTORY_FACT_KEYS = frozenset(
@@ -447,7 +448,7 @@ class NullReporter:
         """Ignore whether the completed local pass is followed by live work."""
 
     def inventory_facts(self, facts: dict[str, int | None]) -> None:
-        """Ignore the parsed first page's numeric facts."""
+        """Ignore the inventory's numeric facts."""
 
     def inventory_failed(self) -> None:
         """Ignore the failed inventory operation; it produced no completeness facts."""
@@ -621,7 +622,7 @@ def _published_source(path: Path, raw: bytes | None) -> _PublishedSource:
 
 
 class InventoryCompleteness(NamedTuple):
-    """Numeric evidence from the same response as the cached first-page rows."""
+    """Numeric evidence for one REST page or an assembled workbook inventory."""
 
     status: Literal["complete", "truncated", "cannot_establish"]
     returned_count: int
@@ -629,10 +630,11 @@ class InventoryCompleteness(NamedTuple):
     page_size: int | None = None
     total_available: int | None = None
     invalid_fields: int = 0
+    pages_read: int | None = None
 
     def facts(self) -> dict[str, int | None]:
         """Keep malformed distinct from absent without copying the malformed response value."""
-        return {
+        facts = {
             "returned_count": self.returned_count,
             "requested_page_size": INVENTORY_PAGE_SIZE,
             "page_number": self.page_number,
@@ -640,6 +642,9 @@ class InventoryCompleteness(NamedTuple):
             "total_available": self.total_available,
             "invalid_fields": self.invalid_fields,
         }
+        if self.pages_read is not None:
+            facts["pages_read"] = self.pages_read
+        return facts
 
     def error(self) -> dict[str, Any] | None:
         """Only an incomplete inventory adds a finding; no copied response fields survive."""
@@ -686,6 +691,10 @@ def _inventory_completeness(returned_count: int, metadata: object) -> InventoryC
     return classify_inventory(page.facts())
 
 
+def _inventory_page_count(total: int) -> int:
+    return (total + INVENTORY_PAGE_SIZE - 1) // INVENTORY_PAGE_SIZE
+
+
 def classify_inventory(facts: dict[str, int | None]) -> InventoryCompleteness:
     """Classify parsed numeric facts; the supervisor calls this independently of the worker verdict."""
     page = InventoryCompleteness(
@@ -695,12 +704,22 @@ def classify_inventory(facts: dict[str, int | None]) -> InventoryCompleteness:
         facts["page_size"],
         facts["total_available"],
         facts["invalid_fields"],
+        facts.get("pages_read"),
     )
     # An independently valid total proves missing rows even when a sibling field is malformed.
     if page.total_available is not None and page.total_available > page.returned_count:
         return page._replace(status="truncated")
     if page.invalid_fields:
         return page
+    if "pages_read" in facts:
+        complete = (
+            isinstance(page.pages_read, int)
+            and 2 <= page.pages_read <= INVENTORY_MAX_PAGES
+            and page.pages_read == page.page_number == _inventory_page_count(page.returned_count)
+            and page.page_size == facts["requested_page_size"] == INVENTORY_PAGE_SIZE
+            and page.total_available == page.returned_count
+        )
+        return page._replace(status="complete") if complete else page
     if (
         page.returned_count > facts["requested_page_size"]
         or page.page_number not in (None, 1)
@@ -854,7 +873,7 @@ class TableauLookup:  # pylint: disable=too-many-instance-attributes
         return redact(text, self._pat[0], self._pat[1], self.token or "")
 
     def workbooks(self) -> list[dict[str, Any]]:
-        """The first inventory page, cached **once per run** with its completeness or failure.
+        """The initial workbook inventory, cached **once per run** with its completeness or failure.
 
         This is the legacy origin observation, not current published-association authority.
         Latching its failure also avoids repeating a dead initial listing for every input.
@@ -876,10 +895,42 @@ class TableauLookup:  # pylint: disable=too-many-instance-attributes
         return rows
 
     def _workbook_inventory(self) -> tuple[list[dict[str, Any]], InventoryCompleteness]:
+        """Follow only an explicitly paged listing; preserve ambiguous first-page diagnostics."""
+        seen: set[str] = set()
+        rows, first = self._workbook_page(1, seen)
+        total = first.total_available
+        if (
+            len(rows) != INVENTORY_PAGE_SIZE
+            or first.page_number != 1
+            or first.page_size != INVENTORY_PAGE_SIZE
+            or total is None
+            or total <= INVENTORY_PAGE_SIZE
+        ):
+            return rows, first
+
+        pages = _inventory_page_count(total)
+        if pages > INVENTORY_MAX_PAGES:
+            raise ValueError("workbook inventory exceeds page limit")
+        for number in range(2, pages + 1):
+            batch, page = self._workbook_page(number, seen)
+            if (
+                page.page_number != number
+                or page.page_size != INVENTORY_PAGE_SIZE
+                or page.total_available != total
+                or len(batch) != min(INVENTORY_PAGE_SIZE, total - len(rows))
+            ):
+                raise ValueError("inconsistent workbook inventory page")
+            rows.extend(batch)
+        assembled = first._replace(returned_count=len(rows), page_number=pages, pages_read=pages)
+        return rows, classify_inventory(assembled.facts())
+
+    def _workbook_page(self, number: int, seen: set[str]) -> tuple[list[dict[str, Any]], InventoryCompleteness]:
         if self.reporter.cancelled:
             raise RuntimeError(CANCELLED_CODE)
         status, payload = self._call(
-            "GET", f"/sites/{self.site_id}/workbooks?pageSize={INVENTORY_PAGE_SIZE}", accept="application/json"
+            "GET",
+            f"/sites/{self.site_id}/workbooks?pageSize={INVENTORY_PAGE_SIZE}&pageNumber={number}",
+            accept="application/json",
         )
         if status != 200:
             raise RuntimeError(f"listing workbooks failed: HTTP {status}")
@@ -890,6 +941,11 @@ class TableauLookup:  # pylint: disable=too-many-instance-attributes
         rows = ([rows] if rows else []) if isinstance(rows, dict) else rows
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("invalid workbook inventory rows")
+        for row in rows:
+            luid = row.get("id")
+            if not isinstance(luid, str) or not luid or luid != luid.strip() or luid.casefold() in seen:
+                raise ValueError("invalid or duplicate workbook inventory ID")
+            seen.add(luid.casefold())
         return rows, _inventory_completeness(len(rows), document.get("pagination", {}))
 
     def current_workbook(self, stem: str) -> dict | None:
@@ -1120,7 +1176,7 @@ class _WorkbookIndex:
 
     Buckets keep inventory order, so ``candidates[0]`` and ``same_name_count`` mean precisely what
     they meant when each rule was a separate scan of the whole list. The legacy origin inventory is
-    fetched once per run; published associations build a separate index over each input's fresh page.
+    fetched once per run; published associations build a separate index over each input's fresh listing.
 
     ⚠️ **Only a real string is a name.** An earlier revision of this index kept a malformed ``name``
     hashable by keying it on ``repr``, which invented identity out of nothing: a response whose
@@ -1287,6 +1343,13 @@ def published_remote_agrees(current: dict | None, local: dict, origin: dict) -> 
     return True
 
 
+def published_inventory_unavailable(source_match: str, current: dict | None) -> bool:
+    """Only an established initial match requires a fresh, complete workbook listing."""
+    return source_match != "unestablished" and (
+        current is None or classify_inventory(current["inventory"]).status != "complete"
+    )
+
+
 def published_workbook_agrees(current: dict | None, identity: dict) -> bool:
     """Fresh inventory must uniquely select the same workbook as the input-bound observation."""
     return (
@@ -1402,7 +1465,9 @@ def _published_rows(lookup: TableauLookup, dependencies: list[dict], confirmed: 
     return rows, evidence
 
 
-def _attach_published_dependencies(record: dict, lookup: TableauLookup, source: _PublishedSource, index: int) -> None:
+def _attach_published_dependencies(
+    record: dict, lookup: TableauLookup, source: _PublishedSource, index: int, errors: list[dict[str, Any]]
+) -> None:
     origin, local = record["origin"], record["input"]
     if (
         not source.dependencies
@@ -1414,6 +1479,8 @@ def _attach_published_dependencies(record: dict, lookup: TableauLookup, source: 
     source_match = _dependency_source_match(lookup, source, local, origin)
     identity = workbook_identity_checkpoint(source.path, origin["workbook_luid"])
     current_workbook = lookup.current_workbook(source.path.stem) if source_match != "unestablished" else None
+    if published_inventory_unavailable(source_match, current_workbook):
+        errors.append(_error("published-authority-unavailable", "lookup-origin"))
     confirmed = published_workbook_agrees(current_workbook, identity)
     rows, evidence = _published_rows(lookup, source.dependencies, confirmed)
     current_remote = lookup.current_content(origin["workbook_luid"]) if confirmed else None
@@ -1635,12 +1702,13 @@ def _attach_origin(
             lambda luid: lookup.reporter.workbook_identity(index, source, luid),
         )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        origin = None
+        record["origin"] = None
         record["lookup_error"] = _error("live-lookup-failed", "lookup-origin", exc)
         errors.append(record["lookup_error"])
+        return
     record["origin"] = origin
     if origin is not None:
-        _attach_published_dependencies(record, lookup, source, index)
+        _attach_published_dependencies(record, lookup, source, index, errors)
     if origin is None:
         completeness = lookup.inventory_completeness
         record["origin_note"] = (

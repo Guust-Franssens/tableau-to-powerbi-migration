@@ -10,10 +10,11 @@ import os
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Literal
 
-from _source_scope import SourceScopeError, check_source_scope, load_expected_sources
+from _source_scope import ScopeReason, SourceScopeError, check_source_scope, load_expected_sources
 from probe_desktop_query import BoundDesktop, bound_call, is_auto_date_table_name
 
 ACTION_SCRIPT = Path(__file__).resolve().with_name("_desktop_actions.ps1")
@@ -21,16 +22,32 @@ ACTION_CHILD_TIMEOUT_SECONDS = 20.0
 ACTION_CHILD_CLEANUP_SECONDS = 5.0
 
 
+class DirectQuery(Enum):
+    """Only these two mode observations may cross the held-binding read as refusal data."""
+
+    MODEL = "model default"
+    PARTITION = "partition"
+
+
 class DesktopActionError(RuntimeError):
     """The bounded UIA action could not establish its requested result."""
 
+    def __init__(self, *args: object, reason: ScopeReason | DirectQuery | None = None) -> None:
+        super().__init__(*args)
+        self.reason = reason
+
+
+def _direct_query_error(mode: DirectQuery) -> DesktopActionError:
+    return DesktopActionError(f"unsupported {mode.value} mode: DirectQuery", reason=mode)
+
 
 @dataclass(frozen=True, slots=True)
-class SourcePartition:
+class SourcePartition:  # pylint: disable=too-many-instance-attributes
     """One exact Import M source partition and its typed engine baseline."""
 
     catalogue: str
     table_id: int
+    table_name: str
     partition_id: int
     source_kind: str
     effective_mode: str
@@ -178,6 +195,8 @@ def _read_model_mode(connection) -> str:
     if len(rows) != 1:
         raise DesktopActionError("model default mode is missing or ambiguous")
     mode = _mode_name(rows[0][0])
+    if mode == "DirectQuery":
+        raise _direct_query_error(DirectQuery.MODEL)
     if mode != "Import":
         raise DesktopActionError("unsupported or unresolved model default mode")
     return mode
@@ -234,6 +253,8 @@ def _source_partition(
     effective_mode = table_mode if partition_mode == "Default" else partition_mode
     if effective_mode is None or effective_mode == "Unsupported":
         raise DesktopActionError("partition effective mode is unresolved")
+    if effective_mode == "DirectQuery":
+        raise _direct_query_error(DirectQuery.PARTITION)
     if effective_mode != "Import":
         raise DesktopActionError("unsupported partition mode")
     if table_mode not in (None, "Import"):
@@ -250,6 +271,7 @@ def _source_partition(
     return SourcePartition(
         catalogue=catalogue,
         table_id=table_id,
+        table_name=table_name,
         partition_id=partition_id,
         source_kind="M",
         effective_mode="Import",
@@ -276,10 +298,19 @@ def _snapshot_from_connection(connection, catalogue: str) -> PartitionSnapshot:
 def read_partition_snapshot(bound: BoundDesktop, *, timeout_seconds: float = 8.0) -> PartitionSnapshot:
     """Read a complete typed partition snapshot through the existing held-binding seam."""
 
-    def read(connection):
-        return _snapshot_from_connection(connection, bound.catalogue)
+    def read(connection) -> PartitionSnapshot | DirectQuery:
+        try:
+            return _snapshot_from_connection(connection, bound.catalogue)
+        except DesktopActionError as exc:
+            # bound_call scrubs exceptions. Return only a closed marker, subject to its second binding check.
+            if isinstance(exc.reason, DirectQuery):
+                return exc.reason
+            raise
 
-    return bound_call(bound, read, timeout_seconds=timeout_seconds)
+    result = bound_call(bound, read, timeout_seconds=timeout_seconds)
+    if isinstance(result, DirectQuery):
+        raise _direct_query_error(result)
+    return result
 
 
 def _scope_reads(connection) -> tuple[list[tuple[str, str, object]], dict[str, object]]:
@@ -310,7 +341,7 @@ def check_automatic_source_scope(
         partitions, expressions = bound_call(bound, _scope_reads, timeout_seconds=timeout_seconds)
         check_source_scope(partitions, expressions, expected, canaries)
     except (SourceScopeError, DesktopActionError) as exc:
-        raise DesktopActionError(f"automatic source scope: {exc}") from None
+        raise DesktopActionError(f"automatic source scope: {exc}", reason=exc.reason) from None
     except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         # A driver error may echo connection details, so only the failure class is reported.
         raise DesktopActionError("automatic source scope: metadata read failed") from None

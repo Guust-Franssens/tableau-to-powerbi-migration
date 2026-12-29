@@ -17,13 +17,21 @@ XML tree carrying no location, identity or secret element or attribute).
 | what | version | status |
 |---|---|---|
 | the measurements and the Desktop A/B below | canonical **2.368.0**, on **Windows** | ✅ measured locally |
-| the repository's **required** engine-integration job | pinned **2.356.0**, on **ubuntu-latest** | ⚠️ **whether this fixture reproduces there is UNVERIFIED** |
+| the repository's **required** engine-integration job | pinned **2.454.0** (rolled from 2.356.0 in #904), on **ubuntu-latest** | the engine-dependent assertions, including the offender identity, pass at 2.454.0 on Windows; this job is their Linux run |
 | scheduled / manual drift runs | current upstream `main`, on **ubuntu-latest** | not exercised here |
 
-This fixture PR deliberately does **not** roll the repository's pinned engine. The engine-dependent
+This fixture's own PR deliberately did **not** roll the repository's pinned engine (#904 rolled it later). The engine-dependent
 test is written to survive either: it asserts the **boundary** unconditionally, and asserts the
 **specific uncapped table-file offender** only at or above `2.368.0`, recording the observed version
 in both directions. `measure_repro.py` writes the observed `engine_version` into its JSON.
+
+On Windows, engines from 2.450.0 (still true on the pinned 2.454.0) can shorten the inner model
+folder and rebind the report when that alone clears the projected ceilings. At an actual 28-unit
+Windows root, the long archive emitted a 279-unit path on 2.356.0 and a 257-unit path with
+`model_folder_shortened` on 2.450.0. On a deeper root where shortening cannot clear the limits,
+the engine still emits the unshortened tree. The regression tests measure that unshortened layout
+separately from the compact binding, which they drive at a projected 24-unit root on any host.
+These are CLI emission results, not a new Desktop open/save test.
 
 ⚠️ **HOST provenance matters too, and one claim is host-scoped.** The emitted relative paths — and
 therefore every length, offender and ceiling verdict below — are host-independent, so those claims
