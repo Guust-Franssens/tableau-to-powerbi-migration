@@ -248,6 +248,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             child.add_argument("path", type=Path, help="a .pbip file, or the folder holding exactly one")
             child.add_argument("--canaries", nargs="*", help="tables that must return rows, one per live source")
             child.add_argument("--no-save", action="store_true", help="refresh in memory only; nothing is saved")
+            child.add_argument("--verbose", action="store_true", help="include raw Desktop observations on stderr")
         if command in {"doctor", "start", "assess"}:
             child.add_argument("--env", type=Path, help="selected environment file (default: toolkit .env)")
         if command == "start":
@@ -1394,6 +1395,8 @@ def refresh(args: argparse.Namespace, result: dict) -> int:
         command += ["--canaries", *args.canaries]
     if args.no_save:
         command.append("--no-save")
+    if args.verbose or args.json:
+        command.append("--verbose")
     code = subprocess.run(command, check=False).returncode
     result["delegated_exit_code"] = code
     result["status"] = "ok" if code == 0 else "cannot_establish" if code == 3 else "error"

@@ -76,8 +76,8 @@ Existing capture API callers are unchanged.
 ### One step: open, refresh, Save, close (#863)
 
 ```
-python scripts/open_desktop.py <pbip-or-folder> --refresh [--canaries <table> ...] [--no-save]
-t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--json]
+python scripts/open_desktop.py <pbip-or-folder> --refresh [--canaries <table> ...] [--no-save] [--verbose]
+t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
 ```
 
 For an operator who wants the whole sequence in one command. It opens the model in a NEW Desktop,
@@ -85,6 +85,10 @@ runs the default refresh on that PID, Saves, then closes that PID with its engin
 (`taskkill /T`), so an idle Desktop does not stay in RAM, apart from the cases below. The PID is printed at once, and the run streams
 `OPEN_DESKTOP:` and `REFRESH_STATUS` lines before the one `REFRESH:` verdict. The exit code is that
 verdict's: 0 OK, 1 data or persist failure, 2 refused or error, 3 a human is needed.
+
+Use `--verbose` for raw `DESKTOP_OBSERVATION` lines on stderr. `t2p refresh --json` keeps those
+diagnostics on stderr and the single JSON result on stdout. A `data present` probe found at least
+one row, not the table's total row count.
 
 - **The unsaved-changes flag is ignored here, and only here.** This run started that Desktop moments
   ago, so a dirty flag or Desktop's "files have changed" banner cannot be a human's work. Every
@@ -205,7 +209,8 @@ REFRESH_STATUS elapsed=<n>s phase=<invoke|refreshing|committed|canaries|saving|d
 REFRESH_SUMMARY total=<n>s refresh=<n>s canaries=<n>s save=<n>s|skipped
 ```
 
-`REFRESH_STATUS` prints on every change and at least every 30 s. `process_jobs` counts the engine's
+`REFRESH_STATUS` prints on observed changes and about every 10 s while waiting. A repeated status
+means the command is alive, not that the refresh advanced. Slow reads can delay it. `process_jobs` counts the engine's
 `DISCOVER_JOBS` rows whose `JOB_DESCRIPTION` is `Process` (measured: 4 to 0 during a long refresh
 while Desktop's untitled progress popup showed as `dialog=""`); `?` means unreadable, and `dialog=?` means the dialog check
 did not complete. There is no percentage and no ETA, and

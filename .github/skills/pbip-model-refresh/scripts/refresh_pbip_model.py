@@ -23,7 +23,7 @@ How it works
   run the canaries, then Desktop's own guarded Save, then print one `REFRESH:` verdict. `--no-save`
   skips Save only. A dialog stops the run for a human (`DIALOG_NEEDS_HUMAN`); on failure its Copy details
   link is collected automatically to stderr. No other prompt action is taken, and the verdict is unchanged.
-- Progress: `REFRESH_STATUS` lines stream on every field change and at least every 30 seconds, read
+- Progress: `REFRESH_STATUS` lines stream on field changes and about every 10 seconds while waiting, read
   from a separate ADOMD connection that stays readable while Desktop's refresh popup is up. Progress
   never decides the result. `REFRESH_SUMMARY` precedes the data verdict; on a refusal it follows the
   refusal line.
@@ -192,7 +192,7 @@ PERSIST_LOCK_TIMEOUT_SECONDS = 120.0
 # refreshes.
 REFRESH_ABSOLUTE_TIMEOUT_SECONDS = 3600.0
 REFRESH_CREDENTIAL_POLL_SECONDS = POLL_INTERVAL_SECONDS
-REFRESH_HEARTBEAT_SECONDS = 30.0
+REFRESH_HEARTBEAT_SECONDS = 10.0
 # After a UI Refresh completes or a UI Save returns, Desktop's own popup can linger briefly. The UI
 # route waits at most this long (inside the operation deadline) for READY before judging what is left.
 UI_SETTLE_SECONDS = 60.0

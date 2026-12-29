@@ -57,7 +57,10 @@ def _emit_data_verdict(
     persisted = cache is not None and after_stamp > before_stamp
 
     for table, rows in results:
-        print(f"  data   : {rows} row(s) in '{table}'")
+        if args.verify_only:
+            print(f"  data   : {rows} row(s) in '{table}'")
+        else:
+            print(f"  data   : '{table}' - {'data present' if rows > 0 else 'empty'}")
     # An external timestamp change is not evidence of an unrequested save by this invocation.
     if args.verify_only:
         print("  cache  : persistence not requested (--verify-only; no refresh or save was run)")
