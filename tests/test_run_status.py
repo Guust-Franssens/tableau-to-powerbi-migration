@@ -364,6 +364,118 @@ def test_workspace_refuses_invalid_planning_data(tmp_path: Path, filename: str, 
     assert result["assessment"]["assessment"] == "unrecognized"
 
 
+def _planning_run(tmp_path: Path) -> Path:
+    run = _assessment_run(tmp_path)
+    manifest = run / "run.json"
+    _write_json(manifest, {**json.loads(manifest.read_text(encoding="utf-8")), "assessment_html": False})
+    root = run / "assessment"
+    survey = json.loads((root / "estate_survey.json").read_text(encoding="utf-8"))
+    survey["workbooks"][0]["published_dependencies"] = [
+        {"datasource_name": "Shared", "luid": "ds-1", "status": "resolved"},
+        {"datasource_name": "Shared", "luid": "", "status": "ambiguous", "candidates": [{"luid": "ds-2"}]},
+    ]
+    _write_json(root / "estate_survey.json", survey)
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    assessment["workbooks"][0].update(
+        project="Finance",
+        project_luid="p1",
+        complexity_understated=1,
+        sheets=1,
+        subscriptions=0,
+        alerts=0,
+        custom_views=2,
+    )
+    _, assessment["dependencies"] = assess_estate._parse_dependencies(survey)
+    _write_json(root / "assessment.json", assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute(
+            "UPDATE workbook SET project='Finance', project_luid='p1', complexity_understated=1, "
+            "sheets=1, subscriptions=0, alerts=0, custom_views=2"
+        )
+        connection.execute("INSERT INTO project (luid, name, content_permissions) VALUES ('p1', 'Finance', 'Locked')")
+        connection.executemany("INSERT INTO datasource (luid, name) VALUES (?, 'Shared')", [("ds-1",), ("ds-2",)])
+        connection.executemany(
+            "INSERT INTO dependency VALUES "
+            "(:workbook_name, :workbook_luid, :datasource_name, :datasource_luid, :source)",
+            assessment["dependencies"],
+        )
+    return run
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "UPDATE workbook SET name='Other'",
+        "UPDATE workbook SET project='Other'",
+        "UPDATE workbook SET project_luid='p2'",
+        "UPDATE workbook SET complexity_understated=0",
+        "UPDATE workbook SET sheets=2",
+        "UPDATE workbook SET subscriptions=1",
+        "UPDATE workbook SET project=x'ff'",
+        "UPDATE workbook SET lods=-1",
+        "UPDATE datasource SET name=x'ff'",
+        "UPDATE project SET name=x'ff'",
+        "UPDATE assessment_run SET assessed_at=x'ff'",
+        "UPDATE dependency SET datasource_luid='ds-2' WHERE datasource_luid='ds-1'",
+    ],
+)
+def test_workspace_rejects_corrupt_planning_projection(tmp_path: Path, mutation: str) -> None:
+    run = _planning_run(tmp_path)
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.execute(mutation)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("filename", ["estate_survey.json", "assessment.json"])
+def test_workspace_compares_each_recorded_edge_by_luid(tmp_path: Path, filename: str) -> None:
+    run = _planning_run(tmp_path)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0
+    assert result["planning"]["unresolved"] == 1
+    assert [row["consumers"] for row in result["planning"]["datasources"]] == [["workbook-1"], []]
+    path = run / "assessment" / filename
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if filename == "estate_survey.json":
+        data["workbooks"][0]["published_dependencies"][0]["luid"] = "ds-2"
+    else:
+        data["dependencies"][0]["datasource_luid"] = "ds-2"
+    _write_json(path, data)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+
+
+@pytest.mark.parametrize("listing,score", [("structure", 1), ("subscriptions", 0), ("alerts", 1)])
+def test_secondary_listing_limits_planning_not_inventory(tmp_path: Path, listing: str, score: int) -> None:
+    run = _planning_run(tmp_path)
+    root = run / "assessment"
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    assessment["degraded"] = assessment["summary"]["degraded"] = True
+    assessment["listing_errors"] = [{"listing": listing, "severity": "secondary", "status": 503}]
+    assessment["workbooks"][0].update(complexity=score, sheets=score)
+    _write_json(root / "assessment.json", assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE assessment_run SET degraded=1, listing_errors=1")
+        connection.execute(
+            "INSERT INTO listing_error (listing, severity, status) VALUES (?, 'secondary', 503)", (listing,)
+        )
+        connection.execute("UPDATE workbook SET complexity=?, sheets=?", (score, score))
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0 and result["assessment"]["assessment"] == "established"
+    plan = result["planning"]
+    assert plan["tiers_provisional"] and plan["degraded_secondary"]
+    book = plan["workbooks"][0]
+    assert book["complexity"] == book["sheets"] == (1 if listing == "alerts" else None)
+    assert book["subscriptions"] == (None if listing == "subscriptions" else 0)
+    assert book["alerts"] == (None if listing == "alerts" else 0)
+    assert book["custom_views"] == 2
+    assert assessment_report.main(["--run", str(root)]) == 0
+    html = (root / "assessment-report.html").read_text(encoding="utf-8")
+    assert ("<td>unknown</td>" in html) == (book["complexity"] is None)
+
+
 @pytest.mark.parametrize("report_state", ["missing", "stale"])
 def test_assessment_report_missing_or_stale_is_unassessable(tmp_path: Path, report_state: str) -> None:
     run = _assessment_run(tmp_path, name=f"001-{report_state}")
@@ -373,7 +485,7 @@ def test_assessment_report_missing_or_stale_is_unassessable(tmp_path: Path, repo
     else:
         assessment_path = run / "assessment" / "assessment.json"
         assessment = json.loads(assessment_path.read_text(encoding="utf-8"))
-        assessment["workbooks"][0]["name"] = "changed"
+        assessment["iam_hard_cases"] = [{"case": "explicit_deny"}]
         _write_json(assessment_path, assessment)
 
     status, code = rs.build_status(run)

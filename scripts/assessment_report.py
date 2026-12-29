@@ -58,6 +58,22 @@ COLLECTOR_OUTCOMES = {
     "sign_in_failed": "cannot_establish",
 }
 WEIGHTS = {"sheets": 1.0, "dashboards": 2.0, "calcs": 1.0, "lods": 5.0, "table_calcs": 5.0}
+SIGNALS = ("subscriptions", "alerts", "custom_views")
+BOOK_FIELDS = (
+    "luid",
+    "name",
+    "project",
+    "project_luid",
+    "rank",
+    "views_lifetime",
+    "cumulative_share",
+    "tier",
+    "tier_reason",
+    "complexity",
+    "complexity_understated",
+    *WEIGHTS,
+    *SIGNALS,
+)
 
 
 class EvidenceError(ValueError):
@@ -261,6 +277,91 @@ def _collector(raw: bytes | None, *, degraded_primary: bool) -> dict[str, Any]: 
     return {**value, "rows": rows}
 
 
+def _valid_counts(row: dict[str, Any]) -> bool:
+    return all(
+        value is None or (isinstance(value, int) and not isinstance(value, bool) and value >= 0)
+        for value in (row.get(key) for key in (*WEIGHTS, *SIGNALS))
+    )
+
+
+def _listing_failures(rows: list[dict]) -> list[tuple[str, str]]:
+    if any(
+        not isinstance(row, dict)
+        or not isinstance(row.get("listing"), str)
+        or row.get("severity") not in ("primary", "secondary")
+        for row in rows
+    ):
+        raise EvidenceError("assessment_unrecognized")
+    return sorted((row["listing"], row["severity"]) for row in rows)
+
+
+def _validate_inventory(db: dict[str, Any], assessment: dict[str, Any]) -> None:
+    """SQLite column affinity alone does not guarantee JSON-safe display fields."""
+    if not isinstance(db["run"]["assessed_at"], str):
+        raise EvidenceError("assessment_unrecognized")
+    for row in db["projects"] + db["datasources"]:
+        if not isinstance(row["luid"], str) or not row["luid"] or not isinstance(row["name"], str):
+            raise EvidenceError("assessment_unrecognized")
+    for row in db["projects"]:
+        if not isinstance(row["content_permissions"], (str, type(None))):
+            raise EvidenceError("assessment_unrecognized")
+    failures = _listing_failures(db["listing_errors"])
+    if (
+        failures != _listing_failures(assessment["listing_errors"])
+        or bool(failures) != assessment["degraded"]
+        or any(severity == "primary" for _, severity in failures) != assessment["degraded_primary"]
+    ):
+        raise EvidenceError("assessment_unrecognized")
+    for row in db["workbooks"]:
+        if (
+            any(not isinstance(row[key], (str, type(None))) for key in ("project", "project_luid"))
+            or row["complexity_understated"] not in (0, 1, None)
+            or not isinstance(row["rank"], int)
+            or not isinstance(row["views_lifetime"], int)
+            or not _valid_counts(row)
+        ):
+            raise EvidenceError("assessment_unrecognized")
+
+
+def _resolved_edges(rows: Any) -> set[tuple[str, str]]:
+    if not isinstance(rows, list):
+        raise EvidenceError("assessment_unrecognized")
+    edges = set()
+    for row in rows:
+        if not isinstance(row, dict) or any(
+            not isinstance(row.get(key), (str, type(None))) for key in ("workbook_luid", "datasource_luid", "source")
+        ):
+            raise EvidenceError("assessment_unrecognized")
+        workbook, source = row.get("workbook_luid"), row.get("datasource_luid")
+        if workbook and source:
+            edges.add((workbook, source))
+    return edges
+
+
+def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], survey_books: list[dict]) -> None:
+    """Compare LUID pairs, never display names or the candidates of unresolved references."""
+    edges = _resolved_edges(db["dependencies"])
+    if "dependencies" in assessment and edges != _resolved_edges(assessment["dependencies"]):
+        raise EvidenceError("assessment_unrecognized")
+    # Historical surveys may omit per-workbook dependencies. An explicit [] is evidence.
+    recorded = set()
+    expected = set()
+    for book in survey_books:
+        if "published_dependencies" not in book:
+            continue
+        recorded.add(book["luid"])
+        dependencies = book["published_dependencies"]
+        if not isinstance(dependencies, list):
+            raise EvidenceError("survey_unrecognized")
+        for dep in dependencies:
+            if not isinstance(dep, dict) or not isinstance(dep.get("luid"), (str, type(None))):
+                raise EvidenceError("survey_unrecognized")
+            if dep.get("luid") and dep.get("status", "resolved") == "resolved":
+                expected.add((book["luid"], dep["luid"]))
+    if expected != {edge for edge in edges if edge[0] in recorded}:
+        raise EvidenceError("assessment_unrecognized")
+
+
 def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many-boolean-expressions
     directory: Path | str,
 ) -> dict[str, Any]:
@@ -318,6 +419,7 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         or not isinstance(row["name"], str)
         or not isinstance(row["rank"], int)
         or isinstance(row["rank"], bool)
+        or row["rank"] < 1
         or not isinstance(row["cumulative_share"], (int, float))
         or isinstance(row["cumulative_share"], bool)
         or not 0 <= row["cumulative_share"] <= 1
@@ -329,15 +431,17 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         or not isinstance(row["views_lifetime"], int)
         or isinstance(row["views_lifetime"], bool)
         or row["views_lifetime"] < 0
+        or not _valid_counts(row)
         for row in workbooks
     ):
         raise EvidenceError("assessment_unrecognized")
     db = _db_read(root / INPUTS[2])
+    _validate_inventory(db, assessment)
+    _reconcile_dependencies(db, assessment, survey_workbooks)
     degraded = bool(assessment["degraded_primary"])
     run = db["run"]
     assessment_by_luid = {row["luid"]: row for row in workbooks}
     database_by_luid = {row["luid"]: row for row in db["workbooks"]}
-    consumed_fields = ("rank", "cumulative_share", "tier", "tier_reason", "complexity", "views_lifetime")
     if run.get("degraded_primary") not in (0, 1) or run.get("degraded") not in (0, 1):
         raise EvidenceError("assessment_unrecognized")
     if (
@@ -346,9 +450,10 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         or len(assessment_by_luid) != len(workbooks)
         or set(assessment_by_luid) != set(database_by_luid)
         or any(
-            assessment_by_luid[luid][field] != database_by_luid[luid].get(field)
-            for luid in assessment_by_luid
-            for field in consumed_fields
+            row[field] != database_by_luid[row["luid"]][field]
+            for row in workbooks
+            for field in BOOK_FIELDS
+            if field in row
         )
         or bool(run.get("degraded_primary")) != degraded
         or bool(run.get("degraded")) != assessment["degraded"]
@@ -546,11 +651,25 @@ def _table(headers: tuple[str, ...], rows: list[tuple[Any, ...]], *, table_id: s
     return f"<table{ident}><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+def _planning_books(db: dict[str, Any]) -> list[dict]:
+    failed = {row["listing"] for row in db["listing_errors"]}
+    projected = []
+    for row in db["workbooks"]:
+        book = {key: row[key] for key in BOOK_FIELDS}
+        if "structure" in failed or (db["run"]["degraded"] and not book["complexity"]):
+            book.update(dict.fromkeys(("complexity", *WEIGHTS)))
+        for signal in failed.intersection(SIGNALS):
+            if not book[signal]:
+                book[signal] = None
+        projected.append(book)
+    return projected
+
+
 def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
     """Local display fields only. Never project whole source rows, account identities or URLs."""
     db = evidence["database"]
     collector = evidence["collector"]
-    books = db["workbooks"]  # Ordered by rank and LUID in the reader.
+    books = _planning_books(db)  # Ordered by rank and LUID in the reader.
     ids = {book["luid"] for book in books}
     consumers: dict[str, set[str]] = {row["luid"]: set() for row in db["datasources"] if row["luid"]}
     unresolved = 0
@@ -561,33 +680,15 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
         else:
             unresolved += 1
     available = collector["outcome"] == "available"
-    fields = (
-        "luid",
-        "name",
-        "project",
-        "project_luid",
-        "rank",
-        "views_lifetime",
-        "cumulative_share",
-        "tier",
-        "tier_reason",
-        "complexity",
-        "complexity_understated",
-        "sheets",
-        "dashboards",
-        "calcs",
-        "lods",
-        "table_calcs",
-        "subscriptions",
-        "alerts",
-        "custom_views",
-    )
+    degraded = bool(db["run"]["degraded"])
     return {
         "assessed_at": db["run"]["assessed_at"],
-        "degraded": bool(db["run"]["degraded"]),
+        "degraded": degraded,
+        "degraded_secondary": any(row["severity"] == "secondary" for row in db["listing_errors"]),
+        "tiers_provisional": degraded,
         "projects": len(db["projects"]),
         "published_views": len(db["views"]),
-        "workbooks": [{key: row[key] for key in fields} for row in books],
+        "workbooks": books,
         "coverage": {
             str(target): next((row["rank"] for row in books if row["cumulative_share"] >= target / 100), None)
             for target in (80, 99)
@@ -774,12 +875,12 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         (
             row.get("name"),
             row.get("views_lifetime"),
-            "unknown" if degraded and row.get("complexity") == 0 else row.get("complexity"),
+            "unknown" if row["complexity"] is None else row["complexity"],
             "yes" if row.get("complexity_understated") else "no",
         )
         for row in top
     ]
-    plot_rows = [row for row in workbooks if not (degraded and row.get("complexity") == 0)]
+    plot_rows = [row for row in workbooks if row["complexity"] is not None]
     max_views = max((row.get("views_lifetime") or 0 for row in plot_rows), default=1) or 1
     max_complexity = max((float(row.get("complexity") or 0) for row in plot_rows), default=1) or 1
     scatter_svg = (
@@ -832,7 +933,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
             row.get("name"),
             row.get("project"),
             row.get("views_lifetime"),
-            row.get("complexity"),
+            "unknown" if row["complexity"] is None else row["complexity"],
             row.get("tier"),
             row.get("tier_reason"),
         )
