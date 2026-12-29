@@ -607,7 +607,7 @@ def test_a_signature_naming_the_page_id_resolves_a_contested_name(tmp_path: Path
 
 
 def test_evidence_is_found_from_a_relative_target_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Kills: de-duplicating handover roots BEFORE resolving them."""
+    """Relative and absolute targets find the same page-parity evidence."""
     unit = tmp_path / "unit"
     _write_full_spec(unit, dashboards=[], worksheets=[("ws.a", "A"), ("ws.b", "B")])
     _write_report(unit, ["A"])
@@ -1957,8 +1957,10 @@ def test_scaffold_partitions_are_blockers_until_exempted(tmp_path: Path) -> None
     assert "blockers=" in rendered and "compromises=0" in rendered
 
 
-def test_scaffold_partitions_agree_with_read_handover_on_engine_slice(tmp_path: Path) -> None:
-    """Acceptance: the facade and read_handover unwrap the same engine-shaped slice."""
+def test_scaffold_partitions_agree_with_read_handover_on_engine_slice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relative and absolute targets count the engine handover scaffold once."""
     path = _write_handover(
         tmp_path,
         {
@@ -1979,10 +1981,14 @@ def test_scaffold_partitions_agree_with_read_handover_on_engine_slice(tmp_path: 
     report = cu.run_all(tmp_path, scope=cu.SCOPE_MODEL)
     scaffold = next(check for check in report["checks"] if check["id"] == "scaffold-partitions")
 
+    monkeypatch.chdir(tmp_path)
+    relative_scaffold = cu.check_scaffold_partitions(Path("."), cu.load_exemptions(Path(".")))
+
     assert status == read_handover.PARTITION_REVIEW_PRESENT
     assert len(rows) == 1
     assert scaffold["status"] == cu.STATUS_FINDINGS
     assert scaffold["unexempted_scaffolds"] == len(rows)
+    assert relative_scaffold["unexempted_scaffolds"] == len(rows)
 
 
 def test_scaffold_partitions_keep_good_slice_when_stray_json_is_unreadable(tmp_path: Path) -> None:
