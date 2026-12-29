@@ -74,18 +74,15 @@ def seal(package: Path, **manifest: Any) -> Path:
 
 
 def brief_text(unit: str, scope: str) -> str:
-    """An explicit strict policy, not legacy identity-only frontmatter."""
-    return (
-        f'+++\nschema = "phase1-start-ready/v1"\nunit = "{unit}"\nscope = "{scope}"\n'
-        'fallback_authorization = "stop"\n+++\n\nMigrate it.\n'
-    )
+    """The default generated policy."""
+    return numeric_brief_text(unit, scope, "none")
 
 
 def numeric_brief_text(unit: str, scope: str, numeric_obligation: str) -> str:
-    """Literal v2 commissioning text; existing fixtures deliberately remain v1."""
+    """Literal v3 text independent of the production renderer."""
     return (
-        f'+++\nschema = "phase1-start-ready/v2"\nunit = "{unit}"\nscope = "{scope}"\n'
-        f'fallback_authorization = "stop"\nnumeric_obligation = "{numeric_obligation}"\n+++\n\nMigrate it.\n'
+        f'+++\nschema = "phase1-start-ready/v3"\nunit = {json.dumps(unit, ensure_ascii=False)}\nscope = "{scope}"\n'
+        f'numeric_obligation = "{numeric_obligation}"\n+++\n'
     )
 
 
@@ -571,28 +568,21 @@ def test_the_verifier_returns_no_source_path_anywhere_in_its_result(tmp_path: Pa
     assert all(not path.startswith(("/", "\\")) and ":" not in path for row in result.roles for path in row.paths)
 
 
-@pytest.mark.parametrize("numeric_obligation", ["required"], ids=["v2-required"])
-def test_strict_brief_policy_is_frozen_and_nonserialized(tmp_path: Path, numeric_obligation: str | None) -> None:
-    package = datasource_package(tmp_path / "Provider")
-    if numeric_obligation is not None:
-        (package / "migration-brief.md").write_bytes(
-            numeric_brief_text(DS_UNIT, "model_only", numeric_obligation).encode("utf-8")
-        )
-        seal(package, **json.loads((package / "package-manifest.json").read_bytes()))
+@pytest.mark.parametrize("numeric_obligation", ["none", "required"])
+def test_strict_brief_policy_is_frozen_and_nonserialized(tmp_path: Path, numeric_obligation: str) -> None:
+    package = numeric_package(tmp_path / "Provider", numeric_obligation, "datasource")
     result = verify_one(package)
     assert result.is_start_ready, result.blockers
-    assert result.brief_policy == pri.BriefPolicy("model_only", "stop", numeric_obligation)
+    assert result.brief_policy == pri.BriefPolicy("model_only", numeric_obligation)
     assert result.brief_policy.numeric_obligation == numeric_obligation
-    assert pri.BriefPolicy("model_only", "stop").numeric_obligation is None
     assert "brief_policy" not in result.as_dict()
     with pytest.raises(AttributeError):
         result.brief_policy.requested_scope = "model_and_report"
     with pytest.raises(AttributeError):
         result.brief_policy.numeric_obligation = "none"
-    assert pri.brief_identity(brief_text(DS_UNIT, "model_only"), DS_UNIT, "model_only") == (None, False)
 
 
-@pytest.mark.parametrize(("newline", "numeric_obligation"), [("\n", "none"), ("\r\n", None)], ids=["lf-v2", "crlf-v1"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize(
     "boundary",
     [
@@ -611,18 +601,12 @@ def test_strict_brief_policy_is_frozen_and_nonserialized(tmp_path: Path, numeric
         "extra-suffix",
         "extra-prefix",
         "extra-space",
+        "extra-prose",
     ],
 )
-def test_frontmatter_requires_two_exact_boundary_lines(
-    tmp_path: Path, boundary: str, newline: str, numeric_obligation: str | None
-) -> None:
-    """Malformed explicit policy is not prose, and no malformed boundary can authorize a fallback."""
-    text = brief_text(DS_UNIT, "model_only").replace('"stop"', '"model_only_unvalidated"')
-    if numeric_obligation is not None:
-        text = numeric_brief_text(DS_UNIT, "model_only", numeric_obligation).replace(
-            '"stop"', '"model_only_unvalidated"'
-        )
-    lines = text.split("\n")
+def test_frontmatter_requires_two_exact_boundary_lines(tmp_path: Path, boundary: str, newline: str) -> None:
+    """The generated policy is the whole message, not one of several policy blocks."""
+    lines = brief_text(DS_UNIT, "model_only").split("\n")
     opening = {
         "opening-suffix": "+++not-a-delimiter",
         "opening-prefix": "not-a-delimiter+++",
@@ -642,17 +626,16 @@ def test_frontmatter_requires_two_exact_boundary_lines(
         "extra-suffix": "+++not-a-delimiter",
         "extra-prefix": "not-a-delimiter+++",
         "extra-space": " +++ ",
+        "extra-prose": "Migrate this instead.",
     }
     lines[0] = opening.get(boundary, lines[0])
-    closing_index = 5 if numeric_obligation is None else 6
+    closing_index = 5
     lines[closing_index] = closing.get(boundary, lines[closing_index])
     if boundary in extra:
         lines.append(extra[boundary])
     text = "\n".join(lines).replace("\n", newline)
     expected_code = None if boundary == "exact" else "brief_frontmatter_unparseable"
-    expected_policy = (
-        pri.BriefPolicy("model_only", "model_only_unvalidated", numeric_obligation) if boundary == "exact" else None
-    )
+    expected_policy = pri.BriefPolicy("model_only", "none") if boundary == "exact" else None
     assert pri.parse_brief_policy(text, DS_UNIT, "model_only") == (expected_code, expected_policy)
 
     package = datasource_package(tmp_path / "Provider")
@@ -668,20 +651,18 @@ def test_frontmatter_requires_two_exact_boundary_lines(
 @pytest.mark.parametrize(
     ("old", "new", "code"),
     [
-        ('fallback_authorization = "stop"', "fallback_authorization = 99", "brief_policy_invalid"),
-        ('fallback_authorization = "stop"', 'fallback_authorization = "continue"', "brief_policy_invalid"),
-        ('schema = "phase1-start-ready/v1"', 'schema = "phase1-start-ready/v2"', "brief_policy_invalid"),
-        ('scope = "model_only"\n', "", "brief_policy_invalid"),
+        ('schema = "phase1-start-ready/v3"', 'schema = "phase1-start-ready/v4"', "brief_repackage_required"),
+        ('scope = "model_only"\n', "", "brief_repackage_required"),
         ('scope = "model_only"', 'scope = "model_and_report"', "brief_scope_mismatch"),
         (f'unit = "{DS_UNIT}"', 'unit = "Other"', "brief_unit_mismatch"),
         (
-            'fallback_authorization = "stop"',
-            'fallback_authorization = "stop"\nextra = "canary"',
-            "brief_policy_invalid",
+            'numeric_obligation = "none"',
+            'numeric_obligation = "none"\nfallback_authorization = "stop"',
+            "brief_repackage_required",
         ),
         (
-            'fallback_authorization = "stop"',
-            'fallback_authorization = "stop"\nfallback_authorization = "stop"',
+            'numeric_obligation = "none"',
+            'numeric_obligation = "none"\nnumeric_obligation = "none"',
             "brief_frontmatter_unparseable",
         ),
     ],
@@ -695,42 +676,64 @@ def test_strict_policy_refuses_exact_invalid_field(tmp_path: Path, old: str, new
     result = verify_one(package)
     assert role(result, "migration_brief").code == code
     assert result.brief_policy is None
-    assert pri.brief_identity(text, DS_UNIT, "model_only") == (code, False)
+    assert pri.read_current_brief_policy(package) == (code, None)
 
 
-@pytest.mark.parametrize("variant", ["identity-only", "absent"])
-def test_missing_policy_never_infers_stop(tmp_path: Path, variant: str) -> None:
+@pytest.mark.parametrize("variant", ["identity-only", "absent", "empty", "prose", "v1", "v2"])
+def test_missing_or_legacy_policy_refuses_at_both_readers(tmp_path: Path, variant: str) -> None:
     package = datasource_package(tmp_path / "Provider")
     brief = package / "migration-brief.md"
     if variant == "absent":
         brief.unlink()
     else:
-        text = "Migrate it; a model-only fallback is probably fine."
-        if variant == "identity-only":
-            text = brief_text(DS_UNIT, "model_only").replace('fallback_authorization = "stop"\n', "")
-        _write(brief, text)
+        identity = f'unit = "{DS_UNIT}"\nscope = "model_only"\n'
+        legacy = identity + 'fallback_authorization = "stop"\n'
+        texts = {
+            "identity-only": f"+++\n{identity}+++\n",
+            "empty": "",
+            "prose": "Migrate it.",
+            "v1": f'+++\nschema = "phase1-start-ready/v1"\n{legacy}+++\n',
+            "v2": f'+++\nschema = "phase1-start-ready/v2"\n{legacy}numeric_obligation = "none"\n+++\n',
+        }
+        _write(brief, texts[variant])
     manifest = json.loads((package / "package-manifest.json").read_text(encoding="utf-8"))
     seal(package, **manifest)
     result = verify_one(package)
     assert result.brief_policy is None
-    assert "brief_policy_not_parsed" in result.authorized_limitations
-    assert result.is_start_ready is (variant != "absent")
+    assert not result.is_start_ready
+    code = "role_declaration_not_a_verified_file" if variant == "absent" else "brief_repackage_required"
+    assert role(result, "migration_brief").code == code
+    assert pri.read_current_brief_policy(package) == (code, None)
 
 
-@pytest.mark.parametrize("numeric_obligation", ["required"])
-@pytest.mark.parametrize("newline", ["\n"], ids=["lf"])
-@pytest.mark.parametrize(("shape", "unit", "scope"), [("consumer", WB_UNIT, "report_only_shared_model")])
-def test_current_v2_brief_uses_package_identity_and_topology(
-    tmp_path: Path, shape: str, unit: str, scope: str, numeric_obligation: str, newline: str
+@pytest.mark.parametrize("numeric_obligation", ["none", "required"])
+@pytest.mark.parametrize(
+    ("shape", "unit", "scope"),
+    [
+        ("consumer", WB_UNIT, "report_only_shared_model"),
+        ("workbook", WB_UNIT, "model_and_report"),
+        ("datasource", DS_UNIT, "model_only"),
+    ],
+)
+def test_current_v3_brief_uses_package_identity_and_topology(
+    tmp_path: Path, shape: str, unit: str, scope: str, numeric_obligation: str
 ) -> None:
     package = numeric_package(tmp_path / "Folder_Is_Not_Identity", numeric_obligation, shape)
-    raw = numeric_brief_text(unit, scope, numeric_obligation).replace("\n", newline).encode("utf-8")
-    (package / "migration-brief.md").write_bytes(raw)
-    seal(package, **json.loads((package / "package-manifest.json").read_bytes()))
-    expected = pri.BriefPolicy(scope, "stop", numeric_obligation)
+    raw = pri.render_brief(unit, scope, numeric_obligation)
+    expected = pri.BriefPolicy(scope, numeric_obligation)
     assert pri.parse_brief_policy(raw.decode("utf-8"), unit, scope) == (None, expected)
     assert pri.read_current_brief_policy(package) == (None, expected)
     assert (package / "migration-brief.md").read_bytes() == raw
+
+
+def test_brief_renderer_escapes_quotes_and_preserves_unicode_as_utf8() -> None:
+    unit = 'Café "雪"'
+    raw = pri.render_brief(unit, "model_and_report", "none")
+    assert raw == brief_text(unit, "model_and_report").encode("utf-8")
+    assert pri.parse_brief_policy(raw.decode("utf-8"), unit, "model_and_report") == (
+        None,
+        pri.BriefPolicy("model_and_report", "none"),
+    )
 
 
 @pytest.mark.parametrize(
@@ -738,16 +741,15 @@ def test_current_v2_brief_uses_package_identity_and_topology(
     [
         ('numeric_obligation = "none"', 'numeric_obligation = "skip"', "brief_policy_invalid"),
         ('numeric_obligation = "none"', 'numeric_obligation = {value = "none"}', "brief_policy_invalid"),
-        ('numeric_obligation = "none"', 'numeric_obligation = "none"\nextra = "none"', "brief_policy_invalid"),
+        ('numeric_obligation = "none"', 'numeric_obligation = "none"\nextra = "none"', "brief_repackage_required"),
         ('numeric_obligation = "none"', "numeric_obligation =", "brief_frontmatter_unparseable"),
-        ('fallback_authorization = "stop"', 'fallback_authorization = "skip"', "brief_policy_invalid"),
-        ('scope = "model_and_report"\n', "", "brief_policy_invalid"),
+        ('numeric_obligation = "none"', "", "brief_repackage_required"),
+        ('scope = "model_and_report"\n', "", "brief_repackage_required"),
     ],
 )
-def test_v2_invalid_policy_never_falls_back_to_prose(tmp_path: Path, old: str, new: str, code: str) -> None:
+def test_v3_invalid_policy_never_supplies_a_default(tmp_path: Path, old: str, new: str, code: str) -> None:
     package = numeric_package(tmp_path / "Unit")
     text = numeric_brief_text(WB_UNIT, "model_and_report", "none").replace(old, new)
-    text += '\nLegacy prose says numeric_obligation = "none"; this grants nothing.\n'
     assert pri.parse_brief_policy(text, WB_UNIT, "model_and_report") == (code, None)
     (package / "migration-brief.md").write_bytes(text.encode("utf-8"))
     seal(package, **json.loads((package / "package-manifest.json").read_bytes()))
@@ -779,7 +781,7 @@ def test_current_brief_requires_declared_role_digest_and_matching_held_bytes(
     tmp_path: Path, change: str, code: str
 ) -> None:
     package = numeric_package(tmp_path / "Unit")
-    expected = (None, pri.BriefPolicy("model_and_report", "stop", "none"))
+    expected = (None, pri.BriefPolicy("model_and_report", "none"))
     assert pri.read_current_brief_policy(package) == expected
     manifest_path = package / "package-manifest.json"
     manifest = json.loads(manifest_path.read_bytes())
@@ -920,7 +922,7 @@ def test_current_brief_reads_held_bytes_once_without_whole_package_s1(
     monkeypatch.setattr(pri, "verify_s1", forbidden)
     monkeypatch.setattr(pri.pfs, "verify_package", forbidden)
     monkeypatch.setattr(pri.pfs, "_hash_file", forbidden)
-    assert pri.read_current_brief_policy(package) == (None, pri.BriefPolicy("model_and_report", "stop", "none"))
+    assert pri.read_current_brief_policy(package) == (None, pri.BriefPolicy("model_and_report", "none"))
     assert parsed == [(expected.decode("utf-8"), WB_UNIT, "model_and_report")]
     assert sorted(path.name for path in opened) == [
         "migration-brief.md",
@@ -1529,16 +1531,7 @@ def test_current_working_module_cannot_remint_reconstructed_or_upgraded_handoffs
     assert handoff.stored_data_access.to_json() == blocked
     values = {item.name: getattr(handoff, item.name) for item in fields(handoff) if item.init}
     if change == "assessment":
-        values["stored_data_access"] = pri.parse_data_access(
-            json.dumps(
-                {
-                    **_W_LOCAL,
-                    "state": "live_data_ok",
-                    "source_keys": [_W_LIVE_KEY],
-                    "codes": ["probe-cleared", "probe-data-ok"],
-                }
-            )
-        )
+        values["stored_data_access"] = pri.parse_data_access(json.dumps(_W_LOCAL))
         assert values["stored_data_access"].max_phase2_claim == "data_validated"
     elif change == "facts":
         values["facts"] = handoff.facts._replace(live_source_keys=())
@@ -1740,7 +1733,7 @@ def test_current_working_root_and_revision_grafts_refuse_but_fresh_transfers_are
     with pytest.raises(AttributeError):
         handoff.facts.live_source_keys = (_W_OTHER_KEY,)
     with pytest.raises(AttributeError):
-        handoff.stored_data_access.max_phase2_claim = "structural_only"
+        handoff.stored_data_access.max_phase2_claim = "none"
 
 
 @pytest.mark.parametrize("suffix", [".report", ".semanticmodel"])

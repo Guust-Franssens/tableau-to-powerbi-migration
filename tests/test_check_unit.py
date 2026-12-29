@@ -4427,7 +4427,7 @@ R2_DISCLAIMER = (
     "under the documented Phase-2 evidence contract. This checker does not authenticate the token's producer "
     "or establish that this is the latest snapshot ever produced."
 )
-R2_WAIVER = "Exact Tableau-versus-Power-BI numeric comparison was not performed because the commissioned brief explicitly waived it."
+R2_NUMERIC_DISCLOSURE = "Numbers were not compared with Tableau."
 R2_MODEL = "fabric/Book.SemanticModel"
 R2_REPORT = "fabric/Book.Report"
 R2_TABLE = f"{R2_MODEL}/definition/tables/Sales.tmdl"
@@ -4497,7 +4497,7 @@ def _r2_package(root: Path, *, numeric: str = "none") -> Path:
         "data-access.json",
         {
             "schema": "phase1-data-access/v1",
-            "state": "live_data_ok",
+            "state": "live_unproven",
             "source_keys": [
                 "source-key:"
                 + hashlib.sha256(
@@ -4516,10 +4516,10 @@ def _r2_package(root: Path, *, numeric: str = "none") -> Path:
             ],
             "provider_unit": None,
             "provider_state": None,
-            "validation": "validated",
+            "validation": "unvalidated",
             "effective_scope": "model_and_report",
             "max_phase2_claim": "data_validated",
-            "codes": ["probe-cleared", "probe-data-ok"],
+            "codes": ["live-unproven"],
         },
     )
     _r2_put(
@@ -4549,8 +4549,8 @@ def _r2_package(root: Path, *, numeric: str = "none") -> Path:
         package,
         "migration-brief.md",
         (
-            '+++\nschema = "phase1-start-ready/v2"\nunit = "Book"\nscope = "model_and_report"\n'
-            f'fallback_authorization = "stop"\nnumeric_obligation = "{numeric}"\n+++\n'
+            '+++\nschema = "phase1-start-ready/v3"\nunit = "Book"\nscope = "model_and_report"\n'
+            f'numeric_obligation = "{numeric}"\n+++\n'
         ).encode(),
     )
     _r2_put(package, "fabric/Book.pbip", {"version": "1.0", "artifacts": [{"report": {"path": "Book.Report"}}]})
@@ -4921,8 +4921,11 @@ def test_r2_complete_reaches_every_gate_with_exact_pin_and_no_numeric_csv(
     assert code == 0, cu.render(report)
     assert report["status"] == "COMPLETE" and _r2_check(report, "finalized")["status"] == "PASS"
     text = capsys.readouterr().out
-    assert R2_DISCLAIMER in text and R2_WAIVER in text
-    assert R2_DISCLAIMER in json.dumps(report) and R2_WAIVER in json.dumps(report)
+    numeric = _r2_check(report, "numeric-obligation")
+    assert numeric["code"] == "numbers_not_compared" and numeric["numeric_obligation"] == "none"
+    assert numeric["numeric_evidence"] == "unestablished" and R2_NUMERIC_DISCLOSURE in numeric["detail"]
+    assert R2_DISCLAIMER in text and R2_NUMERIC_DISCLOSURE in text and "numbers_not_compared" in text
+    assert R2_DISCLAIMER in json.dumps(report) and "waiv" not in (text + json.dumps(report)).lower()
     assert {gate.check_id for gate in ORIGINAL_GATES} <= {row["id"] for row in report["checks"]}
     assert all(row["status"] == "PASS" for row in report["checks"])
     coverage = _r2_check(report, "oracle-coverage")
@@ -4964,11 +4967,11 @@ def test_r2_numeric_authority_does_not_erase_raw_coverage(
     for field in ("numeric_present", "numeric_missing", "rows"):
         assert coverage[field] == raw[field] and type(coverage[field]) is type(raw[field])
     assert ("CANNOT_ESTABLISH(NUMERIC)" in cu.render(report)) == (numeric == "required")
-    assert (R2_WAIVER in cu.render(report)) == (numeric == "none")
+    assert (R2_NUMERIC_DISCLOSURE in cu.render(report)) == (numeric == "none")
 
 
 @pytest.mark.parametrize("empty_refusal_diagnostic", [False, True], ids=["production-envelope", "empty-diagnostic"])
-def test_r2_numeric_waiver_never_clears_zero_page_oracle(
+def test_r2_default_numeric_scope_never_clears_zero_page_oracle(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     r2_gate_runtime: list,
@@ -5019,8 +5022,8 @@ def test_r2_numeric_waiver_never_clears_zero_page_oracle(
     assert code == 2 and cli_report == report
     assert report["status"] == "NOT_CHECKED" and report["exit_code"] == 2
     coverage = _r2_check(report, "oracle-coverage")
-    assert coverage["status"] == "NOT_CHECKED", "a numeric waiver cannot clear an empty oracle denominator"
-    assert {key: coverage[key] for key in raw} == raw, "waiving numeric comparison must preserve raw oracle facts"
+    assert coverage["status"] == "NOT_CHECKED", "default numeric scope cannot clear an empty oracle denominator"
+    assert {key: coverage[key] for key in raw} == raw, "numeric scope must preserve raw oracle facts"
     assert len(observed) == 3 and all(row == raw for row in observed)
     assert _r2_check(report, "visual-comparison-done")["code"] == "visual_comparison_not_pass"
     final_row = _r2_check(report, "finalized")
@@ -5036,7 +5039,7 @@ def test_r2_numeric_waiver_never_clears_zero_page_oracle(
     assert before == {path.relative_to(package): path.read_bytes() for path in package.rglob("*") if path.is_file()}
 
 
-# One case per guard in check_unit's waiver: field presence, exact int/list types (bool is not int),
+# One case per numeric coverage guard: field presence, exact int/list types (bool is not int),
 # the denominator identities, the positive-visual condition, the empty-list conditions and status.
 @pytest.mark.parametrize(
     "field,value",
@@ -5063,10 +5066,10 @@ def test_r2_numeric_waiver_never_clears_zero_page_oracle(
         ("status", "ERROR"),
     ],
 )
-def test_r2_numeric_waiver_requires_measured_visual_coverage(
+def test_r2_default_numeric_scope_requires_measured_visual_coverage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, field: str, value: object
 ) -> None:
-    """The exact-H CLI cannot waive a malformed measured row; inspect raw types before JSON encoding."""
+    """The exact-H CLI cannot clear a malformed measured row; inspect raw types before JSON encoding."""
     package = _r2_package(tmp_path)
     token, _, _ = _r2_seal(package, monkeypatch)
     coverage = cu.check_oracle_coverage
@@ -5098,7 +5101,7 @@ def test_r2_numeric_waiver_requires_measured_visual_coverage(
     report = json.loads(output.read_bytes())
     assert len(returned) == 1
     row = returned[0]
-    assert row["status"] == (value if field == "status" else "NOT_CHECKED"), "only measured numeric gaps may be waived"
+    assert row["status"] == (value if field == "status" else "NOT_CHECKED"), "only measured numeric gaps may pass"
     assert len(observed) == 1 and {key: row[key] for key in observed[0]} == observed[0]
     assert all(type(row[key]) is type(observed[0][key]) for key in observed[0]), "do not normalize raw coverage types"
     assert _r2_check(report, "oracle-coverage") == json.loads(json.dumps(row))
@@ -5116,7 +5119,7 @@ def test_r2_numeric_waiver_requires_measured_visual_coverage(
     assert "AMO-boundary" in r2_gate_runtime
 
 
-def test_r2_numeric_waiver_rejects_negative_count_with_coherent_total(
+def test_r2_default_numeric_scope_rejects_negative_count_with_coherent_total(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
 ) -> None:
     """A coherent sum must not mask the independently required nonnegative numeric count."""
@@ -5139,7 +5142,7 @@ def test_r2_numeric_waiver_rejects_negative_count_with_coherent_total(
     report = json.loads(output.read_bytes())
     row = _r2_check(report, "oracle-coverage")
     assert row["numeric_present"] + len(row["numeric_missing"]) == row["pages"] == len(row["rows"]) == 1
-    assert row["status"] == "NOT_CHECKED", "a coherent sum must never waive a negative numeric count"
+    assert row["status"] == "NOT_CHECKED", "a coherent sum must never mask a negative numeric count"
     assert len(observed) == 1 and {key: row[key] for key in observed[0]} == observed[0]
     assert code == report["exit_code"] == 2 and report["status"] == "NOT_CHECKED"
     final_row = _r2_check(report, "finalized")
@@ -5228,9 +5231,7 @@ def test_r2_reference_override_retains_safe_numeric_obligation(
         ]
         assert (final_row["stage"], final_row["code"]) == ("REFERENCE", "external_evidence_override_not_supported")
         assert row["numeric_obligation"] == numeric
-        assert row["code"] == (
-            "numeric_required_unsupported" if numeric == "required" else "numeric_waiver_not_applied"
-        )
+        assert row["code"] == ("numeric_required_unsupported" if numeric == "required" else "numbers_not_compared")
     else:
         if brief == "malformed":
             assert [check["id"] for check in report["checks"]] == ["numeric-obligation", "finalized"]
@@ -5256,7 +5257,8 @@ def test_r2_reference_override_retains_safe_numeric_obligation(
     assert final_row["status"] == "NOT_CHECKED"
     assert "CANNOT_ESTABLISH(NUMERIC)" in text and "Phase-2 COMPLETE was not established." in text
     assert "CANNOT_ESTABLISH(NUMERIC)" in json.dumps(report)
-    assert R2_DISCLAIMER not in text and R2_WAIVER not in text
+    assert R2_DISCLAIMER not in text
+    assert (R2_NUMERIC_DISCLOSURE in text) == (brief == "current" and numeric == "none")
 
 
 @pytest.mark.parametrize("scope", ["model", "report", "integration"])
@@ -5268,7 +5270,7 @@ def test_r2_layer_scopes_never_claim_complete(
     report = cu.run_all(package, scope=scope, receipt_sha256=token)
     assert report["status"] != "COMPLETE"
     assert "finalized" in report["omitted_checks"]
-    assert R2_DISCLAIMER not in cu.render(report) and R2_WAIVER not in cu.render(report)
+    assert R2_DISCLAIMER not in cu.render(report) and R2_NUMERIC_DISCLOSURE not in cu.render(report)
 
 
 @pytest.mark.parametrize("category", ["file_ok", "remote_import", "inline"])
@@ -5437,6 +5439,7 @@ def test_r2_loose_iteration_files_never_gain_wildcard_admission(
     [
         "required",
         "v1",
+        "v2",
         "plain",
         "missing-field",
         "malformed",
@@ -5455,8 +5458,11 @@ def test_r2_current_brief_is_the_only_numeric_authority(
     original = (package / "migration-brief.md").read_text()
     variants = {
         "required": original.replace('"none"', '"required"'),
-        "v1": original.replace("/v2", "/v1").replace('numeric_obligation = "none"\n', ""),
-        "plain": "Numeric comparison waived in prose only.\n",
+        "v1": original.replace("/v3", "/v1").replace('numeric_obligation = "none"', 'fallback_authorization = "stop"'),
+        "v2": original.replace("/v3", "/v2").replace(
+            "numeric_obligation", 'fallback_authorization = "stop"\nnumeric_obligation'
+        ),
+        "plain": "Skip comparison.\n",
         "missing-field": original.replace('numeric_obligation = "none"\n', ""),
         "malformed": original.replace('"none"', '"none'),
         "duplicate": original.replace(
@@ -5481,9 +5487,28 @@ def test_r2_current_brief_is_the_only_numeric_authority(
     assert "CANNOT_ESTABLISH(NUMERIC)" in cu.render(report) and "Phase-2 COMPLETE was not established." in cu.render(
         report
     )
-    assert R2_DISCLAIMER not in cu.render(report) and R2_WAIVER not in cu.render(report)
+    assert R2_DISCLAIMER not in cu.render(report) and R2_NUMERIC_DISCLOSURE not in cu.render(report)
+    if change in ("v1", "v2", "plain", "missing-field"):
+        assert row["code"] == "brief_repackage_required"
+        assert "Repackage" in cu.render(report) and "fresh certification" in row["detail"]
     if change != "required":
         assert not r2_gate_runtime
+
+
+def test_replacing_required_brief_and_manifest_cannot_reuse_a_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    """A resealed, otherwise valid policy cannot lower the old receipt's obligation."""
+    package = _r2_package(tmp_path, numeric="required")
+    token, _, _ = _r2_seal(package, monkeypatch)
+    path = package / "migration-brief.md"
+    path.write_bytes(path.read_bytes().replace(b'"required"', b'"none"'))
+    _r2_declare(package, path.name)
+    assert cu.roles.read_current_brief_policy(package) == (None, cu.roles.BriefPolicy("model_and_report", "none"))
+    report = cu.run_all(package, receipt_sha256=token)
+    assert report["exit_code"] == 2 and r2_gate_runtime == []
+    assert _r2_check(report, "finalized")["code"] == "GENERATED_CHANGED"
+    assert R2_NUMERIC_DISCLOSURE not in cu.render(report)
 
 
 def test_r2_numeric_csv_presence_never_overrides_required_brief(
@@ -5536,7 +5561,7 @@ def test_r2_neutral_a1_observations_do_not_mean_positive_data(
     assert _r2_check(report, "finalized")["status"] == "NOT_CHECKED"
 
 
-@pytest.mark.parametrize("state", ["blocked", "cannot_establish", "authorized_model_only", "wrong-source"])
+@pytest.mark.parametrize("state", ["blocked", "cannot_establish", "wrong-source"])
 def test_r2_canonical_data_reconciliation_preserves_negative_state_and_ceiling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, state: str
 ) -> None:
@@ -5544,14 +5569,6 @@ def test_r2_canonical_data_reconciliation_preserves_negative_state_and_ceiling(
     projection = json.loads((package / "data-access.json").read_bytes())
     if state == "wrong-source":
         projection["source_keys"] = ["source-key:e625ce798a6d19bb"]
-    elif state == "authorized_model_only":
-        projection.update(
-            state=state,
-            validation="unvalidated",
-            effective_scope="model_only",
-            max_phase2_claim="structural_only",
-            codes=["brief-model-only", "human-authorize"],
-        )
     else:
         projection.update(
             state=state,
@@ -5571,23 +5588,55 @@ def test_r2_canonical_data_reconciliation_preserves_negative_state_and_ceiling(
     if state in ("blocked", "cannot_establish"):
         assert assessed == projection
     else:
-        assert assessed["codes"] == ["source-key-set-changed" if state == "wrong-source" else "authorization-mismatch"]
+        assert assessed["codes"] == ["source-key-set-changed"]
         assert assessed["max_phase2_claim"] == "none"
 
 
-@pytest.mark.parametrize("state", ["live_unproven", "live_data_ok"])
+@pytest.mark.parametrize("state", ["live_data_ok", "authorized_model_only"])
+def test_retired_data_states_do_not_reach_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, state: str
+) -> None:
+    """Retired projections cannot reach native checks even with positive observations."""
+    package = _r2_package(tmp_path)
+    projection = json.loads((package / "data-access.json").read_bytes())
+    if state == "live_data_ok":
+        projection.update(state=state, validation="validated", codes=["probe-cleared", "probe-data-ok"])
+    else:
+        projection.update(
+            state=state, effective_scope="model_only", max_phase2_claim="structural_only", codes=["brief-model-only"]
+        )
+    _r2_put(package, "data-access.json", projection)
+    _r2_declare(package, "data-access.json")
+    token, _, _ = _r2_seal(package, monkeypatch)
+    report = cu.run_all(package, receipt_sha256=token)
+    assert report["exit_code"] == 2 and r2_gate_runtime == []
+    assert _r2_check(report, "current-source-data")["code"] == "projection-invalid"
+    assert "Repackage" in cu.render(report)
+
+
+def test_closing_gate_refuses_a_retired_live_claim_even_if_reconciler_returns_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    """The independent closing decision must not trust a legacy validated state."""
+    package = _r2_package(tmp_path)
+    token, _, _ = _r2_seal(package, monkeypatch)
+
+    def retired(stored, *_args, **_kwargs):
+        return stored._replace(state="live_data_ok", validation="validated")
+
+    monkeypatch.setattr(cu.package_data_access, "reconcile_package_data_access", retired)
+    report = cu.run_all(package, receipt_sha256=token)
+    assert report["exit_code"] == 2 and not r2_gate_runtime
+    assert _r2_check(report, "current-source-data")["code"] == "data_access_not_validated"
+
+
 @pytest.mark.parametrize("evidence", ["pass", "zero", "no-canaries", "refresh"])
 def test_r2_live_source_data_is_proven_only_by_this_runs_data_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, state: str, evidence: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, evidence: str
 ) -> None:
     """`live_unproven` earns current-source-data only through the same run's data-evidence PASS."""
     package = _r2_package(tmp_path)
     _r2_expand_report(package)
-    if state == "live_unproven":
-        projection = json.loads((package / "data-access.json").read_bytes())
-        projection.update(state=state, validation="unvalidated", codes=["live-unproven"])
-        _r2_put(package, "data-access.json", projection)
-        _r2_declare(package, "data-access.json")
     requests = {"refresh": True, "persist": True, "canaries": () if evidence == "no-canaries" else ("Sales",)}
     token, _, _ = _r2_seal(
         package,
@@ -5598,10 +5647,8 @@ def test_r2_live_source_data_is_proven_only_by_this_runs_data_evidence(
     )
     report = cu.run_all(package, receipt_sha256=token)
     current = _r2_check(report, "current-source-data")
-    assert current["assessment"]["state"] == state
-    if state == "live_data_ok":
-        assert (current["status"], current["code"]) == ("PASS", "current_data_validated"), "legacy meaning unchanged"
-    elif evidence == "pass":
+    assert current["assessment"]["state"] == "live_unproven"
+    if evidence == "pass":
         assert (current["status"], current["code"]) == ("PASS", "current_data_proved_by_evidence")
         assert _r2_check(report, "data-evidence")["status"] == "PASS"
     else:
