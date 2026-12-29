@@ -87,14 +87,18 @@ class Inventory:
         self.rows.extend(batch)
         return metadata
 
-    def finish(self, total: int, size: int, *, total_only: bool = False) -> None:
-        """Continue only a full first page, requiring exact coverage and stable page metadata."""
+    def finish(self, total: int, size: int, first: Pagination | None = None) -> None:
+        """Continue only a full first page, requiring exact coverage and stable page metadata.
+
+        Later pages must repeat the first page's shape, so a total-only survey never gains a size mid-listing.
+        """
+        first = first or Pagination(1, size, total, 0)
         pages = (total + size - 1) // size
         if pages > INVENTORY_MAX_PAGES:
             raise ValueError("inventory exceeds page limit")
         for self.number in range(2, pages + 1):
             batch, metadata = self._page()
-            expected = Pagination(None, None, total, 0) if total_only else Pagination(self.number, size, total, 0)
+            expected = first._replace(number=self.number) if first.number is not None else first
             if pagination(metadata) != expected or len(batch) != min(size, total - len(self.rows)):
                 raise ValueError("inconsistent inventory page")
             self.rows.extend(batch)
@@ -106,12 +110,14 @@ class Inventory:
         size = INVENTORY_PAGE_SIZE if page.size is None else page.size
         if page.invalid or page.number not in (None, 1) or not 0 < size <= INVENTORY_PAGE_SIZE or count > size:
             raise ValueError("invalid inventory pagination")
+        if page.number is not None and page.size is None and page.total is None:
+            raise ValueError("unprovable inventory pagination")
         if page.total == count or (page.total is None and count < size):
             return self.rows
         if page.total is None or page.total < count or not count:
             raise ValueError("incomplete inventory")
-        total_only = allow_implicit_size and page.number is None and page.size is None
+        total_only = allow_implicit_size and page.size is None
         if not total_only and (page.number != 1 or page.size != count):
             raise ValueError("incomplete first inventory page")
-        self.finish(page.total, count, total_only=total_only)
+        self.finish(page.total, count, page)
         return self.rows

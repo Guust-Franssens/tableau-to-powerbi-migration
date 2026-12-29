@@ -143,11 +143,52 @@ def test_assessment_reports_short_or_over_bound_listing(survey: assess_estate.Si
     ]
 
 
-def test_assessment_follows_total_only_pages(survey: assess_estate.Site) -> None:
-    """A legacy survey response can omit both page number and page size."""
-    pages = [{"pagination": {"totalAvailable": 2}, "users": {"user": {"id": user}}} for user in ("a", "b")]
+@pytest.mark.parametrize(
+    ("first", "second", "complete"),
+    [
+        ({"totalAvailable": 2}, {"totalAvailable": 2}, True),
+        ({"pageNumber": 1, "totalAvailable": 2}, {"pageNumber": "2", "totalAvailable": 2}, True),
+        ({"pageNumber": 1, "totalAvailable": 2}, {"pageNumber": 3, "totalAvailable": 2}, False),
+        ({"pageNumber": 1, "totalAvailable": 2}, {"totalAvailable": 2}, False),
+        ({"totalAvailable": 2}, {"pageNumber": 2, "totalAvailable": 2}, False),
+        ({"totalAvailable": 2}, {"pageNumber": 2, "pageSize": 1, "totalAvailable": 2}, False),
+    ],
+    ids=["total-only", "numbered", "wrong-number", "number-dropped", "number-appears", "size-appears"],
+)
+def test_assessment_pages_repeat_the_first_page_shape(
+    survey: assess_estate.Site, first: dict, second: dict, complete: bool
+) -> None:
+    """A survey may omit page size, but later pages must keep the shape the first page established."""
+    pages = [{"pagination": p, "users": {"user": {"id": u}}} for p, u in ((first, "a"), (second, "b"))]
     with patch.object(survey, "_raw", side_effect=[(200, json.dumps(page).encode()) for page in pages]):
-        assert survey.paged("/groups/g/users", "users", "user") == ([{"id": "a"}, {"id": "b"}], None)
+        rows, error = survey.paged("/groups/g/users", "users", "user")
+    if complete:
+        assert (rows, error) == ([{"id": "a"}, {"id": "b"}], None)
+    else:
+        assert rows == [{"id": "a"}] and error["page"] == 2
+
+
+@pytest.mark.parametrize("pagination", [{"totalAvailable": 2}, {"pageNumber": 1, "totalAvailable": 2}])
+def test_capture_refuses_larger_total_without_page_size(pagination: dict) -> None:
+    """Only assessment may infer the size of a total-only first page; capture stays strict."""
+    page = {"pagination": pagination, "views": {"view": [{"id": "a"}]}}
+    site = Mock(site_id="site", get_json=Mock(side_effect=[page]))
+    with pytest.raises(ValueError, match="incomplete first inventory page"):
+        oracle.list_views(site)
+
+
+@pytest.mark.parametrize("pagination", [{"pageNumber": "1"}, {"pageNumber": 1, "pageSize": None}])
+def test_one_row_numbered_page_without_size_or_total_is_unprovable(
+    survey: assess_estate.Site, pagination: dict
+) -> None:
+    """A page number alone is a paginated response that proves neither a size nor a total."""
+    page = {"pagination": pagination, "views": {"view": [{"id": "v"}]}}
+    site = Mock(site_id="site", get_json=Mock(side_effect=[page]))
+    with pytest.raises(ValueError, match="inventory"):
+        oracle.list_views(site)
+    with patch.object(survey, "_raw", side_effect=[(200, json.dumps(page).encode())]):
+        rows, error = survey.paged("/views", "views", "view")
+    assert rows == [{"id": "v"}] and error["page"] == 1
 
 
 def test_duplicate_total_is_rejected_at_decode_not_overwritten(survey: assess_estate.Site) -> None:
