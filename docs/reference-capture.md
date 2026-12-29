@@ -103,6 +103,14 @@ python scripts/capture_tableau_oracle.py --out _oracle --images \
     --workbook "Sales Overview" --workbook "Ops Detail" --workbook "Exec Summary"
 ```
 
+Capture and recovery read all visible view and workbook pages before exporting. Capture applies
+`--workbook-id` and `--workbook` filters first, then `--limit` in server order. A limit does not
+reduce inventory requests. Each listing's first page must report a valid `totalAvailable`; missing or empty
+pagination metadata is refused. Failed pages, repeated IDs or JSON fields, inconsistent counts, views
+without a matching workbook, or more than 1,000 pages per listing stop capture rather than
+silently dropping views. The two listings are not an
+atomic snapshot and cannot reveal items the signed-in user cannot see.
+
 `--workers N` overlaps selected views in a bounded pool inside that **one invocation** and that **one
 authenticated Tableau session**. The default is `2`; accepted values are `1..4`.
 There is no workbook affinity or per-workbook restriction, and each view still does `/data` before

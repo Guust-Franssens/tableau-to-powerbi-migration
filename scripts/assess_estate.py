@@ -101,6 +101,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import resolve_datasource_target as target_resolution  # noqa: E402  # pylint: disable=wrong-import-position
 import tableau_render_capability as render_capability  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import env_source, pat_secret, redact, require, resolve_env, scrub_tree  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import Inventory, inventory_object  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("assess")
 
@@ -401,7 +402,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
         )
 
     def _request_json(  # pylint: disable=too-many-return-statements,too-many-locals
-        self, method: str, path: str, body: dict | None = None, root: str | None = None
+        self, method: str, path: str, body: dict | None = None, root: str | None = None, *, inventory: bool = False
     ):
         """The one recovery ladder -> ``(payload, error)``; exactly one of the two is ever set.
 
@@ -430,10 +431,14 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
             kind = classify(status, text)
             if kind == "ok":
                 try:
-                    parsed = json.loads(payload)
+                    parsed = json.loads(payload, object_pairs_hook=inventory_object if inventory else None)
                 except json.JSONDecodeError as exc:
                     detail = f"HTTP 200 but the body is not JSON ({exc}) - a proxy or portal answered"
                     return None, self._fail(_record(path, status, detail, attempt, started))
+                except ValueError:
+                    if not inventory:
+                        raise
+                    return None, self._fail(_record(path, status, "invalid inventory JSON", attempt, started))
                 if not isinstance(parsed, dict):
                     typename = type(parsed).__name__
                     detail = f"HTTP 200 but the JSON body is {typename}, expected object"
@@ -490,22 +495,23 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
         fatal: the rows read so far are returned WITH the error, so the caller reports a partial
         listing loudly instead of passing a truncated list off as complete.
         """
-        out: list[dict] = []
-        page = 1
-        while page <= 1000:
-            sep = "&" if "?" in path else "?"
-            payload, error = self._request_json("GET", f"{path}{sep}pageSize=1000&pageNumber={page}")
-            if error:
-                return out, {**error, "page": page}
-            block = (payload or {}).get(collection) or {}
-            rows = block.get(item) or []
-            rows = [rows] if isinstance(rows, dict) else rows
-            out.extend(rows)
-            total = int(((payload or {}).get("pagination") or {}).get("totalAvailable", 0))
-            if not rows or len(out) >= total:
-                break
-            page += 1
-        return out, None
+        error = None
+        started = time.monotonic()
+
+        def fetch(url: str) -> dict:
+            nonlocal error
+            payload, error = self._request_json("GET", url, inventory=True)
+            if payload is None:
+                raise ValueError("inventory request failed")
+            return payload
+
+        inventory = Inventory(fetch, path, collection, item)
+        try:
+            return inventory.read(allow_implicit_size=True), None
+        except ValueError:
+            if error is None:
+                error = _record(self.scrub_text(path), 200, "invalid or incomplete inventory", 1, started)
+            return inventory.rows, {**error, "page": inventory.number}
 
     def graphql(self, query: str) -> tuple[dict[str, Any], dict | None]:
         """One Metadata API call -> ``(payload, error)``. Used for STRUCTURE only (see module doc).
