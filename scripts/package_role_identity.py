@@ -35,6 +35,7 @@ from package_data_access import (  # noqa: E402  # pylint: disable=wrong-import-
     DataAccessAssessment,
     DataAccessProjectionError,
     PackageSpecFacts,
+    _SnapshotFacts,
     package_spec_facts,
     parse_data_access,
 )
@@ -295,7 +296,7 @@ class _DataAccessSnapshot:
 
     integrity: pfs.PackageFilesystemResult = field(repr=False)
     spec: pfs.HeldVerifiedMember = field(repr=False)
-    facts: PackageSpecFacts
+    facts: PackageSpecFacts | _SnapshotFacts
     declared: bool
 
 
@@ -304,7 +305,7 @@ class PackageDataAccessHandoff:
     """Only two held roles and current source facts from the same S1/S2 snapshot; no semantic fold."""
 
     migration_spec: pfs.HeldVerifiedMember = field(repr=False)
-    facts: PackageSpecFacts
+    facts: PackageSpecFacts | _SnapshotFacts
     data_access: pfs.HeldVerifiedMember = field(repr=False)
 
 
@@ -1665,22 +1666,21 @@ def _verdict(facts: _Facts) -> Phase1RoleIdentityResult:
     ]
     spec_facts = facts.spec_facts
     if spec_facts is not None:
-        sources = facts.spec_document.get("data_sources") if isinstance(facts.spec_document, Mapping) else None
         # Self-publication metadata is not a proxy leg; only applicability depends on cohort topology.
         spec_facts = spec_facts._replace(
             direct_applicable=(
                 topology in (TOPOLOGY_OWNED_MODEL, TOPOLOGY_STANDALONE_DATASOURCE, TOPOLOGY_PUBLISHED_PROVIDER)
-                and spec_facts.refusal_code is None
-                and isinstance(sources, list)
-                and all(
-                    isinstance(row, Mapping)
-                    and isinstance(row.get("connection", {}), Mapping)
-                    and row.get("connection", {}).get("class") != "sqlproxy"
-                    for row in sources
-                )
+                and spec_facts.direct_applicable
             ),
             published_only=topology == TOPOLOGY_PUBLISHED_CONSUMER and spec_facts.published_only,
         )
+        if not blockers and topology == TOPOLOGY_OWNED_MODEL and spec_facts.refusal_code == "source-key-invalid":
+            # Reuse assembly's model-wide interpreter after both modules are initialized.
+            from package_unit import verified_snapshot_digest  # pylint: disable=import-outside-toplevel,cyclic-import
+
+            digest = verified_snapshot_digest(facts)
+            if digest:
+                spec_facts = _SnapshotFacts(facts.source_sha, digest)
     result = Phase1RoleIdentityResult(
         verdict=VERDICT_BLOCKED if blockers else VERDICT_START_READY,
         unit=facts.unit,
