@@ -167,6 +167,13 @@ def _write_raw_dir(tmp_path: Path, *, published: list[dict]) -> None:
     (raw_dir / "structure.json").write_text(json.dumps({"workbooks": []}), encoding="utf-8")
 
 
+def test_missing_structure_evidence_is_refused_rather_than_resolved(tmp_path, capsys):
+    _write_raw_dir(tmp_path, published=[{"id": "d1", "name": "Dup"}])
+    (tmp_path / "raw" / "structure.json").write_text("{}", encoding="utf-8")
+    assert rdt.main(["--raw", str(tmp_path), "--name", "Dup", "--class", "published"]) == 3
+    assert "REFUSED" in capsys.readouterr().out
+
+
 def _write_raw_dir_append_dup(tmp_path: Path) -> None:
     """Append a second published datasource named "Dup" to an already-written raw dir."""
     raw_dir = tmp_path / "raw"
@@ -245,3 +252,10 @@ def test_only_resolved_outcome_carries_a_target(cls: str) -> None:
     resolution = rdt.resolve(raw, "Anything", cls)
     assert resolution.outcome == rdt.ABSENT
     assert resolution.target is None
+
+
+def test_absent_structure_file_is_refused_too(tmp_path, capsys):
+    _write_raw_dir(tmp_path, published=[{"id": "d1", "name": "Dup"}])
+    (tmp_path / "raw" / "structure.json").unlink()
+    assert rdt.main(["--raw", str(tmp_path), "--name", "Dup", "--class", "published"]) == 3
+    assert "REFUSED" in capsys.readouterr().out

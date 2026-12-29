@@ -3625,8 +3625,9 @@ def _brief_scope(bundle: Path, unit: str, assets_dir: Path | None) -> str:
             spec = parse_workbook(resolved.path)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             raise PackagingError("brief_scope_unassessable") from exc
-        shared = any(row.get("published_datasource") is not None for row in spec["data_sources"])
-        scope = "report_only_shared_model" if shared else "model_and_report"
+        scope = pri.workbook_brief_scope(spec)
+        if scope is None:
+            raise PackagingError("brief_scope_unassessable")
     else:
         raise PackagingError("brief_scope_unassessable")
     return scope

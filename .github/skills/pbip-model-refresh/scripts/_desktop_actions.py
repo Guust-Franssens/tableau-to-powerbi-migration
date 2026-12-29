@@ -42,11 +42,12 @@ def _direct_query_error(mode: DirectQuery) -> DesktopActionError:
 
 
 @dataclass(frozen=True, slots=True)
-class SourcePartition:
+class SourcePartition:  # pylint: disable=too-many-instance-attributes
     """One exact Import M source partition and its typed engine baseline."""
 
     catalogue: str
     table_id: int
+    table_name: str
     partition_id: int
     source_kind: str
     effective_mode: str
@@ -270,6 +271,7 @@ def _source_partition(
     return SourcePartition(
         catalogue=catalogue,
         table_id=table_id,
+        table_name=table_name,
         partition_id=partition_id,
         source_kind="M",
         effective_mode="Import",

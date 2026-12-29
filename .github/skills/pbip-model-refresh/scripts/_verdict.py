@@ -18,27 +18,39 @@ from typing import Literal
 
 @dataclass(frozen=True, slots=True)
 class DataVerdict:
-    """Legacy data/scope vocabulary, not source coverage or a persistence observation."""
+    """Row presence only, independent of persistence."""
 
-    code: Literal["NO_DATA", "TABLE_OK", "DATA_OK"]
+    code: Literal["NO_DATA", "TABLE_OK", "DATA_OK", "DATA_WARNING"]
     empty_tables: tuple[str, ...]
 
 
-def derive_data_verdict(results: list[tuple[str, int]], implicit: bool) -> DataVerdict:
-    """Derive the shared legacy classification; observation producers validate their inputs.
+def derive_data_verdict(results: list[tuple[str, int]], implicit: bool, *, allow_mixed: bool = False) -> DataVerdict:
+    """Only the one-step check of all Import M tables permits confirmed mixed results.
 
     Keep historical CLI semantics here, including repeated canaries. The stricter observation
     API refuses empty/duplicate caller sets and non-integer counts before reaching this layer.
     No cache timestamps, UI flags or save booleans enter this record.
     """
+    if allow_mixed and any(type(rows) is not int or rows < 0 for _, rows in results):  # pylint: disable=unidiomatic-typecheck
+        raise ValueError("invalid source table row count")
     empty = tuple(table for table, rows in results if rows <= 0)
+    if allow_mixed and empty and len(empty) < len(results):
+        return DataVerdict("DATA_WARNING", empty)
     code = "NO_DATA" if empty else "TABLE_OK" if implicit else "DATA_OK"
     return DataVerdict(code, empty)
 
 
 def _canary_tables(args: argparse.Namespace) -> list[str] | None:
-    """The tables to verify: the named canaries, or None so the first queryable table is probed."""
+    """Return named canaries, or None for the caller's default selection."""
     return list(args.canaries) if args.canaries else None
+
+
+def _emit_data_lines(args: argparse.Namespace, results: list[tuple[str, int]]) -> None:
+    for table, rows in results:
+        if args.verify_only:
+            print(f"  data   : {rows} row(s) in '{table}'")
+        else:
+            print(f"  data   : '{table}' - {'data present' if rows > 0 else 'empty'}")
 
 
 def _emit_data_verdict(
@@ -46,7 +58,7 @@ def _emit_data_verdict(
     before_stamp: float,
     args: argparse.Namespace,
     results: list[tuple[str, int]],
-    implicit: bool,
+    verdict: DataVerdict,
 ) -> int:
     """Print the data/cache lines and the machine-readable verdict; return the process exit code.
 
@@ -56,8 +68,7 @@ def _emit_data_verdict(
     after_stamp = cache.stat().st_mtime if cache and cache.exists() else 0.0
     persisted = cache is not None and after_stamp > before_stamp
 
-    for table, rows in results:
-        print(f"  data   : {rows} row(s) in '{table}'")
+    _emit_data_lines(args, results)
     # An external timestamp change is not evidence of an unrequested save by this invocation.
     if args.verify_only:
         print("  cache  : persistence not requested (--verify-only; no refresh or save was run)")
@@ -70,7 +81,6 @@ def _emit_data_verdict(
     else:
         print("  cache  : legacy timestamp check did not observe a newer cache (write outcome unconfirmed)")
 
-    verdict = derive_data_verdict(results, implicit)
     if verdict.code == "NO_DATA":
         empty = verdict.empty_tables
         print(f"REFRESH: NO_DATA (empty: {', '.join(empty)} - check the source and credentials)")
@@ -86,6 +96,9 @@ def _emit_data_verdict(
         print("REFRESH: SAVE_OK")
         return 0
     suffix = " + PERSISTED" if wanted_save else ""
+    if verdict.code == "DATA_WARNING":
+        print(f"REFRESH: DATA_WARNING (empty: {', '.join(verdict.empty_tables)}){suffix}")
+        return 0
     if verdict.code == "TABLE_OK":
         # No canaries were named, so only the first queryable table was probed. That is NOT a
         # model-level guarantee (a static parameter/CSV table can pass while a live source never
