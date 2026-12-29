@@ -45,6 +45,14 @@ def _canary_tables(args: argparse.Namespace) -> list[str] | None:
     return list(args.canaries) if args.canaries else None
 
 
+def _emit_data_lines(args: argparse.Namespace, results: list[tuple[str, int]]) -> None:
+    for table, rows in results:
+        if args.verify_only:
+            print(f"  data   : {rows} row(s) in '{table}'")
+        else:
+            print(f"  data   : '{table}' - {'data present' if rows > 0 else 'empty'}")
+
+
 def _emit_data_verdict(
     cache: Path | None,
     before_stamp: float,
@@ -60,11 +68,7 @@ def _emit_data_verdict(
     after_stamp = cache.stat().st_mtime if cache and cache.exists() else 0.0
     persisted = cache is not None and after_stamp > before_stamp
 
-    for table, rows in results:
-        if args.verify_only:
-            print(f"  data   : {rows} row(s) in '{table}'")
-        else:
-            print(f"  data   : '{table}' - {'data present' if rows > 0 else 'empty'}")
+    _emit_data_lines(args, results)
     # An external timestamp change is not evidence of an unrequested save by this invocation.
     if args.verify_only:
         print("  cache  : persistence not requested (--verify-only; no refresh or save was run)")
