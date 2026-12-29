@@ -631,7 +631,7 @@ and prints absolute run/bundle/handover/reference paths. Repo-local `_runs` is t
 `--runs-parent` is opt-in. Do not pre-allocate a second run or silently widen scope. Local folders,
 `.twb/.twbx` and `.tds/.tdsx` use the expert/manual routes in §2 or the
 [one-workbook guide](start-with-one-workbook.md). Published `sqlproxy` source calcs live on the server;
-migrate the `.tds/.tdsx` first rather than infer a complete model from a dependent workbook.
+fetch the `.tds/.tdsx` as evidence rather than infer a complete model from a dependent workbook.
 
 The brief is a **file**, not a conversation: it survives a dropped session and gives stateless agents
 the same intent. **Issue each unit's current v2 brief before packaging** at the final private path
@@ -665,7 +665,7 @@ two providers. This is a manual decision, not enforced by the packager, which ca
 commands (owned integration of published sources is not supported yet, #857/#858).
 
 Record exact source/working paths, dependencies, limitations and reference provider/capabilities/
-grade/ceiling. Pass the brief in every delegation, providers first; never fabricate a spec.
+grade/ceiling. Pass the brief in every delegation (providers first only for commissioned shared work); never fabricate a spec.
 Dispatch `@tableau-migrator` via the task/subagent tool, passing the existing bundle and exact run/unit.
 Unavailable dispatch blocks work; it is not permission for inline substitution.
 The migrator prepares; builders/validator wait for the complete current package-cohort
@@ -779,7 +779,7 @@ These are **expert/manual routes**, not a second normal front door:
 
 | input | first move |
 |---|---|
-| Server/Cloud site | Survey → assess → lineage → harvest → convert below; providers before consumers. |
+| Server/Cloud site | Survey → assess → lineage → harvest → convert below; providers before consumers only for commissioned shared work. |
 | Folder of `.twb/.twbx` | `python scripts/run_estate.py --input <folder> --output <absolute-run>/bundle`; parsed specs determine local ordering. |
 | One `.twb/.twbx` | `python scripts/parse_tableau.py <file> -o <spec>`, then task-tool dispatch of `@tableau-migrator` with the brief; see the [one-workbook guide](start-with-one-workbook.md). |
 | `.tds/.tdsx` | `parse_tableau.py` accepts it directly; model-first phase, no report. |
@@ -1527,7 +1527,7 @@ stops are the same questions with strictly more waiting, and each is another cha
 customer out of the room. Where the brief (§1.5) already answered one, **apply it and say so** — do
 not re-ask.
 
-1. Published datasources → fetch the `.tds` and migrate it first, or proceed knowingly incomplete.
+1. Published datasources → fetch the `.tds` as read-only evidence and apply the owned default (see §1.5 delivery target); ask only if the plan must change.
 2. Unproven live sources → follow [live-source-reachability](../.github/skills/live-source-reachability/SKILL.md);
    distinguish structural findings from human credential/dialog stops, or use the brief's model-only
    unvalidated fallback.
@@ -1542,7 +1542,9 @@ credentials nor validation; reuse actual choices, never infer authorization from
 A workbook pointing at a published datasource has its calcs on the *server*. Migrating the workbook
 first rebuilds an incomplete model.
 
-**Ask:** fetch the `.tds`/`.tdsx` and migrate the datasource first, or proceed knowingly incomplete?
+Fetch the `.tds`/`.tdsx` as read-only evidence; that is not delivery. Apply the owned default
+without asking. Ask only if the plan must change, for example when two distinct published providers
+that one binding cannot share force a split.
 
 ### 3.2 After convert — the DoD gate (`exit 3`) and the empty-model gate (`exit 6`)
 

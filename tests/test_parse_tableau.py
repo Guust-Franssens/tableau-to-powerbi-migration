@@ -300,7 +300,7 @@ def test_published_datasource_key_survives_a_stale_id_and_raises_limitation():
         if limit["severity"] == "high" and "PUBLISHED Tableau data source" in limit["issue"]
     ]
     assert len(entries) == 1
-    for fragment in (".tds", "finance/salesmaster", "bind every downstream report"):
+    for fragment in (".tds", "finance/salesmaster", "only when explicitly commissioned"):
         assert fragment in entries[0]["issue"]
 
 

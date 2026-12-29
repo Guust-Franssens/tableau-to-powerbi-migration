@@ -73,8 +73,9 @@ far more reliable than asking an LLM to re-derive this structure from raw XML on
     parse it too — `parse_tableau.py` accepts both (a `.tds` has `<datasource>` as its root and simply
     yields no worksheets/dashboards).
   - **`key` is a stable dedup identity** (`<site>/<name>`, lowercased, excluding revision + host).
-    One published datasource usually feeds MANY workbooks, which should become **one Power BI semantic
-    model with many reports bound to it**, not a near-duplicate model each time.
+    One published datasource usually feeds MANY workbooks. When a shared model is explicitly
+    commissioned, they bind to **one Power BI semantic model**, not a near-duplicate each time;
+    otherwise the pointer is a dependency, not a delivery request.
     `scripts/published_datasource_registry.py` indexes this key across all migrations so the
     orchestrator can reuse an existing model. The name is resolved from `derived-from` → connection
     `dbname` → `repository-location@id`, in that order, because `@id` can go stale: a real Tableau
