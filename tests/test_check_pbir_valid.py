@@ -143,7 +143,7 @@ def test_scan_status_and_render(monkeypatch, tmp_path, returncode, stdout, statu
     report = cpv.scan(tmp_path)
     assert report["status"] == status
     assert report["reports_invalid"] == (1 if status == "INVALID" else 0)
-    assert not report.get("schema_unreachable") or "PBIR_SCHEMA_UNREACHABLE" in stdout
+    assert all(bool(f.get("schema_unreachable")) == ("PBIR_SCHEMA_UNREACHABLE" in stdout) for f in report["findings"])
     text = cpv.render(report)
     assert all(needle in text for needle in needles)
 
