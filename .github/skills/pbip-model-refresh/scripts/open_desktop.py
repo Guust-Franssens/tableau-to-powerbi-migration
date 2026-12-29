@@ -540,7 +540,9 @@ def refresh_and_close(path: Path, canaries: list[str] | None, no_save: bool) -> 
                 argv.append("--no-save")
             # This run started this Desktop moments ago, so an unsaved-changes flag (or Desktop's
             # "files have changed" banner) cannot be a human's work: refresh and Save regardless.
-            result = _run(_build_arg_parser().parse_args(argv), pid, require_clean=False)
+            args = _build_arg_parser().parse_args(argv)
+            args.one_step = True
+            result = _run(args, pid, require_clean=False)
     finally:
         left_for_human = _release(pid, token, result)
     return 3 if left_for_human else result

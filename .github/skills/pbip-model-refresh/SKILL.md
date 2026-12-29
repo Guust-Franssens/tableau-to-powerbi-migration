@@ -100,7 +100,14 @@ one row, not the table's total row count.
   or is skipped, the run prints the PID and keeps the refresh verdict as its exit code, so a Desktop
   can stay running after a successful refresh: check the last `OPEN_DESKTOP:` line. Ctrl+C during the
   launch wait (up to 180 s) also leaves that Desktop open; its PID was printed at once.
-- `--no-save` discards the refreshed data on close.
+- Without named `--canaries`, this one-step command checks each distinct Import M table once,
+  excluding calculated tables (including parameter scaffolding) and automatic date tables. This
+  checks row presence, not numerical parity or proof of an external read. If all return rows,
+  the result is `DATA_OK`. If only some return rows, `DATA_WARNING` names the empty tables and
+  still allows guarded Save. If all tables are empty (`NO_DATA`) or a check fails or is incomplete,
+  the command stops before Save.
+- Named `--canaries` replace those checks, not the whole-model Refresh. Every named table must
+  return rows or Save is withheld. `--no-save` discards the refreshed data on close.
 - This form passes no `--automatic-source-scope`, so it is operator-run only, like any scopeless
   refresh. An agent's automatic refresh keeps the two-step route below with the scope file.
 - Give the path before `--canaries`, which takes several names. A folder must hold exactly one `.pbip`.
@@ -139,8 +146,9 @@ linked [#692](https://github.com/Guust-Franssens/tableau-to-powerbi-migration/is
   is never retried. A dialog still open after completion refuses with `DIALOG_NEEDS_HUMAN` (exit 3)
   and withholds canaries and Save. The helper never takes focus, clicks or types; Desktop may raise
   its own window. Do not type into Desktop while a refresh runs: Save persists whatever is loaded.
-- **Guarded Save.** Invoked only after completion, positive canary rows, a fresh READY state and the
-  identity check. Afterwards the tool waits for READY, rechecks the binding, and requires
+- **Guarded Save.** Requires completion, positive rows in every checked table (except the one-step
+  `DATA_WARNING` case), a fresh READY state and the identity check. Afterwards the tool waits for
+  READY, rechecks the binding, and requires
   `hasUnsavedChanges: false` and an unchanged cache path. Measured on synthetic fixtures: Desktop's
   Save after a UI refresh wrote `.pbi/cache.abf`, and a cold reopen without refresh showed correct
   rows and measures. That is evidence for the route, not proof for your run.
@@ -294,14 +302,16 @@ return rows while a live source never loaded. *Prove a REAL read per live source
 Each completed run prints one authoritative `REFRESH:` line; `save` and `cache` lines explain it.
 
 - Success: `DATA_OK + PERSISTED` (default), `DATA_OK` (`--no-save` or `--verify-only`), `SAVE_OK`
-  (`--save-only`), `TABLE_OK '<table>'` (no canaries; single-table probe).
+  (`--save-only`), `TABLE_OK '<table>'` (direct `--pid` without names; single-table probe).
+- One-step warning: `DATA_WARNING (empty: <names>) + PERSISTED` (without the suffix for `--no-save`).
+  Exit 0 means the command succeeded, not that every table returned rows. A failed Save still fails.
 - No proof: `NO_DATA`, `UI_PREFLIGHT_REFUSED`, `UI_ACTION_REFUSED`, `UI_ACTION_FAILED`,
   `COMPLETION_UNKNOWN`, `DATA_CHECK_FAILED`, `NOT_PERSISTED`, `TIMEOUT`, `WRONG_MODEL`, `ERROR <msg>`,
   `ERROR ADOMD_UNAVAILABLE <detail>` (exit 2), and the observer stops above (exit 3).
 
 The probe prints `PREFLIGHT: DATA_OK` / `TABLE_OK '<table>'` / `NO_DATA` / `ERROR`. Exit 0 also covers
-the single-table `TABLE_OK`, so a gate that needs model-level certainty must require the literal
-`DATA_OK` from a run with named `--canaries`, not merely exit 0.
+the single-table `TABLE_OK`, so require the literal `DATA_OK` for all named checks or all one-step
+Import M checks to have passed. Neither exit 0 nor the one-step check replaces named handoff evidence.
 
 ## Read persistence output as an observation, not a durability guarantee (#641)
 
