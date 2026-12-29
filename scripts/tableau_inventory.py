@@ -105,12 +105,13 @@ class Inventory:
 
     def read(self, *, allow_implicit_size: bool = False) -> list[dict[str, Any]]:
         """Require coverage before selection. Assessment also surveys legacy total-only pages."""
-        page = pagination(self.first())
+        metadata = self.first()
+        page = pagination(metadata)
         count = len(self.rows)
         size = INVENTORY_PAGE_SIZE if page.size is None else page.size
         if page.invalid or page.number not in (None, 1) or not 0 < size <= INVENTORY_PAGE_SIZE or count > size:
             raise ValueError("invalid inventory pagination")
-        if page.number is not None and page.size is None and page.total is None:
+        if metadata and page.total is None:
             raise ValueError("unprovable inventory pagination")
         if page.total == count or (page.total is None and count < size):
             return self.rows

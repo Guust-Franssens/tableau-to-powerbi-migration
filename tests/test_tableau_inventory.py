@@ -177,11 +177,19 @@ def test_capture_refuses_larger_total_without_page_size(pagination: dict) -> Non
         oracle.list_views(site)
 
 
-@pytest.mark.parametrize("pagination", [{"pageNumber": "1"}, {"pageNumber": 1, "pageSize": None}])
-def test_one_row_numbered_page_without_size_or_total_is_unprovable(
+@pytest.mark.parametrize(
+    "pagination",
+    [
+        {"pageNumber": "1"},
+        {"pageNumber": 1, "pageSize": None},
+        {"pageNumber": 1, "pageSize": 2},
+        {"pageSize": 2},
+    ],
+)
+def test_short_page_with_advertised_pagination_without_total_is_unprovable(
     survey: assess_estate.Site, pagination: dict
 ) -> None:
-    """A page number alone is a paginated response that proves neither a size nor a total."""
+    """Nonempty advertised pagination without a total is unprovable, even when the page is short."""
     page = {"pagination": pagination, "views": {"view": [{"id": "v"}]}}
     site = Mock(site_id="site", get_json=Mock(side_effect=[page]))
     with pytest.raises(ValueError, match="inventory"):
