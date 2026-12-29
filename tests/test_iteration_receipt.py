@@ -218,6 +218,7 @@ def _iterate(
     previous: dict | None = None,
     options: capture.CaptureOptions | None = None,
     runtime: capture.CaptureRuntime | None = None,
+    schema_version: int = 3,
     **kwargs: object,
 ) -> dict:
     request = capture.IterationRequest(
@@ -227,7 +228,13 @@ def _iterate(
         previous_sha256=receipt.receipt_sha256(previous) if previous else None,
         **kwargs,
     )
-    return capture.run_iteration(request, options or _options(), runtime or _runtime(package))
+    schema_version_before, tool_version_before = receipt.SCHEMA_VERSION, capture.TOOL_VERSION
+    receipt.SCHEMA_VERSION = schema_version
+    capture.TOOL_VERSION = receipt.V3_TOOL_VERSION if schema_version == 3 else receipt.TOOL_VERSION
+    try:
+        return capture.run_iteration(request, options or _options(), runtime or _runtime(package))
+    finally:
+        receipt.SCHEMA_VERSION, capture.TOOL_VERSION = schema_version_before, tool_version_before
 
 
 def _path(package: Path, number: str = "001") -> Path:
@@ -238,6 +245,8 @@ def _review(payload: dict, *, status: str = "unverified", findings: list | None 
     judgement = copy.deepcopy(payload["judgement"])
     judgement["completed_at"] = None
     for row in judgement["pages"]:
+        if payload["schema_version"] == 4:
+            row["fidelity_score"] = 5 if status == "pass" else 3
         row["whole_page_status"] = status
         for visual in row["visual_results"]:
             visual["status"] = status
@@ -268,6 +277,19 @@ def _finding(**overrides: object) -> dict:
         "status": "still_open",
         "detail": "axis title missing",
         "limitation_ref": None,
+        **overrides,
+    }
+
+
+def _v4_finding(**overrides: object) -> dict:
+    return {
+        "id": "F-001",
+        "page_id": PAGE,
+        "visual_id": "v-1",
+        "kind": "visual",
+        "severity": "major",
+        "status": "still_open",
+        "detail": "axis title missing",
         **overrides,
     }
 
@@ -1452,12 +1474,72 @@ def test_history_cannot_cycle_back_to_v2_for_another_unchanged_upgrade(package: 
     assert _code(lambda: receipt.read_history(package)) == "SCHEMA_TRANSITION"
 
 
-@pytest.mark.parametrize("version", [None, True, 1, 4, "3"])
+@pytest.mark.parametrize("version", [None, True, 1, 5, "3"])
 def test_unknown_receipt_versions_are_not_reinterpreted(package: Path, version: object) -> None:
     pending = _iterate(package)
     pending["schema_version"] = version
     write_json(_path(package), pending)
     assert _code(lambda: receipt.read_history(package)) == "SCHEMA_VERSION"
+
+
+def test_v4_is_the_current_schema_and_requires_page_scores(package: Path) -> None:
+    """V4 final receipts require an integer score for each reviewed page."""
+    pending = _iterate(package, schema_version=4)
+    assert pending["schema_version"] == 4
+    assert all(page["fidelity_score"] is None for page in pending["judgement"]["pages"])
+    final = _finalize(package, pending)
+    assert final["schema_version"] == 4
+    assert all(1 <= page["fidelity_score"] <= 5 for page in final["judgement"]["pages"])
+
+    missing_score = copy.deepcopy(final)
+    missing_score["judgement"]["pages"][0]["fidelity_score"] = None
+    assert _code(lambda: receipt.validate_receipt(missing_score)) == "FIDELITY_SCORE_REQUIRED"
+
+
+def test_v4_successor_can_add_a_finding_without_an_artifact_edit(package: Path) -> None:
+    """A fresh same-artifact review can add a new finding."""
+    first = _finalize(package, _iterate(package, schema_version=4))
+    second = _iterate(package, previous=first, schema_version=4)
+    assert second["generated"]["artifact"] == first["generated"]["artifact"]
+    judgement = _review(second, findings=[_v4_finding()])
+    final = _finalize(package, second, review=judgement)
+    assert final["judgement"]["findings"] == [_v4_finding()]
+
+
+def test_v4_successor_reclassifies_legacy_findings_without_rewriting_history(package: Path) -> None:
+    """Legacy findings retain IDs but need fresh severity and approval in v4."""
+    old_entry = json.loads((package / "migration-spec.json").read_bytes())["limitations_encountered"][0]
+    legacy_findings = [
+        _finding(),
+        _finding(
+            id="F-002",
+            severity="medium",
+            status="accepted_limitation",
+            limitation_ref={
+                "pointer": "/limitations_encountered/0",
+                "sha256": receipt.limitation_entry_sha256(old_entry),
+            },
+        ),
+    ]
+    legacy_pending = _iterate(package)
+    legacy = _finalize(package, legacy_pending, review=_review(legacy_pending, findings=legacy_findings))
+    legacy_bytes = _path(package).read_bytes()
+    successor = _iterate(package, previous=legacy, schema_version=4)
+    inherited = successor["judgement"]["findings"]
+    assert [(row["id"], row["status"], row["severity"]) for row in inherited] == [
+        ("F-001", "still_open", None),
+        ("F-002", "still_open", None),
+    ]
+    assert all("limitation_ref" not in row for row in inherited)
+
+    judgement = _review(successor)
+    judgement["findings"][0]["severity"] = "major"
+    judgement["findings"][1]["severity"] = "minor"
+    final = _finalize(package, successor, review=judgement)
+    chain = receipt.read_chain(package, receipt.receipt_sha256(final))
+    assert chain[0].receipt_bytes == legacy_bytes
+    assert [row["severity"] for row in final["judgement"]["findings"]] == ["major", "minor"]
+    assert [row["status"] for row in final["judgement"]["findings"]] == ["still_open", "still_open"]
 
 
 @pytest.mark.parametrize("field,value", [("outcome", "complete"), ("COMPLETE", True)])

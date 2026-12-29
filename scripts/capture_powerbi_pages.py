@@ -475,7 +475,12 @@ def _request_review(request: IterationRequest) -> dict[str, Any]:
         "desktop_binding_matches": True,
         "reload_confirmed": True,
     }
-    receipt._validate(receipt.V3_GENERATED_SCHEMA["properties"]["review"], review)  # pylint: disable=protected-access
+    review_schema = {
+        2: receipt.GENERATED_SCHEMA["properties"]["review"],
+        3: receipt.V3_GENERATED_SCHEMA["properties"]["review"],
+        4: receipt.V4_GENERATED_SCHEMA["properties"]["review"],
+    }[receipt.SCHEMA_VERSION]
+    receipt._validate(review_schema, review)  # pylint: disable=protected-access
     return review
 
 
@@ -561,10 +566,10 @@ def _run_iteration(  # pylint: disable=too-many-locals
                 "mode": mode,
                 "state": receipt.STATE_PENDING,
                 "generated": generated,
-                "judgement": receipt.pending_judgement(selected),
+                "judgement": receipt.pending_judgement(selected, schema_version=receipt.SCHEMA_VERSION),
             }
             if previous:
-                payload["judgement"]["findings"] = json.loads(json.dumps(previous.payload["judgement"]["findings"]))
+                payload["judgement"]["findings"] = receipt.inherited_findings(previous, version=receipt.SCHEMA_VERSION)
             receipt.write_receipt(directory, payload)
             receipt._assert_snapshot(request.package, receipt.read_history(request.package))  # pylint: disable=protected-access
             diagnostic_state["failed"] = any(

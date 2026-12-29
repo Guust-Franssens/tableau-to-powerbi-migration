@@ -145,6 +145,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tableau_render_capability as capability  # noqa: E402  # pylint: disable=wrong-import-position
 import tableau_view_types  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import Inventory, inventory_object  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_payload_facts import (  # noqa: E402  # pylint: disable=wrong-import-position
     CSV_CERTIFIED,
     CSV_REFUSAL_DETAIL,
@@ -689,7 +690,7 @@ class TableauSession:  # pylint: disable=too-many-instance-attributes
         for attempt in range(1, self.retry.max_attempts + 1):
             status, payload, _ = self._request("GET", path, accept="application/json")
             if status == 200:
-                return json.loads(payload)
+                return json.loads(payload, object_pairs_hook=inventory_object)
             if status not in TRANSIENT_STATUSES or attempt == self.retry.max_attempts:
                 raise RuntimeError(
                     f"GET {path} -> HTTP {status}: {redacted_note(payload, self._redact_response, limit=200)}"
@@ -871,8 +872,7 @@ class TableauSession:  # pylint: disable=too-many-instance-attributes
 
 def list_views(session: TableauSession) -> list[dict[str, Any]]:
     """Every view on the site, with the identity fields the oracle needs to bind results back."""
-    payload = session.get_json(f"/sites/{session.site_id}/views?pageSize=1000")
-    return payload.get("views", {}).get("view", [])
+    return Inventory(session.get_json, f"/sites/{session.site_id}/views", "views", "view").read()
 
 
 def artifact_stem(view_luid: str) -> str:
@@ -1739,17 +1739,22 @@ def select_views(
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Resolve the views to capture, plus a workbook-LUID -> name index for the manifest."""
     views = list_views(session)
-    payload = session.get_json(f"/sites/{session.site_id}/workbooks?pageSize=1000")
-    names = {wb["id"]: wb["name"] for wb in payload.get("workbooks", {}).get("workbook", [])}
+    inventory = Inventory(session.get_json, f"/sites/{session.site_id}/workbooks", "workbooks", "workbook")
+    names = {wb["id"]: wb["name"] for wb in inventory.read()}
+    for view in views:
+        workbook = view.get("workbook")
+        luid = workbook.get("id") if isinstance(workbook, dict) else None
+        if not isinstance(luid, str) or luid not in names:
+            raise ValueError("view inventory cannot be matched to the workbook inventory")
     if workbook_ids:
         missing = [luid for luid in dict.fromkeys(workbook_ids) if luid not in names]
         if missing:
             raise ValueError("unknown --workbook-id LUID(s); refusing caption fallback")
         wanted_ids = set(workbook_ids)
-        views = [v for v in views if (v.get("workbook") or {}).get("id") in wanted_ids]
+        views = [v for v in views if v["workbook"]["id"] in wanted_ids]
     if workbooks:
         wanted = {w.lower() for w in workbooks}
-        views = [v for v in views if names.get((v.get("workbook") or {}).get("id"), "").lower() in wanted]
+        views = [v for v in views if names[v["workbook"]["id"]].lower() in wanted]
     if limit:
         views = views[:limit]
     return views, names
