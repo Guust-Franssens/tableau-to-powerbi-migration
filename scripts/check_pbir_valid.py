@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         args.json.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
     if not args.quiet:
         print(render(merged))
-        if args.warn_only and merged["status"] != "OK":
+        if args.warn_only:
             print("  --warn-only: exit 0 is diagnostic only and does NOT certify this report.")
     if args.warn_only or merged["status"] == "OK":
         return 0
