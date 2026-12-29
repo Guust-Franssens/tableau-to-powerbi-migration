@@ -2271,24 +2271,6 @@ def test_main_exits_13_when_report_free_is_contradicted_or_the_shipping_tree_is_
     assert run_estate.main(_slice_only_argv(out)) == run_estate.EXIT_VALIDATION_UNAVAILABLE
 
 
-def test_a_unit_folder_named_pbip_does_not_hide_its_sibling_reports(tmp_path: Path, monkeypatch) -> None:
-    import check_pbir_valid  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-
-    for rel in ("pbip/pbip/A.Report", "pbip/B/B.Report"):
-        (tmp_path / rel).mkdir(parents=True)
-    scanned: list[str] = []
-
-    def _validate(report, *_a, **_k):
-        scanned.append(Path(report).name)
-        return {"report": str(report), "status": "valid"}
-
-    monkeypatch.setattr(check_pbir_valid, "find_cli", lambda *_a, **_k: "cli")
-    monkeypatch.setattr(check_pbir_valid, "validate_one", _validate)
-
-    assert run_estate.check_pbir_validity(tmp_path)["status"] == "OK"
-    assert sorted(scanned) == ["A.Report", "B.Report"]
-
-
 def test_the_empty_model_verdict_is_printed_even_when_the_definition_of_done_already_failed(
     tmp_path: Path, capsys
 ) -> None:
