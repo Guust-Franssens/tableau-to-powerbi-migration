@@ -1292,11 +1292,57 @@ def test_selected_failed_provider_never_reuses_even_an_explicit_stale_output(
     )
 
 
-@pytest.mark.parametrize("selection", ["default-engine", "explicit-spec"])
+def test_package_help_omits_gate_root(capsys: pytest.CaptureFixture[str]) -> None:
+    """Neither usage nor the option list should invite a redundant override."""
+    with pytest.raises(SystemExit) as caught:
+        pkg.main(["--help"])
+    assert caught.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--bundle" in help_text and "--gate-root" not in help_text
+
+
+@pytest.mark.parametrize("fault", ["run-parent", "missing", "malformed", "wrong-shape"])
+def test_invalid_explicit_gate_root_refuses_before_writes(
+    tmp_path: Path, fault: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A bad override must not create output or replace an earlier publication."""
+    bundle, oracle, _ = _bundle(tmp_path, covered=None)
+    out = tmp_path / "out"
+    command = _package_command(bundle, oracle, out, UNIT, _brief(tmp_path, UNIT))
+    override = bundle.parent if fault == "run-parent" else tmp_path / "PRIVATE-spec.json"
+    if fault in ("malformed", "wrong-shape"):
+        override.write_text("PRIVATE-invalid" if fault == "malformed" else "[]", encoding="utf-8")
+        assert pkg.main(command) == 0
+        (out / UNIT / "edit.txt").write_bytes(b"prior work")
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    report = tmp_path / "status.json"
+    with pytest.raises(SystemExit) as caught:
+        pkg.main([*command, "--gate-root", str(override), "--discard-package-edits", "--json", str(report)])
+    assert caught.value.code == 2
+    stdout, stderr = capsys.readouterr()
+    assert "omit --gate-root" in stderr and "original bundle" in stderr and "parser spec" in stderr
+    assert "not the run folder" in stderr
+    assert str(tmp_path) not in stdout + stderr and "PRIVATE" not in stdout + stderr
+    assert not report.exists() and out.exists() == bool(before)
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_default_gate_root_preserves_malformed_sibling_evidence(tmp_path: Path) -> None:
+    """An implicit gate still checks the whole bundle during projection, not CLI admission."""
+    bundle, oracle, _ = _bundle(tmp_path, covered=None)
+    (bundle / "handover" / "sibling.json").write_text("{", encoding="utf-8")
+    out = tmp_path / "out"
+    assert pkg.main(_package_command(bundle, oracle, out, UNIT, _brief(tmp_path, UNIT))) == 0
+    actual = pkg.data_access.read_data_access(out / UNIT / "data-access.json")
+    assert (actual.state, actual.codes) == ("cannot_establish", ("projection-invalid",))
+
+
+@pytest.mark.parametrize("selection", ["default-engine", "explicit-bundle", "explicit-spec"])
 def test_real_packaging_binds_only_the_exact_original_gate_root(
     tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch, selection: str
 ) -> None:
-    bundle, oracle, _objects = _bundle(tmp_path, covered=None, datasource_only=True)
+    """A loadable override reaches assessment and permits downstream package binding."""
+    bundle, oracle, _ = _bundle(tmp_path, covered=None, datasource_only=True)
     asset = bundle.parent / "assets" / f"{DS_LUID}_{DS_UNIT}.tds"
     asset.write_text(
         "<datasource name='Live'><connection class='federated'><named-connections>"
@@ -1319,24 +1365,16 @@ def test_real_packaging_binds_only_the_exact_original_gate_root(
         return assess(gate_root, **kwargs)
 
     monkeypatch.setattr(pkg.data_access, "assess_data_access", exact_gate)
-    options = (
-        {}
-        if selection in ("default-engine", "sibling-only")
-        else {"gate_root": root if selection == "explicit-directory" else root / "migration-spec.json"}
-    )
-    brief = _brief(tmp_path, DS_UNIT, "model_only")
-    if selection == "explicit-spec":
-        command = _package_command(bundle, oracle, tmp_path / "out", DS_UNIT, brief)
-        assert pkg.main([*command, "--gate-root", str(root / "migration-spec.json")]) == 0
-    else:
-        pkg.package_unit(
-            bundle, DS_UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=asset.parent, brief=brief, **options
-        )
+    command = _package_command(bundle, oracle, tmp_path / "out", DS_UNIT, _brief(tmp_path, DS_UNIT, "model_only"))
+    if selection != "default-engine":
+        command.extend(["--gate-root", str(bundle if selection == "explicit-bundle" else root / "migration-spec.json")])
+    assert pkg.main(command) == 0
     package = tmp_path / "out" / DS_UNIT
     result = json.loads((package / "package-manifest.json").read_text(encoding="utf-8"))
     actual = pkg.data_access.read_data_access(package / "data-access.json")
     assert (actual.state, actual.codes, actual.validation) == ("live_unproven", ("live-unproven",), "unvalidated")
-    assert observed == [bundle if selection in ("default-engine", "sibling-only") else root]
+    assert observed == [root if selection == "explicit-spec" else bundle]
+    assert pkg.bind_package(str(package)).exit_code == 0
     assert not any(path.name.startswith(".credential-gate") for path in package.rglob("*"))
     assert not any(key in result for key in ("gate_root", "provider_packages"))
     assert "source.example" not in (package / "data-access.json").read_text(encoding="utf-8")

@@ -238,8 +238,8 @@ each need their own brief; this does not introduce bulk brief support. A live di
 probe or ledger evidence to publish: it projects `live_unproven` (`unvalidated`, ceiling
 `data_validated`), and its real-data proof is the COMPLETE run's `data-evidence` row.
 
-`--gate-root <original-bundle-or-spec-dir-or-spec-file>` binds the existing audit authority exactly.
-Without it, the default is `load_bundle(bundle).migration_dir`, **not** the run parent or package.
+Point `--bundle` at the original bundle, **not** the run parent or package. Omit `--gate-root`;
+this compatibility override does not establish data access or prove credentials.
 Neither runtime gate/provider paths nor audit contents are shipped. The nine-field projection is
 declared and hashed after final rendering; its accepted state does not imply a new full-PBIP refresh.
 Authorized model-only is limited to a model-only datasource, authentic same-root authorization and

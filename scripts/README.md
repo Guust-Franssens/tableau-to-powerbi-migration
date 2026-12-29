@@ -852,8 +852,9 @@ the validated brief bytes unchanged and declares their canonical role and digest
 Only exact opening/closing `+++` lines are policy boundaries (LF and CRLF supported); malformed or
 extra boundaries return `brief_frontmatter_unparseable`.
 
-`package_unit.py --gate-root <exact-original-root>` remains a compatibility input, not a credential
-authority; `assess_data_access` does not use it to establish access. Repeatable
+Omit `--gate-root`: `package_unit.py` uses `--bundle` by default. The compatibility override
+must point to a loadable original bundle or parser spec (file or directory), not the run folder.
+Invalid overrides exit 2 before any writes; valid ones do not establish data access. Repeatable
 `--provider-package <exact-package-root>` supplies separate-command providers. Paths stay in memory.
 Datasource candidates publish first; only successful publications join explicit providers, never stale
 failed outputs or discovered siblings. The exact S2 input ordinal selects the provider, not its name.

@@ -2,7 +2,7 @@
 purpose: assemble ONE diagnostic, no-flags handover package per migration unit (report or datasource).
 usage:   python scripts/package_unit.py --bundle <bundle> --out <dir> [--unit NAME ...]
                                         [--oracle <dir>] [--assets <dir>] [--brief <file>]
-                                        [--gate-root <original-root>] [--provider-package <root> ...]
+                                        [--provider-package <root> ...]
                                         [--assemble-only] [--json <file>] [--quiet]
 
 Issue #446: the three things an agent needs to start one report all exist and NOTHING assembles them.
@@ -6996,11 +6996,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Its bytes travel, never its external path"
         ),
     )
-    parser.add_argument(
-        "--gate-root",
-        type=Path,
-        help="exact original gate bundle or parser-spec directory/file; defaults to load_bundle(bundle).migration_dir",
-    )
+    parser.add_argument("--gate-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--provider-package",
         type=Path,
@@ -7162,6 +7158,14 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     bundle = args.bundle.resolve()
     if not bundle.is_dir():
         parser.error(f"--bundle {args.bundle} is not a directory")
+    if args.gate_root is not None:
+        try:
+            load_bundle(args.gate_root)
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            parser.error(
+                "cannot load --gate-root; omit --gate-root to use --bundle, or supply the original bundle "
+                "or parser spec (file or directory), not the run folder"
+            )
     oracle_dir = args.oracle.resolve() if args.oracle else discover_dir(bundle, ("oracle", "_oracle"))
     assets_dir = args.assets.resolve() if args.assets else discover_dir(bundle, ("assets",))
 
