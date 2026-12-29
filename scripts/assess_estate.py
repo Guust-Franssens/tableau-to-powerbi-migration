@@ -1181,7 +1181,10 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
         ":sheets,:dashboards,:calcs,:lods,:table_calcs,:has_user_reference,:complexity,"
         ":complexity_understated,:views_lifetime,:view_count,:subscriptions,:alerts,:custom_views,"
         ":rank,:cumulative_share,:tier,:tier_reason)",
-        [{"has_user_reference": None, **r} for r in scrubbed_assembled["workbooks"]],
+        [
+            {**r, "has_user_reference": None if raw.get("catalogue") else int(bool(r.get("has_user_reference")))}
+            for r in scrubbed_assembled["workbooks"]
+        ],
     )
     conn.executemany(
         "INSERT OR REPLACE INTO view VALUES (?,?,?,?,?,?)",

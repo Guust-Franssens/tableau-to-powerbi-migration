@@ -40,7 +40,7 @@ For a live Tableau Server/Cloud site, the recommended pre-bundle route is
 Invoke it directly; do not pre-allocate a run for live-site invocations.
 One invocation is one run; use one site/environment per invocation. It allocates under the toolkit's
 repo-local `_runs/` by default; `--runs-parent <short-parent>` is an explicit alternative. It runs
-survey, catalogue-only assessment (scoped) or site-wide assessment (assess-only), scoped harvest, Tableau reference capture, then the bundle, reading
+survey, assessment (catalogue-only when scoped, site-wide otherwise), scoped harvest, Tableau reference capture, then the bundle, reading
 their JSON/SQLite artifacts rather than treating console text as proof. Child stdout/stderr remain
 live. Oracle failure is reported but does not suppress the bundle attempt. Exit 0 means only that the
 bundle and references were captured for the supported scope—not fidelity, START_READY, COMPLETE or
