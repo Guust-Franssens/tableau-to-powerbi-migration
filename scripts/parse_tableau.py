@@ -1608,10 +1608,11 @@ def collect_limitations(spec: dict[str, Any], root: etree._Element | None = None
                         "workbook, so parsing the .twb alone under-reports them (workbook-local "
                         "calcs built on top of it DO appear here, which makes the gap partial and "
                         "easy to miss). ACTION: export the published data source (.tds/.tdsx) from "
-                        "Tableau Server/Cloud and parse it too. NOTE: several workbooks typically "
-                        "share ONE published datasource - migrate it ONCE to a single Power BI "
-                        "semantic model and bind every downstream report to that model; do not "
-                        "rebuild an identical model per workbook. Match on the dedup key above."
+                        "Tableau Server/Cloud and parse it too. NOTE: several workbooks may share "
+                        "ONE published datasource (match on the dedup key above); that is a "
+                        "dependency, not a request for a shared model. Deliver a shared model "
+                        "only when explicitly commissioned; otherwise each workbook keeps its "
+                        "own model and report."
                     ),
                     "severity": "high",
                     "stage": "parse",

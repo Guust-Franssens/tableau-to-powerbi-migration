@@ -26,13 +26,16 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
    explicit numeric comparison `none|required`; stop-or-degrade policy; refresh strategy (`uia` default
    or `operator` human handoff only).
    Numeric scope has **no default**; the other defaults and modes follow the runbook.
-   A single workbook requests one owned report/model unless a shared target is chosen explicitly;
-   confirm that before any provider brief (a published source is a dependency, not a delivery request).
+   Each selected workbook, in a batch too, defaults to one owned report/model unless a shared target
+   is chosen explicitly; a published source is a dependency, not a delivery request. Before any brief
+   or package, decide from the survey: two distinct proven published providers that one binding cannot
+   share → explain and stop that workbook early; unknown identity is not proof; repeated references to
+   one provider are not two. Ask only if the plan must change.
 3. **Issue each unit's current v2 brief before packaging** at
    `<absolute-run>\assessment\briefs\<exact-unit>\migration-brief.md`, using the front door's printed
    bundle/handover/reference paths. For compact-ID runs, `<exact-unit>` is the printed unit ID and the
    brief's front-matter `unit` must match it. The front door creates no brief draft or `dispatch.md`.
-4. **Dispatch `@tableau-migrator` per unit via the task/subagent tool**, providers first.
+4. **Dispatch `@tableau-migrator` per unit via the task/subagent tool**; providers first only for commissioned shared work.
    Pass existing bundle, exact run/unit, brief and working paths; no rerun into that bundle.
    The migrator prepares, then uses validator triage, model/report builders and independent sign-off.
    Pass this initial-entry barrier in its task: current package-cohort **START_READY + process exit 0**

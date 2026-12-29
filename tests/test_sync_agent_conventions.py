@@ -641,7 +641,7 @@ def test_the_project_targets_bind_before_the_hard_cap() -> None:
     assert PERSONA_SIZE_TARGET < sac.PROMPT_CHAR_LIMIT
 
 
-DISPATCH_LINE = "4. **Dispatch `@tableau-migrator` per unit via the task/subagent tool**, providers first."
+DISPATCH_LINE = "4. **Dispatch `@tableau-migrator` per unit via the task/subagent tool**; providers first only for commissioned shared work."
 FIDELITY_LINE = "5. **Done includes independent fidelity comparison against Tableau** on the shipped working tree:"
 NO_PATCH_BULLET = (
     "- **Customer migration:** never silently patch toolkit/engine to clear a gate; stop, explain, "
