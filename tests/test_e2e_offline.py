@@ -30,8 +30,10 @@ import base64
 import hashlib
 import json
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -41,6 +43,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import assess_estate as ae  # noqa: E402
+import check_pbir_valid  # noqa: E402
 import deploy_estate as de  # noqa: E402
 import run_estate  # noqa: E402
 from mocks import estate, tableau  # noqa: E402
@@ -67,6 +70,20 @@ def options(**overrides) -> argparse.Namespace:
         "adopt_existing": False,
     }
     return argparse.Namespace(**(base | overrides))
+
+
+def _offline_validator(environment: pytest.MonkeyPatch) -> list[str]:
+    """Stand in for the first-party PBIR CLI (absent offline); discovery and verdict logic still run."""
+    asked: list[str] = []
+
+    def run(argv, **_kwargs):
+        asked.append(argv[2])
+        return SimpleNamespace(returncode=0, stdout="0 error(s), 0 warning(s); result=succeeded\n", stderr="")
+
+    environment.setattr(check_pbir_valid, "find_cli", lambda _explicit=None: "pbir-validator")
+    seam = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+    environment.setattr(check_pbir_valid, "subprocess", seam)
+    return asked
 
 
 @pytest.fixture(name="pipeline", scope="module")
@@ -98,6 +115,7 @@ def _pipeline(tmp_path_factory):
         client.sign_out()
 
         engine = estate.install_fake_engine(work / "engine")
+        validated = _offline_validator(environment)
         code = run_estate.main(
             [
                 "--input",
@@ -111,6 +129,8 @@ def _pipeline(tmp_path_factory):
         )
     _assert_source_provenance(work, site, base)
     assert code == 0, "the coordinator must accept the bundle before anything is deployed"
+    assert validated, "the offline validator must be asked about the shipped reports"
+    assert {Path(report) for report in validated} == set(check_pbir_valid.find_reports(work / "bundle"))
 
     return {
         "site": site,
