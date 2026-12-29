@@ -87,16 +87,19 @@ work: **stop**.
    (`EVALUATE VALUES('Table'[Col])`) and draft descriptions: business meaning, then unit/grain, then the
    enum domain, e.g. `Latest recorded Body Mass Index (kg/m²), as of the most recent date.` Never invent
    a domain. Close only a clean Desktop you own.
-2. **Edit directly.** One writer, Desktop closed. Add or replace the `/// text` line directly above
-   the object's declaration in `definition/tables/*.tmdl` by an exact-context edit of the current
-   bytes: if the surrounding lines changed, write nothing; on any failure restore the original bytes.
-   No MCP write and no `ExportToTmdlFolder` onto the working definition (it rewrites the whole model
-   from memory). On a bundle, replay it through the wrapper above with `--targets` the edited tables;
-   package edits are never declared.
-3. **Validate before reopening.** `check_datamodel.py <SemanticModel>` with its default parser check
-   must exit 0; a malformed model is never opened.
-4. **Verify read-only.** Reopen and read the intended object's `Description` (for example
-   `INFO.MEASURES()`/`INFO.COLUMNS()`) and the cached rows, then run `check_ai_readiness.py`. No
+2. **Edit directly.** Single writer, Desktop closed. Keep a private copy of each original outside the
+   package. Change only the `///` block directly above one unique, unchanged declaration in
+   `definition/tables/*.tmdl`, at that declaration's indent; write nothing if the declaration is
+   missing, duplicated or changed. Confirm the diff is description lines only. No MCP write and no
+   `ExportToTmdlFolder` onto the working definition (it rewrites the whole model from memory). On a
+   bundle, replay it through the wrapper above with `--targets` the edited tables; package edits are
+   never declared.
+3. **Validate before reopening.** After all edits, `python scripts/check_datamodel.py
+   <path-to-model.SemanticModel>` (default parser) must exit 0. If it fails or the parser is
+   unavailable, stop before opening: undo only your own edit if the file still matches what you wrote,
+   otherwise stop for a human. Never restore a whole file. A pass does not rule out every problem.
+4. **Verify read-only.** Reopen and read the intended object's `Description` with a read-only MCP
+   `Get` (tables, columns, measures) and the cached rows, then run `check_ai_readiness.py`. No
    automatic Save or Refresh, even to repair missing rows or a refused timestamp gate, and no change to
    recorded source evidence: a read is not fresh-data proof and the refresh/persistence gates stand.
 
