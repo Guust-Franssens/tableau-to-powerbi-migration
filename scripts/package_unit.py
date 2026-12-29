@@ -2,7 +2,7 @@
 purpose: assemble ONE diagnostic, no-flags handover package per migration unit (report or datasource).
 usage:   python scripts/package_unit.py --bundle <bundle> --out <dir> [--unit NAME ...]
                                         [--oracle <dir>] [--assets <dir>] [--brief <file>]
-                                        [--gate-root <original-root>] [--provider-package <root> ...]
+                                        [--provider-package <root> ...]
                                         [--assemble-only] [--json <file>] [--quiet]
 
 Issue #446: the three things an agent needs to start one report all exist and NOTHING assembles them.
@@ -236,7 +236,7 @@ import package_role_identity as pri  # noqa: E402  # pylint: disable=wrong-impor
 import package_data_access as data_access  # noqa: E402  # pylint: disable=wrong-import-position
 import check_datamodel as m_syntax  # noqa: E402  # pylint: disable=wrong-import-position
 from bundle_corpus import is_reparse_entry  # noqa: E402  # pylint: disable=wrong-import-position
-from migration_bundle import load_bundle  # noqa: E402  # pylint: disable=wrong-import-position
+from migration_bundle import _receipt_artifacts, load_bundle  # noqa: E402  # pylint: disable=wrong-import-position
 
 # The path budget is measured by `check_path_ceiling.py` and NOWHERE else (#476). Its ceilings were
 # taken end to end against Power BI Desktop 2.157.828.0, and its `utf16_len` counts the UTF-16 code
@@ -276,6 +276,7 @@ from path_flavour import (  # noqa: E402  # pylint: disable=wrong-import-positio
 from path_flavour import separator as flavour_separator  # noqa: E402  # pylint: disable=wrong-import-position
 from path_flavour import inside as inside_lexically  # noqa: E402  # pylint: disable=wrong-import-position
 from path_flavour import join as flavour_join  # noqa: E402  # pylint: disable=wrong-import-position
+from stamp_tableau_provenance import NO_ORIGIN_NOTE  # noqa: E402  # pylint: disable=wrong-import-position
 from tmdl_checks import _QUOTED_NAME_RE  # noqa: E402  # pylint: disable=wrong-import-position
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -1209,13 +1210,16 @@ def scope_provenance(provenance: Any, asset_sha: str | None) -> tuple[dict[str, 
     projected, adjudicated subset - see `shippable_provenance`.
     """
     payload = provenance if isinstance(provenance, dict) else {}
+    # A SHA-256 digest is hex, so case is not identity. Selecting case-insensitively means a
+    # differently-cased duplicate row counts toward the cardinality check instead of hiding from it.
+    wanted = asset_sha.lower() if asset_sha is not None else None
     entries = [
         entry
         for entry in payload.get("inputs") or []
         if isinstance(entry, dict)
         and isinstance(entry.get("input"), dict)
-        and asset_sha is not None
-        and entry["input"].get("sha256") == asset_sha
+        and isinstance(entry["input"].get("sha256"), str)
+        and entry["input"]["sha256"].lower() == wanted
     ]
     return payload, entries
 
@@ -1241,16 +1245,81 @@ def filename_luid(asset: Path | None) -> str | None:
     return found.group(1) if found else None
 
 
-def workbook_identity(entries: list[dict[str, Any]], asset: Path | None) -> dict[str, Any]:
+#: What `workbook_identity` reports for a workbook that is established as LOCAL (#933): no LUID, and
+#: that absence is the finding rather than a failure.
+LOCAL_WORKBOOK_REASON = "local workbook: no Tableau Server LUID is recorded for these bytes"
+
+#: `stamp_tableau_provenance` phase statuses under which a sha-only row can mean "this workbook is
+#: not on the server": `local_only` (no lookup was requested) and `success` (a lookup completed).
+_PHASE_LOCAL_ONLY = "local_only"
+_PHASE_SUCCESS = "success"
+
+
+def _local_workbook_refusal(  # pylint: disable=too-many-return-statements
+    entries: list[dict[str, Any]], asset: Path | None, phase: Any
+) -> str | None:
+    """Why a workbook with no recorded LUID is NOT established as local, or None when it is (#933).
+
+    ⚠️ **Absence of a LUID is only evidence of a local workbook when the record says no lookup went
+    wrong.** A row with no origin is also what a failed or incomplete Server lookup, a redaction
+    withhold, and a stale or foreign document leave behind, and shipping it as "local" would turn a
+    contradiction into a clean S2. So this accepts exactly two shapes and refuses everything else:
+
+    * `phase.status == "local_only"`: no lookup was requested, and the row carries nothing but the
+      local fingerprint; or
+    * `phase.status == "success"`: a lookup completed and the row says it found no workbook
+      (`NO_ORIGIN_NOTE`).
+
+    Either way the phase block must carry `errors` as an EMPTY LIST: the stamper always writes it, so
+    a block without it, or with it malformed or non-empty, is a contradictory or partial record.
+
+    The refusal reasons are constants on purpose: they land in `scope.suppressed_reason` and in
+    `handover.md`, and nothing the document says is interpolated into them. The caller has already
+    refused more than one matching row, so exactly one is read here.
+    """
+    if filename_luid(asset) is not None:
+        return (
+            "asset filename declares a LUID but source-provenance.json records none for these bytes - "
+            "a filename prefix is not an identity"
+        )
+    row = entries[0]
+    origin = row.get("origin")
+    if isinstance(origin, dict) and origin.get("datasource_luid"):
+        return "the provenance row carries a datasource LUID, a different identity namespace from a workbook's"
+    if origin is not None:
+        return "the provenance row records an origin but no workbook LUID"
+    if row.get("lookup_error") is not None:
+        return "a Tableau Server lookup for these bytes did not complete"
+    errors = phase.get("errors") if isinstance(phase, dict) else None
+    if isinstance(errors, list) and errors:
+        return "source-provenance.json records errors for this provenance run"
+    status = phase.get("status") if isinstance(phase, dict) else None
+    note = row.get("origin_note")
+    complete = errors == [] and (
+        (status == _PHASE_LOCAL_ONLY and note is None) or (status == _PHASE_SUCCESS and note == NO_ORIGIN_NOTE)
+    )
+    return (
+        None
+        if complete
+        else "source-provenance.json does not record a completed lookup that found no workbook for these bytes"
+    )
+
+
+def workbook_identity(entries: list[dict[str, Any]], asset: Path | None, phase: Any = None) -> dict[str, Any]:
     """The workbook LUID this unit's renders may be attributed to, or a refusal naming why.
 
-    Returns `{"luid", "match", "workbook_name", "reason"}`. `luid` is None whenever the identity is
-    not established, and `reason` then says which precondition failed - which is the whole verdict,
-    because a unit with no workbook LUID attributes nothing at all (see :func:`select_views`).
+    Returns `{"luid", "match", "workbook_name", "reason", "local"}`. `luid` is None whenever the
+    identity is not established, and `reason` then says which precondition failed - which is the
+    whole verdict, because a unit with no workbook LUID attributes nothing at all (see
+    :func:`select_views`).
+
+    ``local`` is True only for the one case where a missing LUID is the FINDING: a workbook whose single
+    sha-matching provenance row says it is not on the server (:func:`_local_workbook_refusal`). Its
+    row is then shipped, and attribution is still refused - there is no LUID to attribute to.
 
     One source, one cross-check: `source-provenance.json` keyed by the asset's **sha256**, checked
     against the asset filename's LUID prefix when there is one. A disagreement fails closed rather
-    than picking whichever was read first.
+    than picking whichever was read first. ``phase`` is the provenance document's own `phase` block.
     """
     stamped = filename_luid(asset)
     luids = {
@@ -1260,8 +1329,10 @@ def workbook_identity(entries: list[dict[str, Any]], asset: Path | None) -> dict
     }
     if len(luids) > 1:
         return _no_identity(f"source-provenance.json maps this asset's bytes onto {len(luids)} workbook LUIDs")
+    if len(entries) > 1:
+        return _no_identity(f"source-provenance.json holds {len(entries)} rows for this asset's bytes")
     if not luids:
-        return _no_identity("no source-provenance.json entry for this asset's bytes")
+        return _unrecorded_workbook_identity(entries, asset, phase)
 
     luid = next(iter(luids))
     if stamped and stamped.casefold() != luid.casefold():
@@ -1275,12 +1346,26 @@ def workbook_identity(entries: list[dict[str, Any]], asset: Path | None) -> dict
         "match": origin.get("match"),
         "workbook_name": origin.get("workbook_name"),
         "reason": None,
+        "local": False,
     }
 
 
 def _no_identity(reason: str) -> dict[str, Any]:
     """No usable workbook identity, carrying the precondition that failed."""
-    return {"luid": None, "match": None, "workbook_name": None, "reason": reason}
+    return {"luid": None, "match": None, "workbook_name": None, "reason": reason, "local": False}
+
+
+def _unrecorded_workbook_identity(entries: list[dict[str, Any]], asset: Path | None, phase: Any) -> dict[str, Any]:
+    """The identity of a workbook whose (at most one) matching row records no workbook LUID (#933).
+
+    No row at all is plain absence and is never synthesized into a local finding.
+    """
+    if not entries:
+        return _no_identity("no source-provenance.json entry for this asset's bytes")
+    refusal = _local_workbook_refusal(entries, asset, phase)
+    if refusal is not None:
+        return _no_identity(refusal)
+    return {"luid": None, "match": None, "workbook_name": None, "reason": LOCAL_WORKBOOK_REASON, "local": True}
 
 
 #: What a synthesized datasource provenance row records as its ``origin.match``: the packager hashed
@@ -3625,8 +3710,9 @@ def _brief_scope(bundle: Path, unit: str, assets_dir: Path | None) -> str:
             spec = parse_workbook(resolved.path)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             raise PackagingError("brief_scope_unassessable") from exc
-        shared = any(row.get("published_datasource") is not None for row in spec["data_sources"])
-        scope = "report_only_shared_model" if shared else "model_and_report"
+        scope = pri.workbook_brief_scope(spec)
+        if scope is None:
+            raise PackagingError("brief_scope_unassessable")
     else:
         raise PackagingError("brief_scope_unassessable")
     return scope
@@ -5158,6 +5244,171 @@ def _cannot_data_access(code: str = "projection-invalid") -> data_access.DataAcc
     )
 
 
+def _snapshot_engine_files(bundle: Path, unit: str, asset_digest: str) -> dict[str, str]:
+    """Intersect the original receipt and engine tree, never the scoped path-only package receipt."""
+    manifest = (bundle / "input_manifest.json").read_bytes()
+    report = (bundle / "report.json").read_bytes()
+    inputs = pfs.parse_manifest_text(manifest.decode("utf-8"))
+    receipt = pfs.parse_manifest_text((bundle / "engine-output-receipt.json").read_text(encoding="utf-8"))
+    (asset,) = inputs["assets"]
+    tree = inputs["engine_output_tree"]
+    records = _receipt_artifacts(receipt["artifacts"])
+    if (
+        asset["sha256"] != asset_digest
+        or not _names_unit(asset["name"], unit)
+        or engine_unit_names(pfs.parse_manifest_text(report.decode("utf-8"))) != ([unit], [])
+    ):
+        return {}
+    if (
+        receipt["engine"]["canonical"] is not True
+        or receipt["engine"]["source"] != "plugin"
+        or receipt["version"] != 1
+        or receipt["report_sha256"] != hashlib.sha256(report).hexdigest()
+        or receipt["input_manifest_sha256"] != hashlib.sha256(manifest).hexdigest()
+    ):
+        return {}
+    if tree["version"] != 1 or not records or len(records) != len(receipt["artifacts"]):
+        return {}
+    csvs = [key for key in records if key.lower().endswith(".csv")]
+    if len(csvs) != 1 or csvs != [key for key in tree["files"] if key.lower().endswith(".csv")]:
+        return {}
+    return {key: row["sha256"] for key, row in records.items() if tree["files"].get(key) == row["sha256"]}
+
+
+def _record_snapshot_csv(bundle: Path, dest: Path, result: dict, files: dict[str, str]) -> None:  # pylint: disable=too-many-locals
+    """Only the engine's exact Import literal and its normal localization may carry the original CSV hash."""
+    asset = result["artifacts"]["asset"]
+    localized = result["data_sources"]
+    if (
+        result["kind"] != KIND_WORKBOOK
+        or not asset
+        or not asset.lower().endswith(".twbx")
+        or len(localized["shipped"]) != 1
+        or data_access.package_spec_facts(read_json(dest / pri.SPEC_NAME)).refusal_code != "source-key-invalid"
+    ):
+        return
+    try:
+        unit = result["unit"]
+        originals = _snapshot_engine_files(bundle, unit, files[asset])
+        if not originals:
+            return
+        prefix = f"{result['artifacts']['model']}/definition/tables/"
+        uses = []
+        for table in files:
+            if table.startswith(prefix) and table.endswith(".tmdl"):
+                key = f"pbip/{unit}/{table.removeprefix('fabric/')}"
+                raw = (bundle / key).read_bytes()
+                if originals.get(key) != hashlib.sha256(raw).hexdigest():
+                    return
+                uses.extend((table, raw, use) for use in _literal_file_uses(raw))
+        if len(uses) != 1:
+            return
+        table, raw, (source, (start, end)) = uses[0]
+        csv = Path(source).relative_to(bundle.absolute()).as_posix()
+        # The engine names the data folder after the datasource, not necessarily the workbook.
+        if not pfs.is_canonical_key(csv) or not csv.startswith("data/") or not csv.lower().endswith(".csv"):
+            return
+        shipped = localized["shipped"][0]
+        relative = _packaged_data_target(source, {})
+        tail = relative.replace("/", os.sep)
+        rewritten = raw[: start - 1] + f'{localized["parameter"]} & "{tail}"'.encode() + raw[end + 1 :]
+        if (
+            originals[csv] == files[shipped["path"]]
+            and shipped["path"] == f"data/{relative}"
+            and files[table] == hashlib.sha256(rewritten).hexdigest()
+        ):
+            shipped["engine_sha256"] = originals[csv]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, pfs._ManifestError):  # pylint: disable=protected-access
+        return
+
+
+def _snapshot_shape(body: str) -> str:
+    """Ignore trivia and text values, never identifiers or executable metadata."""
+    tokens, _ = m_syntax._tokenize(body)  # pylint: disable=protected-access
+    return " ".join('""' if token.text.startswith('"') else token.text for token in tokens)
+
+
+def _snapshot_csv_query(body: str, folder: FolderRoot) -> bool:
+    """Match the engine's complete result chain, not a File.Contents in an unused let binding."""
+    query = _snapshot_shape(body)
+    read = f'Csv.Document ( File.Contents ( {folder.name_token} & "" )'
+    if query in (read + " )", f"let Source = {read} ) in Source"):
+        return True
+    promoted = (
+        f'let Source = {read} , [ Delimiter = "" , Encoding = 1252 , QuoteStyle = QuoteStyle.Csv ] ) , '
+        "Promoted = Table.PromoteHeaders ( Source , [ PromoteAllScalars = true ] )"
+    )
+    if query == promoted + " in Promoted":
+        return True
+    typed = promoted + " , Typed = Table.TransformColumnTypes ( Promoted , "
+    pair = r'\{ "" , (?:Int64\.Type|type (?:number|text|datetime|logical)) \}'
+    return query.startswith(typed) and bool(
+        re.fullmatch(rf'\{{ {pair}(?: , {pair})* \}}(?: , "")? \) in Typed', query[len(typed) :])
+    )
+
+
+def _snapshot_import(documents: list[tuple[str, bytes]], folder: FolderRoot) -> bool:
+    """The only M besides the Import must be inert generated text parameters."""
+    member = folder.tail_spans[0][0]
+    if not member.startswith("definition/tables/") or folder.member != "definition/expressions.tmdl":
+        return False
+    for key, raw in documents:
+        text = raw.decode("utf-8-sig")
+        blocks = m_syntax.iter_m_blocks_text(text)
+        kinds = [match[1] for line in text.splitlines() if (match := _PARTITION_HEADER_RE.fullmatch(line))]
+        if key == member:
+            if kinds != ["m"] or len(blocks) != 1 or not _snapshot_csv_query(blocks[0][0], folder):
+                return False
+            if not re.search(r"(?m)^[ \t]*partition .+ = m\s+mode: import\s+source\s*=", text):
+                return False
+        elif any(kind != "calculated" for kind in kinds) or (blocks and key != folder.member):
+            return False
+        elif key == folder.member:
+            parameter = '"" meta [ IsParameterQuery = true , Type = "" , IsParameterQueryRequired = true ]'
+            if any(_snapshot_shape(body) != parameter for body, _, _ in blocks):
+                return False
+    return True
+
+
+def verified_snapshot_digest(facts: pri._Facts) -> str | None:  # pylint: disable=protected-access,too-many-return-statements
+    """Context for S2's owned workbook only. All inputs are held or read against this S1."""
+    localized = facts.manifest.get("data_sources")
+    sources = facts.spec_document["data_sources"]
+    if (
+        len(sources) != 1
+        or not facts.source_key.lower().endswith(".twbx")
+        or data_access._package_local_facts(localized) != (True, None)  # pylint: disable=protected-access
+        or len(localized.get("shipped", [])) != 1
+    ):
+        return None
+    row = localized["shipped"][0]
+    digest = row.get("engine_sha256")
+    if not digest or not isinstance(row.get("path"), str) or facts.digests.get(row["path"]) != digest:
+        return None
+    asset = facts.verified.read_verified_member(facts.root, facts.source_key)
+    if not isinstance(asset, pfs.HeldVerifiedMember) or not data_access.matches_embedded_extract(
+        asset.content, sources[0].get("connection", {})
+    ):
+        return None
+    documents = []
+    for key in facts.under(facts.model_role):
+        if key.endswith(".tmdl"):
+            held = facts.verified.read_verified_member(facts.root, key)
+            if not isinstance(held, pfs.HeldVerifiedMember):
+                return None
+            documents.append((key.removeprefix(f"{facts.model_role}/"), held.content))
+    folder = interpret_folder_parameter(documents).root
+    if not folder or folder.mode != NAMED_FILES or len(folder.tail_spans) != 1:
+        return None
+    directory = folder.value.replace("\\", "/")
+    if directory not in (f"{PACKAGE_ROOT_TOKEN}/data/", f"{facts.root.as_posix()}/data/"):
+        return None
+    tail = folder.tails[0].replace("\\", "/")
+    if row["path"] != f"data/{tail}" or not tail.lower().endswith(".csv"):
+        return None
+    return digest if _snapshot_import(documents, folder) else None
+
+
 def _checked_data_access(assessment: data_access.DataAccessAssessment) -> data_access.DataAccessAssessment:
     """Validate before shipment, refuse every dropped field, and strictly round-trip the wire bytes."""
     checked = data_access.parse_data_access(assessment.dumps())
@@ -5382,7 +5633,7 @@ def _selected_data_provider(  # pylint: disable=too-many-return-statements
     return (data_access.provider_reference(provider.unit), assessment), None
 
 
-def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-locals,too-many-return-statements
+def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-locals,too-many-return-statements,too-many-branches
     bundle: Path,
     dest: Path,
     localized: dict[str, Any],
@@ -5425,10 +5676,27 @@ def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-
             requested_scope=policy.requested_scope,
             provider=provider,
         )
+        if (
+            assessment == _cannot_data_access("source-key-invalid")
+            and current.topology == pri.TOPOLOGY_OWNED_MODEL
+            and inputs.snapshots[-1].projection is not None
+            and any(row.get("engine_sha256") for row in inputs.localized["shipped"])
+        ):
+            handoff = current.data_access_handoff(dest)
+            if (
+                not isinstance(handoff, pri.PackageDataAccessHandoff)
+                or handoff.migration_spec.content != inputs.snapshots[-1].spec
+            ):
+                return _cannot_data_access(), notes
+            facts = handoff.facts
+            if isinstance(facts, data_access._SnapshotFacts):  # pylint: disable=protected-access
+                assessment = data_access.EMBEDDED_SNAPSHOT
+        else:
+            facts = data_access.package_spec_facts(spec)
         return _checked_data_access(
             data_access.reconcile_package_data_access(
                 assessment,
-                data_access.package_spec_facts(spec),
+                facts,
                 requested_scope=policy.requested_scope,
                 fallback_authorization=policy.fallback_authorization,
                 provider=provider,
@@ -5443,11 +5711,17 @@ def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-
 
 def _data_access_notice(assessment: data_access.DataAccessAssessment) -> str:
     """Only strictly checked, closed fields enter the visible handover/README/CLI summary."""
-    return (
+    notice = (
         f"DATA_ACCESS state={assessment.state} validation={assessment.validation} "
         f"scope={assessment.effective_scope or 'none'} ceiling={assessment.max_phase2_claim} "
         f"codes={','.join(assessment.codes)}"
     )
+    if assessment.state == "snapshot_ready":
+        notice += (
+            " Frozen snapshot for local review only; no original source verification or production readiness."
+            " Stop if a live source is required."
+        )
+    return notice
 
 
 def _seal_package(
@@ -5536,7 +5810,7 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
     if handover_note:
         notes.append(handover_note)
 
-    _payload, entries = scope_provenance(read_json(bundle / "source-provenance.json"), sha256_of(asset))
+    provenance_payload, entries = scope_provenance(read_json(bundle / "source-provenance.json"), sha256_of(asset))
     # #480 round 6, the SECOND untrusted document, contained at its own intake for the same reason as
     # the oracle capture. Its `origin.workbook_luid` is server-supplied, and three consumers read it
     # before anything sweeps it: `shippable_provenance` ships it, `render_handover` interpolates it
@@ -5559,8 +5833,10 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
         provenance = shippable_provenance(entries, identity, unit, suppress=bool(identity.get("reason")))
         oracle_identity = _no_identity("a datasource unit has no Tableau views, so nothing is attributed to it")
     else:
-        identity = workbook_identity(entries, asset)
-        provenance = shippable_provenance(entries, identity, unit)
+        identity = workbook_identity(entries, asset, provenance_payload.get("phase"))
+        # A LOCAL workbook ships its one sha-only row: suppressing it deletes the only record of which
+        # bytes were packaged. Every other missing LUID keeps the default, which suppresses (#933).
+        provenance = shippable_provenance(entries, identity, unit, suppress=False if identity["local"] else None)
         oracle_identity = identity
     write_json(dest / "source-provenance.json", provenance)
     write_json(dest / "report.json", scope_report(engine_report, unit))
@@ -5623,7 +5899,9 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
     }
     provisional = _checked_data_access(_cannot_data_access())
     (dest / DATA_ACCESS_NAME).write_bytes(provisional.dumps().encode("utf-8"))
-    _seal_package(dest, result)
+    files = package_contents(dest)
+    _record_snapshot_csv(bundle, dest, result, files)
+    _seal_package(dest, result, files=files)
     inputs = _data_access_inputs(dest, result["data_sources"], provider_packages)
     assessment, data_notes = _assess_package_data_access(
         bundle, dest, result["data_sources"], gate_root=gate_root, provider_packages=provider_packages, inputs=inputs
@@ -6995,11 +7273,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Its bytes travel, never its external path"
         ),
     )
-    parser.add_argument(
-        "--gate-root",
-        type=Path,
-        help="exact original gate bundle or parser-spec directory/file; defaults to load_bundle(bundle).migration_dir",
-    )
+    parser.add_argument("--gate-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--provider-package",
         type=Path,
@@ -7161,6 +7435,14 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     bundle = args.bundle.resolve()
     if not bundle.is_dir():
         parser.error(f"--bundle {args.bundle} is not a directory")
+    if args.gate_root is not None:
+        try:
+            load_bundle(args.gate_root)
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            parser.error(
+                "cannot load --gate-root; omit --gate-root to use --bundle, or supply the original bundle "
+                "or parser spec (file or directory), not the run folder"
+            )
     oracle_dir = args.oracle.resolve() if args.oracle else discover_dir(bundle, ("oracle", "_oracle"))
     assets_dir = args.assets.resolve() if args.assets else discover_dir(bundle, ("assets",))
 

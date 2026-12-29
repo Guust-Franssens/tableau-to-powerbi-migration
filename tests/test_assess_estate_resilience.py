@@ -3,6 +3,7 @@
 import http.client
 import importlib.util
 import json
+import sqlite3
 import sys
 import urllib.error
 from pathlib import Path
@@ -523,6 +524,45 @@ def test_pass1_is_checkpointed_before_the_secondary_passes(monkeypatch, no_sleep
     assert no_sleep == []
 
 
+def test_catalogue_collection_reads_only_listings_and_writes_no_false_zeros(monkeypatch, no_sleep, tmp_path):
+    server = FakeTableau()
+    site = _site(server, monkeypatch)
+    survey = {"workbooks": [{"name": "Sales", "published_dependencies": [{"datasource_name": "ds-1"}]}]}
+    raw = assess_estate.collect(site, survey, catalogue=True)
+    paths = server.paths()
+    assert [k for k in ("workbooks", "datasources", "projects") if any(k in p for p in paths)] == [
+        "workbooks",
+        "datasources",
+        "projects",
+    ]
+    for skipped in ("/views?", "/groups", "/flows", "/subscriptions", "/dataAlerts", "/customviews", "/permissions"):
+        assert not any(skipped in p for p in paths), skipped
+    assert not any("graphql" in p or "serverinfo" in p for p in paths)
+    assert any("/workbooks" in p for p in paths) and any("/projects" in p for p in paths)
+
+    assembled = assess_estate.assemble(raw, 0.8)
+    assert assembled["coverage"] == "catalogue" and "scoring" in assembled["omitted"]
+    assert len(assembled["dependencies"]) == 1
+    db = assess_estate.write_store(tmp_path, raw, assembled)
+    conn = sqlite3.connect(db)
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert not tables & set(assess_estate.OMITTED_TABLES) and {"workbook", "datasource", "project"} <= tables
+    assert conn.execute(
+        "SELECT tier, complexity, complexity_understated, subscriptions, has_user_reference FROM workbook"
+    ).fetchall() == [(None,) * 5]
+    assert conn.execute("SELECT COUNT(*) FROM dependency").fetchone() == (1,)
+    conn.close()
+    assert no_sleep == []
+
+
+def test_catalogue_run_refuses_to_overwrite_existing_raw_evidence(monkeypatch, tmp_path):
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "structure.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["assess_estate.py", "--out", str(tmp_path), "--catalogue-only"])
+    assert assess_estate.main() == 2
+    assert (tmp_path / "raw" / "structure.json").read_text(encoding="utf-8") == "{}"
+
+
 # --- 6. timeouts are named, configurable, and actually reach the socket --------------------------
 
 
@@ -724,7 +764,7 @@ def test_a_mid_run_abort_removes_previous_final_artifacts(monkeypatch, no_sleep,
     monkeypatch.setattr(assess_estate, "resolve_env", lambda *_a, **_k: dict(ENV))
     monkeypatch.setattr(assess_estate, "env_source", lambda *_a, **_k: "test")
 
-    def aborting_collect(_site, _survey, checkpoint=None):
+    def aborting_collect(_site, _survey, checkpoint=None, catalogue=False):
         if checkpoint:
             checkpoint(
                 {

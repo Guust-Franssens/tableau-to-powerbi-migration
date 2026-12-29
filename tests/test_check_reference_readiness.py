@@ -1,9 +1,8 @@
 """Tests for the reference-readiness ENTRY gate (issue #421).
 
 The load-bearing property is **fail closed**: `blind`, `unverifiable` and `insufficient-grade` are
-all distinct from `ready`, and none may exit 0. A readiness gate that green-lights on absent or
-unattributable evidence is worse than no gate, because it launches an agent to build confidently
-against nothing.
+all distinct from `ready`. A package-only warning for absent hidden tooltip evidence (#930)
+must never grant the page credit.
 
 Round-1 review of PR #428 found eight ways it exited 0 on evidence it should refuse. Each has a test
 below naming its finding number, and each was mutation-proved by
@@ -2977,6 +2976,68 @@ def test_unparseable_package_source_never_prints_its_absolute_path(
 
 def _reseal_start_fixture(root: Path) -> None:
     seal(root, **json.loads((root / bundle_corpus.PACKAGE_MARKER).read_bytes()))
+
+
+def _tooltip_package(tmp_path: Path, case: str = "") -> Path:
+    root = tmp_path / "WB"
+    old = build_package(
+        root, "WB", worksheets=["Overview", "Detail", "Other"] if case == "other-gap" else ["Overview", "Detail"]
+    )
+    asset = root / "assets" / "WB.twb"
+    target = "Detail Extra" if case == "prefix" else "Detail"
+    tooltip = (
+        '<worksheet name="Overview"><customized-tooltip><formatted-text>'
+        f'<run>&lt;Sheet name="{target}" maxwidth="420" maxheight="300" filter="&lt;All Fields&gt;"&gt;</run>'
+        "</formatted-text></customized-tooltip></worksheet>"
+    )
+    asset.write_text(
+        asset.read_text(encoding="utf-8").replace("<worksheet name='Overview' />", tooltip), encoding="utf-8"
+    )
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+    provenance = root / "source-provenance.json"
+    provenance.write_text(provenance.read_text(encoding="utf-8").replace(old, digest), encoding="utf-8")
+    entries = [("Overview", "manual", ["layout_grade", "text_readable", "validation_grade"])]
+    if case == "rejected":
+        entries.append(("tableau-DETAIL", "manual", []))
+    write_reference(root, entries, source_sha=digest, view_type="worksheet")
+    hidden = [] if case == "visible" else ["Detail"]
+    if case == "no-visible":
+        hidden.append("Overview")
+    for name in hidden:
+        page_id = crr.engine_page_id("page-ws-" + name)
+        page = root / "fabric" / "WB.Report" / "definition" / "pages" / page_id / "page.json"
+        page.write_text(json.dumps({"name": page_id, "visibility": "HiddenInViewMode"}), encoding="utf-8")
+    if not case:
+        ordinary = crr.scan(root, explicit_source=asset)
+        assert ordinary["status"] == "FINDINGS" and ordinary["pages_ready"] == ordinary["pages_blind"] == 1
+    seal_package(root, "WB")
+    return root
+
+
+def test_hidden_tooltip_warns_only_at_package_entry(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Dispatch still needs binding and warns without granting the blind page any credit."""
+    root = _tooltip_package(tmp_path)
+    assert crr.main([str(root), "--json", "-"]) == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+    assert report["status"] == "START_READY" and report["package_binding"][0]["exit_code"] == 0
+    assert (report["pages_ready"], report["pages_expected"], report["pages_blind"]) == (1, 2, 1)
+    assert report["units"][0]["status"] == "FINDINGS" and report["units_ready"] == 0
+    gap = report["units"][0]["pages"][1]
+    assert gap["readiness"] == "blind" and gap["evidence"] == "absent" and gap["grade"] == crr.GRADE_UNKNOWN
+    assert "unscored" in gap["warning"] and gap["warning"] in crr.render(report)
+    assert "Detail" not in output and "_hidden_tooltip" not in output
+
+
+@pytest.mark.parametrize("case", ["visible", "prefix", "no-visible", "other-gap", "rejected", "strict"])
+def test_hidden_tooltip_cannot_excuse_other_findings(tmp_path: Path, case: str) -> None:
+    """Each control independently blocks despite the same validation-grade Overview capture."""
+    report = crr.scan(_tooltip_package(tmp_path, case), require_validation_grade=case == "strict")
+    assert report["package_readiness"][0]["failed_stage"] == "reference"
+    assert report["status"] == "FINDINGS" and report["pages_ready"] == 1
+    assert report["pages_blind"] == (2 if case == "other-gap" else 1)
+    assert "warning" not in report["units"][0]["pages"][1]
+    assert bool(report["evidence_rejected"]) == (case == "rejected")
 
 
 def _blind_reference_fixture(root: Path) -> None:

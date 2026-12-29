@@ -39,7 +39,8 @@ For an **approved live project**:
 & $t2p status --run '<absolute-run>'
 ```
 
-Use the absolute run printed by `start`; assessment is site-wide and exit 0 means capture only.
+Use the absolute run printed by `start`; the assessment stage of a scoped start reads the site's workbook, datasource and project
+listings only (no usage, IAM or scoring; run `t2p assess` for the estate assessment), and exit 0 means capture only.
 After successful capture, continue with the [agent handoff](../AGENTS.md#starting-a-migration--the-dispatchers-job):
 private briefs, START_READY / 0 before builders or validators, and independent Tableau sign-off.
 Keep status output private. Doctor checks tooling, not source access or migration readiness.
@@ -630,7 +631,7 @@ and prints absolute run/bundle/handover/reference paths. Repo-local `_runs` is t
 `--runs-parent` is opt-in. Do not pre-allocate a second run or silently widen scope. Local folders,
 `.twb/.twbx` and `.tds/.tdsx` use the expert/manual routes in §2 or the
 [one-workbook guide](start-with-one-workbook.md). Published `sqlproxy` source calcs live on the server;
-migrate the `.tds/.tdsx` first rather than infer a complete model from a dependent workbook.
+fetch the `.tds/.tdsx` as evidence rather than infer a complete model from a dependent workbook.
 
 The brief is a **file**, not a conversation: it survives a dropped session and gives stateless agents
 the same intent. **Issue each unit's current v2 brief before packaging** at the final private path
@@ -653,8 +654,23 @@ Ask **once**, in one message, reusing known answers:
 5. **who drives refreshes?** `uia` (default automated route) or `operator` (human-driven Desktop
    handoff only).
 
+Record any source restrictions with the affected workbook in the private brief **before
+contacting a database**. If production is excluded, do not probe it. Record the original
+source and any proposed test target separately. A requested alternative is not authority
+to change the connection or proof that production works.
+
+**Delivery target, before any provider brief.** A single selected workbook requests one owned
+report/model unless you chose a shared target explicitly. A published source is evidence of a
+dependency, not authorisation to commission its delivery, and no `package_unit.py` run is a dry run.
+Decide from the survey and provenance you already hold, read-only. If the owned model cannot establish
+its real source legs, or the workbook uses two distinct published providers that one binding cannot
+share, stop before provider fanout and offer what is supported (explicit shared delivery for a single
+provider, or split the workbook). Repeated references to one provider are fine; unresolved identity is unknown, not
+two providers. This is a manual decision, not enforced by the packager, which cannot see intent across
+commands (owned integration of published sources is not supported yet, #857/#858).
+
 Record exact source/working paths, dependencies, limitations and reference provider/capabilities/
-grade/ceiling. Pass the brief in every delegation, providers first; never fabricate a spec.
+grade/ceiling. Pass the brief in every delegation (providers first only for commissioned shared work); never fabricate a spec.
 Dispatch `@tableau-migrator` via the task/subagent tool, passing the existing bundle and exact run/unit.
 Unavailable dispatch blocks work; it is not permission for inline substitution.
 The migrator prepares; builders/validator wait for the complete current package-cohort
@@ -768,7 +784,7 @@ These are **expert/manual routes**, not a second normal front door:
 
 | input | first move |
 |---|---|
-| Server/Cloud site | Survey → assess → lineage → harvest → convert below; providers before consumers. |
+| Server/Cloud site | Survey → assess → lineage → harvest → convert below; providers before consumers only for commissioned shared work. |
 | Folder of `.twb/.twbx` | `python scripts/run_estate.py --input <folder> --output <absolute-run>/bundle`; parsed specs determine local ordering. |
 | One `.twb/.twbx` | `python scripts/parse_tableau.py <file> -o <spec>`, then task-tool dispatch of `@tableau-migrator` with the brief; see the [one-workbook guide](start-with-one-workbook.md). |
 | `.tds/.tdsx` | `parse_tableau.py` accepts it directly; model-first phase, no report. |
@@ -1074,7 +1090,7 @@ and 2/5 reproduced by running the command:
 
 | exit | constant | meaning | what to do |
 |---|---|---|---|
-| `0` | `EXIT_OK` | `ESTATE: READY` — DoD not failed, no approval collisions, no invalid reports, no report-referenced BLANK() placeholders, no empty models | proceed |
+| `0` | `EXIT_OK` | `ESTATE: READY` — DoD not failed, no approval collisions, no invalid reports, no report-referenced BLANK() placeholders, no empty models, PBIR validation established (or the unit declared report-free) | proceed |
 | `1` | `EXIT_ENGINE_FAILED` | the engine itself exited non-zero | read the last 2000 chars it printed (the wrapper prints them to stderr) |
 | `2` | `EXIT_USAGE` | ✅ reproduced both shapes: `--input` missing without `--slice-only` prints `ERROR: --input is required…`; a missing `--output` is argparse's own exit 2 | fix the command |
 | `3` | `EXIT_DOD_FAILED` | engine's definition of done is `failed` | **§3 decision point** — do not deploy |
@@ -1087,6 +1103,7 @@ and 2/5 reproduced by running the command:
 | `10` | `EXIT_PATH_CEILING` | **pre-engine refusal** (#479): the projected canonical PBIP path exceeds Power BI Desktop's measured UTF-16 file or directory ceiling, or the estate cannot be assessed safely; workbook IDs do not shorten datasource or other residual source-derived paths. A datasource unit is projected only as its visual-free shell, so a longer datasource path is refused with the same exit after conversion, by the emitted-tree measurement | allocate a run under a short EXTERNAL parent instead: `python scripts/work_dirs.py <unit> --runs-parent <short-dir> --json`, then point `--output` at that run's `bundle/` and retry: `LongPathsEnabled` and `\\?\` prefixes do not make Desktop accept these paths |
 | `11` | `EXIT_PROVENANCE_FAILED` | **post-engine refusal** (#576) — `<bundle>/source-provenance.json` could not be published, or the published result is not a pass: a failed or empty stamp, or one that contradicts itself (a `success`/`local_only` status carrying no inputs, a count that disagrees with its list) | read `<bundle>/source-provenance.json` — `phase.status` and `phase.errors[].code` name the cause; nothing downstream (adjudication, handover slices) ran |
 | `12` | `EXIT_UNIT_IDS` | **staging or identity refusal** (#836): the host cannot hard-link selected workbooks, reconcile or enumerate the `engine-input/` mirror, verify the engine's report paths and unchanged source bytes, or safely restore a declared display name | keep the bundle as evidence; resolve the named source/destination or identity discrepancy and retry the same run. No copy fallback is attempted; a hard-link probe refusal occurs before reservation, while later failures reuse already reserved IDs |
+| `13` | `EXIT_VALIDATION_UNAVAILABLE` | **applicable PBIR validation was not established** (#661): CLI absent, crash/timeout/unusable output, `PBIR_SCHEMA_UNREACHABLE` without a known defect, or no discovered report where the engine did not declare the report question inapplicable. Defects (exit 7) outrank it; the output is retained but not validated | read `<bundle>/pbir-validity-check.json`. Report the facts separately (tool present, schema access, defects); the cause of a schema failure is unknown unless the CLI says. `powerbi-report-author doctor --check-network` is a diagnostic only and does not clear a report-level `PBIR_SCHEMA_UNREACHABLE`. Never disable TLS verification or change trust stores automatically |
 
 ❌ **Correction: exits 5 and 6 are NOT "pending branch only"** — the previous edition said so, and
 §5.1 check 10 was written against the same stale assumption. Both shipped 2026-08-13 (#109, #111).
@@ -1253,15 +1270,19 @@ python scripts\package_unit.py --bundle _bundle --unit <Unit> --brief <unit-spec
     --reference migrations\workbooks\<slug>\reference `
     --out _runs\<NNN>-<slug>\packages `
     --json _runs\<NNN>-<slug>\packages\packaging.json
-# After construction and original data proof, bind separately when applicable:
+# If status reports a data-access refusal, resolve it with the source owner before repackaging.
+# Bind other independent packages separately when applicable:
 python scripts\set_data_folder.py --package <absolute-package>
 # Final Phase-1 readiness (stdout-only JSON; never a file-valued --json):
 python scripts\check_reference_readiness.py _runs\<NNN>-<slug>\packages\<Unit> --json -
 # Diagnostic work, not COMPLETE:
 python scripts\check_unit.py _runs\<NNN>-<slug>\packages\<Unit>
-# After final-v3 evidence: H is supplied by the caller, never discovered on disk.
+# After final-v3/v4 evidence: H is supplied by the caller, never discovered on disk.
 python scripts\check_unit.py <package> --scope all --receipt-sha256 <caller-held-final-sha256>
 python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <caller-held-final-sha256>
+# Optional v4 human acceptance: keep the closed approval JSON at <run>\assessment\approvals\<unit>.json.
+python scripts\check_unit.py <package> --scope all --receipt-sha256 <H> --approval-record <approval.json>
+python scripts\promote_unit.py --package <package> --slug <slug> --receipt-sha256 <H> --approval-record <approval.json>
 ```
 
 `--reference` is optional and accepts one existing manual-capture `reference\` directory for exactly
@@ -1301,7 +1322,10 @@ Construction remains diagnostic; all ordinary binding, role-identity and final p
 manual names/types differently from the reference/readiness authority. The producer/grouper fix in
 PR #658 does not fix that consumer or make an entry-ready manual package final-complete.
 
-The last two commands use **identical exact lowercase 64-hex H**, without a prefix. Only the
+The final check and promotion use **identical exact lowercase 64-hex H**, without a prefix. For v4,
+an optional external approval record binds the human's explicit acceptance to the exact unit,
+package revision, and open finding IDs; the file must remain outside the package. It does not change
+receipt bytes or excuse missing evidence. Only the
 all-scope checker may return COMPLETE/0; tokenless all-scope and every layer scope are not COMPLETE.
 It judges the current pinned owned/import package, original W, current v2 brief and all remaining
 data/AI/visual/history evidence. Current v2 numeric `none` waives comparison only, with the exact
@@ -1509,22 +1533,30 @@ stops are the same questions with strictly more waiting, and each is another cha
 customer out of the room. Where the brief (§1.5) already answered one, **apply it and say so** — do
 not re-ask.
 
-1. Published datasources → fetch the `.tds` and migrate it first, or proceed knowingly incomplete.
+1. Published datasources → fetch the `.tds` as read-only evidence and apply the owned default (see §1.5 delivery target); ask only if the plan must change.
 2. Unproven live sources → follow [live-source-reachability](../.github/skills/live-source-reachability/SKILL.md);
    distinguish structural findings from human credential/dialog stops, or use the brief's model-only
    unvalidated fallback.
-3. Extract-only sources → materialize real rows, or model-only.
+3. Extract-only sources → explain what the saved copy means: “Power BI can review these
+   saved rows, but they won't update from the original database.” Report the extract date
+   if known, otherwise “unknown”. Repeat this limitation at handoff. If live data is required
+   or snapshots are prohibited, stop that workbook for a human decision before using the copy.
+   Never substitute a copy for a known database without approval.
 4. The high-severity `limitations_encountered` digest → proceed, or narrow scope.
 
-Each question is answered once per migration, not once per session. A fallback clears neither
-credentials nor validation; reuse actual choices, never infer authorization from autonomy.
+Name the project, workbook and source, what Power BI can use, and what remains unverified.
+Group identical decisions only for the same source and scope. Continue independent workbooks.
+A fallback clears neither credentials nor validation. Reuse actual choices; never infer
+authorization from autonomy.
 
 ### 3.1 After assess/lineage — published datasources
 
 A workbook pointing at a published datasource has its calcs on the *server*. Migrating the workbook
 first rebuilds an incomplete model.
 
-**Ask:** fetch the `.tds`/`.tdsx` and migrate the datasource first, or proceed knowingly incomplete?
+Fetch the `.tds`/`.tdsx` as read-only evidence; that is not delivery. Apply the owned default
+without asking. Ask only if the plan must change, for example when two distinct published providers
+that one binding cannot share force a split.
 
 ### 3.2 After convert — the DoD gate (`exit 3`) and the empty-model gate (`exit 6`)
 
@@ -1971,9 +2003,9 @@ estate as *ready for review*, never as *validated*.
 
 ❌ **A green `validate` is necessary, not sufficient.** TMDL deserialization and
 `powerbi-report-author validate` both pass defects that only surface in Desktop **with data**. And
-`validate` reports 0 errors even when it could not fetch the visual schema at all
-(`PBIR_SCHEMA_UNREACHABLE`) — `preflight.ps1` checks mechanically whether a green result this session
-means "schema-checked" or only "structure-checked".
+`validate` exits 0 when it could not fetch the visual schema at all
+(`PBIR_SCHEMA_UNREACHABLE`), so `check_pbir_valid.py` treats that as **not validated** (exit 2, or 1 if a
+real defect is also present). Bare `preflight.ps1` `doctor` never tests the network.
 
 ❌ **The engine's own output currently fails `validate`** on this estate (§4.9, issue #108), so a red
 result there is not evidence about *your* migration.
@@ -2183,12 +2215,12 @@ Placeholders used in this document — and where the real value lives:
 
 `—` means that script cannot return that exit code.
 
-| script | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `preflight.ps1` | ready | critical missing | — | — | — | — | — | — | — | — | — | — | — |
-| `assess_estate.py` | assessed (may be secondary-degraded) | nothing assessed · sign-in refused (raises) | usage | **a PRIMARY listing is incomplete** | — | — | — | — | — | — | — | — | — |
-| `run_estate.py` | READY | engine failed | usage | **DoD failed** | approval collision | non-canonical engine | **empty model** | **invalid PBIR** | **BLANK() placeholder** | **bundle rewrite refused** | **path ceiling / cannot assess** | **provenance not published / not a pass** | **unit-ID staging / identity refused** |
-| `deploy_estate.py` | all deployed | item failed / refused | preflight | **incomplete by skip** | — | — | — | — | — | — | — | — | — |
+| script | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `preflight.ps1` | ready | critical missing | — | — | — | — | — | — | — | — | — | — | — | — |
+| `assess_estate.py` | assessed (may be secondary-degraded) | nothing assessed · sign-in refused (raises) | usage | **a PRIMARY listing is incomplete** | — | — | — | — | — | — | — | — | — | — |
+| `run_estate.py` | READY | engine failed | usage | **DoD failed** | approval collision | non-canonical engine | **empty model** | **invalid PBIR** | **BLANK() placeholder** | **bundle rewrite refused** | **path ceiling / cannot assess** | **provenance not published / not a pass** | **unit-ID staging / identity refused** | **applicable PBIR validation not established** |
+| `deploy_estate.py` | all deployed | item failed / refused | preflight | **incomplete by skip** | — | — | — | — | — | — | — | — | — | — |
 
 One run returns **one** code, in the order collision → DoD → invalid PBIR → BLANK() placeholder →
 empty model — so a bundle can trip a gate the exit code never mentions. Read the log body,

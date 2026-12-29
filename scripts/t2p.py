@@ -44,9 +44,9 @@ MODEL_CHECK_DISCLAIMER = (
     "Exemptions are accepted limitations, not repairs."
 )
 ALL_CHECK_DISCLAIMER = (
-    "All-layer automated checks: model, report, integration and completion evidence are reported separately. "
-    "A layer PASS is not migration completion. The completion section remains NOT_CHECKED without a "
-    "caller-pinned final receipt, and this t2p command cannot establish Phase-2 COMPLETE."
+    "All-layer automated checks: model, report, integration and completion sections are reported separately. "
+    "Without --receipt-sha256 this is diagnostic only and completion stays NOT_CHECKED. With a caller-held "
+    "receipt, the verdict is the delegated check_unit.py result; a layer PASS alone never implies completion."
 )
 ENVELOPE_SCHEMA = {
     "type": "object",
@@ -193,7 +193,11 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
     for command, help_text in (
         ("doctor", "Read-only plain preflight and configuration presence; no login or run."),
-        ("start", "Attempt one exact live Tableau project; assessment remains site-wide."),
+        (
+            "start",
+            "Attempt one exact live Tableau project; assessment is catalogue-only "
+            "(identities and dependencies; usage, IAM and scoring unmeasured, not zero).",
+        ),
         ("assess", "Assess one Tableau site and write offline HTML; no harvest, capture, or conversion."),
         ("status", "Read-only inventory for one absolute run: units, path budget and the owner's next command."),
         ("units", "Read-only unit-ID lookup across one runs root; no allocation, rename or refresh."),
@@ -202,7 +206,10 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             "desktop",
             "Look at one running Power BI Desktop, or copy its open dialog's details; nothing is started or closed.",
         ),
-        ("check", "Read-only layered unit checks through check_unit.py; not readiness or completion certification."),
+        (
+            "check",
+            "Layered diagnostics by default; caller-pinned completion checks require --receipt-sha256.",
+        ),
     ):
         child = commands.add_parser(command, help=help_text, description=help_text, allow_abbrev=False)
         if command == "units":
@@ -228,10 +235,20 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
                 default="all",
                 help="all-layer sectioned checks (default), or model-only automated checks",
             )
+            child.add_argument(
+                "--receipt-sha256",
+                help="caller-held exact final-receipt SHA-256; opts into the all-scope completion gate",
+            )
+            child.add_argument(
+                "--approval-record",
+                type=Path,
+                help="private external human approval JSON; requires --receipt-sha256",
+            )
             child.epilog = (
                 "Examples:\n"
                 f"  {child.prog} C:\\private\\package\n"
                 f"  {child.prog} C:\\private\\package --scope model\n"
+                f"  {child.prog} C:\\private\\package --receipt-sha256 <H> [--approval-record <path>]\n"
                 f"  {child.prog} C:\\private\\package --json\n\n"
                 + ALL_CHECK_DISCLAIMER
                 + "\n\n"
@@ -248,6 +265,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             child.add_argument("path", type=Path, help="a .pbip file, or the folder holding exactly one")
             child.add_argument("--canaries", nargs="*", help="tables that must return rows, one per live source")
             child.add_argument("--no-save", action="store_true", help="refresh in memory only; nothing is saved")
+            child.add_argument("--verbose", action="store_true", help="include raw Desktop observations on stderr")
         if command in {"doctor", "start", "assess"}:
             child.add_argument("--env", type=Path, help="selected environment file (default: toolkit .env)")
         if command == "start":
@@ -1357,16 +1375,7 @@ def _status_human(result: dict) -> None:
                 ]
             )
     paths = _status_path_lines(result.get("path_report") or {}, scalar)
-    action = result.get("next")
-    steps = (
-        [
-            "Next: " + scalar(action.get("command") or action.get("headline")),
-            f"Blocked by: {scalar(action.get('gate'))} (owner {scalar(action.get('owner'))}; "
-            f"kind {scalar(action.get('kind'))})",
-        ]
-        if action
-        else []
-    )
+    steps = _status_steps(result.get("next"), observed, scalar)
     if observed is not None and observed.get("intent") == "assessment":
         lines.extend(steps)
     else:
@@ -1379,6 +1388,25 @@ def _status_human(result: dict) -> None:
             ]
         )
     _print_safe("\n".join(lines))
+
+
+def _status_steps(action: dict | None, observed: dict | None, scalar: Callable[[Any], str]) -> list[str]:
+    """Keep an independent bind command visible alongside any refused units."""
+    if not action:
+        return []
+    lines = []
+    if action.get("gate") == "data_binding" and any(
+        row["code"] == "PACKAGE_DATA_ACCESS" for row in (observed or {}).get("findings", [])
+    ):
+        lines.append("Cannot bind: " + scalar(action["affected_units"]))
+        if action.get("command"):
+            lines.append(scalar(action["headline"]))
+    return [
+        *lines,
+        "Next: " + scalar(action.get("command") or action.get("headline")),
+        f"Blocked by: {scalar(action.get('gate'))} (owner {scalar(action.get('owner'))}; "
+        f"kind {scalar(action.get('kind'))})",
+    ]
 
 
 def _print_safe(text: str) -> None:
@@ -1394,6 +1422,8 @@ def refresh(args: argparse.Namespace, result: dict) -> int:
         command += ["--canaries", *args.canaries]
     if args.no_save:
         command.append("--no-save")
+    if args.verbose or args.json:
+        command.append("--verbose")
     code = subprocess.run(command, check=False).returncode
     result["delegated_exit_code"] = code
     result["status"] = "ok" if code == 0 else "cannot_establish" if code == 3 else "error"
@@ -1538,6 +1568,10 @@ def check(args: argparse.Namespace, result: dict) -> int:
             str(output),
             "--quiet",
         ]
+        if args.receipt_sha256 is not None:
+            command.extend(["--receipt-sha256", args.receipt_sha256])
+        if args.approval_record is not None:
+            command.extend(["--approval-record", str(args.approval_record.expanduser().absolute())])
         with _native_to_stderr():
             code = subprocess.run(command, check=False).returncode
         result["delegated_exit_code"] = code
@@ -1611,6 +1645,11 @@ def main(argv: list[str] | None = None, *, installed: bool = False) -> int:
             parser.print_help(sys.stderr)
             return 2
         args = parser.parse_args(argv)
+        if args.command == "check":
+            if args.approval_record is not None and args.receipt_sha256 is None:
+                parser.error("--approval-record requires --receipt-sha256")
+            if args.scope != "all" and (args.receipt_sha256 is not None or args.approval_record is not None):
+                parser.error("completion authority options require --scope all")
         if args.command == "start" and not args.project.strip():
             raise ArgumentError("nonempty_project_required")
         if args.command == "desktop" and not _desktop_target_valid(args):

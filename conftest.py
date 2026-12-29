@@ -313,6 +313,41 @@ def _set_collected_nodeids(config: pytest.Config, nodeids: set[str]) -> None:
     setattr(config, "_t2p_collected_nodeids", nodeids)
 
 
+WORKER_INVENTORY_KEY = "t2p_inventory"
+
+
+def _publish_worker_inventory(config: pytest.Config, nodeids: set[str], engine: dict[str, str]) -> None:
+    """On an xdist worker, hand the controller what only a worker collects (it never collects itself)."""
+    output = getattr(config, "workeroutput", None)
+    if output is not None:
+        output[WORKER_INVENTORY_KEY] = {"nodeids": sorted(nodeids), "engine": engine}
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: Any) -> None:  # pylint: disable=unused-argument
+    """Controller side: remember each finished worker's inventory, or None if it published nothing."""
+    inventories = node.config.__dict__.setdefault("_t2p_worker_inventories", [])
+    inventories.append((getattr(node, "workeroutput", None) or {}).get(WORKER_INVENTORY_KEY))
+
+
+def _adopt_worker_inventory(config: pytest.Config) -> str | None:
+    """Use the workers' shared inventory on the controller; why that is impossible, or None.
+
+    Every loadfile worker collects the same suite, so they must agree. A missing or differing
+    inventory fails the run rather than silently disabling the engine denominator/skip checks.
+    """
+    inventories = config.__dict__.get("_t2p_worker_inventories")
+    if inventories is None:
+        return None
+    if not inventories or any(inventory is None for inventory in inventories):
+        return "an xdist worker finished without publishing its test inventory; engine coverage is unverifiable."
+    if any(inventory != inventories[0] for inventory in inventories):
+        return "xdist workers collected different test inventories; engine coverage is unverifiable."
+    _set_collected_nodeids(config, set(inventories[0]["nodeids"]))
+    _set_engine_dependency_map(config, inventories[0]["engine"])
+    return None
+
+
 def _map_delta_message(label: str, expected: dict[str, str], actual: dict[str, str]) -> str:
     """Human-readable exact-map mismatch for engine dependency checks."""
     missing = sorted(set(expected) - set(actual))
@@ -505,6 +540,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         reason = str(marker.kwargs.get("expected_skip_reason", "")).strip()
         engine_dependencies[item.nodeid] = reason
     _set_engine_dependency_map(config, engine_dependencies)
+    _publish_worker_inventory(config, {item.nodeid for item in items}, engine_dependencies)
 
     if not _xdist_is_active(config) or config.getoption("include_contended"):
         return
@@ -528,6 +564,7 @@ def pytest_terminal_summary(
 
     unexpected_skips: list[tuple[str, str]] = []
     engine_skips: dict[str, str] = {}
+    inventory_failure = _adopt_worker_inventory(config)
     collected_engine_dependencies = _engine_dependency_map(config)
 
     for rep in skipped_reports:
@@ -537,8 +574,10 @@ def pytest_terminal_summary(
         if not is_expected_skip_reason(reason):
             unexpected_skips.append((rep.nodeid, reason))
 
-    engine_skip_failure = _engine_skip_failure(config, engine_skips) or _engine_denominator_failure(
-        config, collected_engine_dependencies
+    engine_skip_failure = (
+        inventory_failure
+        or _engine_skip_failure(config, engine_skips)
+        or _engine_denominator_failure(config, collected_engine_dependencies)
     )
     if engine_skips:
         _write_engine_skip_summary(terminalreporter, config, engine_skips, engine_skip_failure)

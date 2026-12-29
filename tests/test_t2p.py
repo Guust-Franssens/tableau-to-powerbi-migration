@@ -957,12 +957,80 @@ def test_check_defaults_to_all_and_renders_native_layers(monkeypatch, tmp_path, 
     assert "INTEGRATION SECTION: PASS" in output.out
     assert "COMPLETION SECTION: NOT_CHECKED" in output.out
     assert "All-layer automated checks" in output.out
+    assert "diagnostic only" in output.out
     assert seen[0][seen[0].index("--scope") + 1] == "all"
     assert t2p.main(["check", str(tmp_path / "package"), "--json"]) == 1
     result, captured = _json(capfd)
     assert captured.err == ""
     assert result["unit_check"] == native
     assert result["limitations"] == [t2p.ALL_CHECK_DISCLAIMER]
+
+
+def test_check_completion_options_forward_exact_authority(monkeypatch, tmp_path, capfd):
+    """The opt-in completion route forwards caller-pinned authority unchanged."""
+    import check_unit
+
+    toolkit, package = tmp_path / "toolkit", tmp_path / "package"
+    record = tmp_path / "approvals" / "unit.json"
+    record.parent.mkdir()
+    record.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(t2p, "ROOT", toolkit)
+    monkeypatch.setattr(check_unit, "REPO_ROOT", toolkit)
+    token = "a" * 64
+    native = {
+        "version": 1,
+        "scope": "all",
+        "exit_code": 0,
+        "status": "COMPLETE",
+        "target": str(package),
+        "omitted_checks": [],
+        "exemptions": {"accepted": 0, "invalid": 0},
+        "checks": [{"id": "finalized", "status": "PASS"}],
+    }
+    seen = []
+
+    def child(argv, **kwargs):
+        seen.append(argv)
+        assert kwargs == {"check": False}
+        output = Path(argv[argv.index("--json") + 1])
+        output.write_text(json.dumps(native), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(t2p.subprocess, "run", child)
+    assert (
+        t2p.main(
+            [
+                "check",
+                str(package),
+                "--receipt-sha256",
+                token,
+                "--approval-record",
+                str(record),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    result, _ = _json(capfd)
+    command = seen[0]
+    assert command[command.index("--receipt-sha256") + 1] == token
+    assert command[command.index("--approval-record") + 1] == str(record.absolute())
+    assert result["unit_check"] == native
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--approval-record", "approvals.json"],
+        ["--scope", "model", "--receipt-sha256", "a" * 64],
+        ["--scope", "model", "--approval-record", "approvals.json", "--receipt-sha256", "a" * 64],
+    ],
+)
+def test_check_rejects_completion_authority_without_all_scope_and_token(arguments, capfd):
+    """The diagnostic facade rejects unpaired or non-all-scope authority."""
+    assert t2p.main(["check", "package", *arguments, "--json"]) == 2
+    result, _ = _json(capfd)
+    assert result["limitations"] == ["invalid_arguments_use_help"]
 
 
 @pytest.mark.parametrize(
@@ -1210,7 +1278,10 @@ def _fake_refresh_owner(root: Path, code: int) -> None:
 
 
 @pytest.mark.parametrize(("code", "status"), [(0, "ok"), (1, "error"), (2, "error"), (3, "cannot_establish")])
-def test_refresh_delegates_the_path_and_flags_and_returns_the_child_verdict(monkeypatch, tmp_path, capfd, code, status):
+def test_refresh_delegates_the_path_and_flags_and_returns_the_child_verdict(
+    monkeypatch, tmp_path, capfd, code: int, status: str
+) -> None:
+    """JSON retains the full diagnostic stream on stderr and only the envelope on stdout."""
     _fake_refresh_owner(tmp_path, code)
     monkeypatch.setattr(t2p, "ROOT", tmp_path)
     pbip = tmp_path / "pkg"
@@ -1220,20 +1291,23 @@ def test_refresh_delegates_the_path_and_flags_and_returns_the_child_verdict(monk
     result = json.loads(captured.out)
     jsonschema.validate(result, t2p.ENVELOPE_SCHEMA)
     assert len(captured.out.splitlines()) == 1, "child output must not reach the JSON stdout"
-    forwarded = [str(pbip.resolve()), "--refresh", "--canaries", "Orders", "Sales", "--no-save"]
+    forwarded = [str(pbip.resolve()), "--refresh", "--canaries", "Orders", "Sales", "--no-save", "--verbose"]
     assert f"CHILD {json.dumps(forwarded)}" in captured.err
     assert (result["command"], result["status"], result["exit_code"]) == ("refresh", status, code)
     assert (result["authority"], result["delegated_exit_code"]) == ("open_desktop.py --refresh", code)
     assert result["run_location"] is None and result["path_report"] is None
 
 
-def test_refresh_human_mode_streams_the_child_and_adds_nothing(monkeypatch, tmp_path, capfd):
+@pytest.mark.parametrize("flags", [[], ["--verbose"]])
+def test_refresh_human_mode_streams_the_child_and_adds_nothing(monkeypatch, tmp_path, capfd, flags: list[str]) -> None:
+    """Only an explicit request for verbose diagnostics enables them in human mode."""
     _fake_refresh_owner(tmp_path, 0)
     monkeypatch.setattr(t2p, "ROOT", tmp_path)
 
-    assert t2p.main(["refresh", str(tmp_path / "model.pbip")]) == 0
+    pbip = tmp_path / "model.pbip"
+    assert t2p.main(["refresh", str(pbip), *flags]) == 0
     captured = capfd.readouterr()
-    assert captured.out.splitlines() == [f"CHILD {json.dumps([str((tmp_path / 'model.pbip').resolve()), '--refresh'])}"]
+    assert captured.out.splitlines() == [f"CHILD {json.dumps([str(pbip.resolve()), '--refresh', *flags])}"]
     assert captured.err == ""
 
 

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Migration run overview</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <strong id="runname">No run selected</strong>
+    <span id="when" class="muted"></span>
+    <button type="button" id="refresh" disabled>↻ Refresh</button>
+  </div>
+  <details id="picker" open>
+    <summary>Change run</summary>
+    <form id="select" autocomplete="off">
+      <label for="run">Run folder (absolute, local)</label>
+      <div class="row">
+        <input id="run" name="run" type="text" spellcheck="false" placeholder="C:\path\to\_runs\001-estate">
+        <button type="submit">Load</button>
+      </div>
+    </form>
+  </details>
+</header>
+<main id="root" aria-live="polite"></main>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -101,6 +101,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import resolve_datasource_target as target_resolution  # noqa: E402  # pylint: disable=wrong-import-position
 import tableau_render_capability as render_capability  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import env_source, pat_secret, redact, require, resolve_env, scrub_tree  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import Inventory, inventory_object  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("assess")
 
@@ -180,6 +181,18 @@ INVENTORY = (
     Listing("groups", "/groups", "groups", "group"),
     Listing("flows", "/flows", "flows", "flow"),
 )
+
+# Scoped conversion needs only selection, project ownership and required providers (internal
+# ``--catalogue-only``). Everything the estate decision adds is omitted and recorded as UNKNOWN:
+# NULL columns and absent tables, never zeros.
+CATALOGUE = tuple(spec for spec in INVENTORY if spec.label in {"workbooks", "datasources", "projects"})
+ANALYSIS_COLUMNS = (
+    "complexity_understated",
+    *("sheets", "dashboards", "calcs", "lods", "table_calcs", "has_user_reference", "complexity"),
+    *("views_lifetime", "view_count", "subscriptions", "alerts", "custom_views"),
+    *("rank", "cumulative_share", "tier", "tier_reason"),
+)
+OMITTED_TABLES = ("view", "upstream_table", "grp", "permission", "permission_collection", "flow")
 
 # Pass 1b. Deliberate-use signals: each one can only ADD a workbook to the migrate tier, never
 # remove one, so a missing signal understates deliberate use rather than inventing it. Recorded and
@@ -389,7 +402,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
         )
 
     def _request_json(  # pylint: disable=too-many-return-statements,too-many-locals
-        self, method: str, path: str, body: dict | None = None, root: str | None = None
+        self, method: str, path: str, body: dict | None = None, root: str | None = None, *, inventory: bool = False
     ):
         """The one recovery ladder -> ``(payload, error)``; exactly one of the two is ever set.
 
@@ -418,10 +431,14 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
             kind = classify(status, text)
             if kind == "ok":
                 try:
-                    parsed = json.loads(payload)
+                    parsed = json.loads(payload, object_pairs_hook=inventory_object if inventory else None)
                 except json.JSONDecodeError as exc:
                     detail = f"HTTP 200 but the body is not JSON ({exc}) - a proxy or portal answered"
                     return None, self._fail(_record(path, status, detail, attempt, started))
+                except ValueError:
+                    if not inventory:
+                        raise
+                    return None, self._fail(_record(path, status, "invalid inventory JSON", attempt, started))
                 if not isinstance(parsed, dict):
                     typename = type(parsed).__name__
                     detail = f"HTTP 200 but the JSON body is {typename}, expected object"
@@ -478,22 +495,23 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
         fatal: the rows read so far are returned WITH the error, so the caller reports a partial
         listing loudly instead of passing a truncated list off as complete.
         """
-        out: list[dict] = []
-        page = 1
-        while page <= 1000:
-            sep = "&" if "?" in path else "?"
-            payload, error = self._request_json("GET", f"{path}{sep}pageSize=1000&pageNumber={page}")
-            if error:
-                return out, {**error, "page": page}
-            block = (payload or {}).get(collection) or {}
-            rows = block.get(item) or []
-            rows = [rows] if isinstance(rows, dict) else rows
-            out.extend(rows)
-            total = int(((payload or {}).get("pagination") or {}).get("totalAvailable", 0))
-            if not rows or len(out) >= total:
-                break
-            page += 1
-        return out, None
+        error = None
+        started = time.monotonic()
+
+        def fetch(url: str) -> dict:
+            nonlocal error
+            payload, error = self._request_json("GET", url, inventory=True)
+            if payload is None:
+                raise ValueError("inventory request failed")
+            return payload
+
+        inventory = Inventory(fetch, path, collection, item)
+        try:
+            return inventory.read(allow_implicit_size=True), None
+        except ValueError:
+            if error is None:
+                error = _record(self.scrub_text(path), 200, "invalid or incomplete inventory", 1, started)
+            return inventory.rows, {**error, "page": inventory.number}
 
     def graphql(self, query: str) -> tuple[dict[str, Any], dict | None]:
         """One Metadata API call -> ``(payload, error)``. Used for STRUCTURE only (see module doc).
@@ -819,13 +837,20 @@ def _pass2_structure(site: Site) -> tuple[dict[str, Any], list[dict]]:
     return data, errors
 
 
-def collect(site: Site, survey: dict | None, checkpoint=None) -> dict[str, Any]:
+def collect(site: Site, survey: dict | None, checkpoint=None, catalogue: bool = False) -> dict[str, Any]:
     """Run the passes in cost order, cheapest first.
 
     ``checkpoint`` is called with the pass-1 inventory the moment it is complete, BEFORE the flakier
     per-item and secondary passes run: pass 1 is the expensive part (273 workbooks / 1042 views on
     the estate in #193) and losing it to a failure minutes later is what made the crash so costly.
+    ``catalogue`` stops after the three conversion listings; the omitted passes are never requested.
     """
+    if catalogue:
+        LOG.info("catalogue only: workbooks, datasources and projects; usage, membership, IAM, structure omitted")
+        inventory, errors = _collect_listings(site, CATALOGUE)
+        if checkpoint:
+            checkpoint(inventory)
+        return {**inventory, "survey": survey, "collection_errors": errors, "catalogue": True}
     LOG.info("pass 1: inventory")
     inventory, errors = _collect_listings(site, INVENTORY)
     LOG.info(
@@ -961,11 +986,41 @@ def _parse_dependencies(survey: dict | None) -> tuple[set[str], list[dict]]:
     return required, dep_rows
 
 
+def _identity(wb: dict) -> dict[str, Any]:
+    """The workbook facts the listing itself states."""
+    return {
+        "luid": wb["id"],
+        "name": wb["name"],
+        "project": (wb.get("project") or {}).get("name"),
+        "project_luid": (wb.get("project") or {}).get("id"),
+        "owner_luid": (wb.get("owner") or {}).get("id"),
+        "size_mb": wb.get("size"),
+        "created_at": wb.get("createdAt"),
+        "updated_at": wb.get("updatedAt"),
+    }
+
+
 def assemble(raw: dict[str, Any], target: float) -> dict[str, Any]:
     """Turn collected facts into a scored, tiered backlog plus the coverage curve."""
-    views_by_wb, wb_signals = _aggregate_signals(raw)
     survey = raw.get("survey")
     required, dep_rows = _parse_dependencies(survey)
+    if raw.get("catalogue"):
+        rows = [
+            {
+                **_identity(wb),
+                **dict.fromkeys(ANALYSIS_COLUMNS),
+            }
+            for wb in raw["workbooks"]
+        ]
+        return {
+            "coverage": "catalogue",
+            "omitted": ["views", "usage", "groups", "flows", "iam", "structure", "scoring"],
+            "workbooks": rows,
+            "dependencies": dep_rows,
+            "survey_supplied": survey is not None,
+            **_degraded_contract(raw.get("collection_errors") or [], len(rows)),
+        }
+    views_by_wb, wb_signals = _aggregate_signals(raw)
 
     rows = []
     for wb in raw["workbooks"]:
@@ -978,14 +1033,7 @@ def assemble(raw: dict[str, Any], target: float) -> dict[str, Any]:
         live = liveness(views_by_wb.get(wb["id"], []), wb_signals.get(wb["id"], {}))
         rows.append(
             {
-                "luid": wb["id"],
-                "name": wb["name"],
-                "project": (wb.get("project") or {}).get("name"),
-                "project_luid": (wb.get("project") or {}).get("id"),
-                "owner_luid": (wb.get("owner") or {}).get("id"),
-                "size_mb": wb.get("size"),
-                "created_at": wb.get("createdAt"),
-                "updated_at": wb.get("updatedAt"),
+                **_identity(wb),
                 **scored,
                 **live,
                 "complexity_understated": 1 if wb["name"] in required else 0,
@@ -1125,6 +1173,7 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
                 "permissions",
                 "structure",
             )
+            if key in scrubbed_raw
         },
         redactor,
     )
@@ -1138,7 +1187,10 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
         ":sheets,:dashboards,:calcs,:lods,:table_calcs,:has_user_reference,:complexity,"
         ":complexity_understated,:views_lifetime,:view_count,:subscriptions,:alerts,:custom_views,"
         ":rank,:cumulative_share,:tier,:tier_reason)",
-        [{**r, "has_user_reference": int(bool(r.get("has_user_reference")))} for r in scrubbed_assembled["workbooks"]],
+        [
+            {**r, "has_user_reference": None if raw.get("catalogue") else int(bool(r.get("has_user_reference")))}
+            for r in scrubbed_assembled["workbooks"]
+        ],
     )
     conn.executemany(
         "INSERT OR REPLACE INTO view VALUES (?,?,?,?,?,?)",
@@ -1151,7 +1203,7 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
                 int((v.get("usage") or {}).get("totalViewCount") or 0),
                 v.get("updatedAt"),
             )
-            for v in scrubbed_raw["views"]
+            for v in scrubbed_raw.get("views", [])
         ],
     )
     conn.executemany(
@@ -1169,7 +1221,7 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
             for d in scrubbed_raw["datasources"]
         ],
     )
-    for ds in scrubbed_raw["structure"].get("publishedDatasources") or []:
+    for ds in (scrubbed_raw.get("structure") or {}).get("publishedDatasources") or []:
         conn.execute(
             "UPDATE datasource SET is_certified=?, has_extracts=?, extract_last_refresh=? WHERE name=?",
             (
@@ -1200,13 +1252,13 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
         # finding ("this group is empty"), and that is the opposite of what we know.
         [
             (g["id"], g.get("name"), (g.get("domain") or {}).get("name"), g.get("_members"))
-            for g in scrubbed_raw["groups"]
+            for g in scrubbed_raw.get("groups", [])
         ],
     )
     conn.executemany(
         "INSERT INTO permission VALUES (:object_type,:object_luid,:object_name,:grantee_type,"
         ":grantee_luid,:capability,:mode)",
-        scrubbed_raw["permissions"],
+        scrubbed_raw.get("permissions", []),
     )
     conn.execute(
         "INSERT INTO permission_collection VALUES (?)",
@@ -1214,9 +1266,13 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
     )
     conn.executemany(
         "INSERT OR REPLACE INTO flow VALUES (?,?,?)",
-        [(f["id"], f.get("name"), (f.get("project") or {}).get("name")) for f in scrubbed_raw["flows"]],
+        [(f["id"], f.get("name"), (f.get("project") or {}).get("name")) for f in scrubbed_raw.get("flows", [])],
     )
     _write_run_marker(conn, scrubbed_assembled)
+    if raw.get("catalogue"):
+        # An absent table reads as unknown; an empty one would read as a measured zero.
+        for table in OMITTED_TABLES:
+            conn.execute(f"DROP TABLE {table}")
     conn.commit()
     conn.close()
     return db_path
@@ -1627,9 +1683,14 @@ def _warn_lines(assembled: dict[str, Any]) -> list[str]:
             "-- rows are MISSING from this assessment"
         )
     if assembled.get("degraded_primary"):
+        computed = (
+            "the catalogue below is"
+            if assembled.get("coverage") == "catalogue"
+            else "the coverage curve, the complexity scores and every tier below are"
+        )
         lines.append(
-            "[ACTION] a PRIMARY listing failed, so this is NOT a complete inventory: the coverage "
-            "curve, the complexity scores and every tier below are computed from data that is known "
+            f"[ACTION] a PRIMARY listing failed, so this is NOT a complete inventory: {computed} "
+            "computed from data that is known "
             "to be partial. Do not present it as an estate assessment and do not scope from it -- "
             "re-run, and raise --rest-timeout / --max-attempts if the connection is slow rather "
             "than broken."
@@ -1715,6 +1776,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", required=True, type=Path, help="output directory (should be git-ignored)")
     parser.add_argument("--env", type=Path, default=Path(".env"), help="git-ignored KEY=VALUE credentials")
     parser.add_argument("--survey", type=Path, help="estate_survey.py --json output: the REST-derived dependency graph")
+    parser.add_argument("--catalogue-only", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--coverage-target",
         type=float,
@@ -1821,11 +1883,12 @@ def _log_server_ceiling(ceiling: dict[str, Any] | None) -> None:
 
 def _write_final_artifacts(out: Path, raw: dict, assembled: dict, coverage_target: float, redactor) -> Path:
     """Persist scrubbed assessment outputs and return the report path."""
-    scrubbed_raw, _paths = scrub_tree(raw, redactor)
     scrubbed_assembled, _paths = scrub_tree(assembled, redactor)
-    report = out / "report.md"
-    report.write_text(render_report(scrubbed_assembled, scrubbed_raw, coverage_target), encoding="utf-8")
     (out / "assessment.json").write_text(json.dumps(scrubbed_assembled, indent=2) + "\n", encoding="utf-8")
+    report = out / "report.md"
+    if not raw.get("catalogue"):
+        scrubbed_raw, _paths = scrub_tree(raw, redactor)
+        report.write_text(render_report(scrubbed_assembled, scrubbed_raw, coverage_target), encoding="utf-8")
     return report
 
 
@@ -1834,6 +1897,9 @@ def main() -> int:
     args = _build_parser().parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.catalogue_only and any((args.out / "raw").glob("*.json")):
+        LOG.error("catalogue-only needs a fresh --out: %s already holds raw evidence; refusing to overwrite", args.out)
+        return 2
     env = resolve_env(args.env)
     require(env)
     LOG.info("credentials: %s from the %s", "TABLEAU_PAT_SECRET", env_source("TABLEAU_PAT_SECRET", args.env))
@@ -1856,7 +1922,12 @@ def main() -> int:
     started = time.perf_counter()
     args.out.mkdir(parents=True, exist_ok=True)
     _clear_final_artifacts(args.out)
-    raw = collect(site, survey, checkpoint=lambda inventory: _checkpoint(args.out, inventory, site.scrub_text))
+    raw = collect(
+        site,
+        survey,
+        checkpoint=lambda inventory: _checkpoint(args.out, inventory, site.scrub_text),
+        catalogue=args.catalogue_only,
+    )
     assembled = assemble(raw, args.coverage_target)
     db = write_store(args.out, raw, assembled, site.scrub_text)
     site.sign_out()
@@ -1864,7 +1935,8 @@ def main() -> int:
 
     counts: dict[str, int] = {}
     for row in assembled["workbooks"]:
-        counts[row["tier"]] = counts.get(row["tier"], 0) + 1
+        if row["tier"]:
+            counts[row["tier"]] = counts.get(row["tier"], 0) + 1
     LOG.info(
         "\n%d workbook(s) in %.0fs, %d re-auth(s), %d retry/retries",
         len(assembled["workbooks"]),
@@ -1872,10 +1944,12 @@ def main() -> int:
         site.reauths,
         site.retries,
     )
-    LOG.info("  tiers: %s", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    if counts:
+        LOG.info("  tiers: %s", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     _log_server_ceiling(assembled.get("server_ceiling"))
     LOG.info("  %s", db)
-    LOG.info("  %s", report)
+    if not args.catalogue_only:
+        LOG.info("  %s", report)
     for line in _warn_lines(assembled):
         LOG.warning("  %s", line)
     if assembled["degraded_primary"]:

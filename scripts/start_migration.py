@@ -82,8 +82,13 @@ class StageResult:
 def build_parser() -> argparse.ArgumentParser:
     """CLI surface."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--project", help="one exact Tableau project name or LUID")
-    parser.add_argument("--workbook", help="one exact Tableau workbook name or LUID")
+    parser.add_argument(
+        "--project",
+        help="one exact Tableau project name or LUID (assessment stage is catalogue-only, no usage/IAM/scoring)",
+    )
+    parser.add_argument(
+        "--workbook", help="one exact Tableau workbook name or LUID (assessment stage is catalogue-only)"
+    )
     parser.add_argument("--env", type=Path, default=REPO_ROOT / ".env", help="Tableau environment file")
     parser.add_argument("--runs-parent", type=Path, help="parent root for _runs (default: toolkit repository)")
     parser.add_argument("--storage-decision", type=Path, help="engine-owned datasource storage policy JSON")
@@ -644,8 +649,8 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
         if overall == 0:
             print("1. Review the report and choose scope; this is not migration readiness.", flush=True)
             print(
-                "2. `t2p start --project <name>` creates a NEW run and repeats survey/assessment "
-                "until future bundle support.",
+                "2. `t2p start --project <name>` creates a NEW run, repeats the survey and reads a "
+                "catalogue-only assessment until future bundle support.",
                 flush=True,
             )
             print("ASSESSMENT COMPLETE (not migration readiness)", flush=True)
@@ -785,7 +790,7 @@ def main(
             "site": env.get("TABLEAU_SITE", ""),
             "selection": {"project": args.project, "workbook": args.workbook},
         },
-        "assessment_scope": "site",
+        "assessment_scope": "catalogue" if (args.project or args.workbook) and not assessing else "site",
         "attribution": attribution,
         "front_door": {
             "env": str(env_path),
@@ -1005,6 +1010,15 @@ def main(
             "--survey",
             str(survey_path),
         ]
+        if args.project or args.workbook:
+            assess_command.append("--catalogue-only")
+            print(
+                "assessment mode: catalogue only (workbook, datasource and project listings, plus survey "
+                "dependencies); usage, IAM and scoring are NOT measured (unknown, not zero). "
+                "The three site-wide listings are still read before selection. "
+                "Run `t2p assess` for the full estate assessment.",
+                flush=True,
+            )
         result = run_child("assessment", 2, assess_command, child_env, assessment)
         if result.code != 0:
             finish(result, 2, "FAILED")

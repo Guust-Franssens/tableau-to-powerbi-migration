@@ -17,9 +17,8 @@ revision), and **grade**.
 
 Fail closed - the ONE design rule
 ----------------------------------
-`blind`, `unverifiable` and `insufficient-grade` are all distinct from `ready`, and **none of
-them exits 0**. A readiness gate that green-lights on absent or unattributable evidence is worse than
-no gate: it launches an agent to build confidently against nothing.
+`blind`, `unverifiable` and `insufficient-grade` are all distinct from `ready`. Only normal package
+entry can warn on a blind hidden tooltip worksheet without crediting it (#930).
 
 The mechanism is that **unverified evidence is unrepresentable**. `Evidence` is only reachable
 through `Evidence.build()`, which returns either a fully verified record or a `RejectedEvidence`
@@ -182,6 +181,9 @@ BLIND = "blind"
 UNVERIFIABLE = "unverifiable"
 INSUFFICIENT_GRADE = "insufficient-grade"
 
+_TOOLTIP_SHEET = re.compile(r'<Sheet\s+name="([^"]+)"(?:\s+(?:maxwidth|maxheight|filter)="[^"]*")*\s*>')
+_TOOLTIP_WARNING = "Hidden tooltip worksheet has no standalone reference; blind and unscored. Interaction not verified."
+
 # Engine `viz_fidelity[]` reasons that mean "this page was dropped ON PURPOSE". Matched as substrings
 # of the recorded reason, which carries the engine's "manual attention required: " prefix
 # (`twb_to_pbir.py:6428-6430`).
@@ -198,6 +200,7 @@ class SourceObject:
 
     name: str
     kind: str
+    is_tooltip: bool = False
 
     @property
     def page_id(self) -> str:
@@ -271,9 +274,19 @@ def source_objects(path: Path) -> list[SourceObject] | None:
     except ElementTree.ParseError:
         return None
 
-    worksheets = [w.get("name") for w in root.findall("./worksheets/worksheet") if w.get("name")]
+    worksheets = [w for w in root.findall("./worksheets/worksheet") if w.get("name")]
     dashboards = [d for d in root.findall("./dashboards/dashboard") if d.get("name")]
-    worksheet_names = {name for name in worksheets if name}
+    worksheet_names = {w.attrib["name"] for w in worksheets}
+    # Viz-in-tooltip is escaped text, not a child element. A self-reference proves no supporting role.
+    tooltips = {
+        token[1]
+        for owner in worksheets
+        if owner.attrib["name"].strip()
+        for run in owner.findall(".//customized-tooltip/formatted-text/run")
+        if len(run) == 0
+        and (token := _TOOLTIP_SHEET.fullmatch((run.text or "").strip()))
+        and token[1] != owner.attrib["name"]
+    }
 
     placed: set[str] = set()
     for dashboard in dashboards:
@@ -282,12 +295,15 @@ def source_objects(path: Path) -> list[SourceObject] | None:
                 placed.add(str(zone.get("name")))
 
     objects = [SourceObject(name=d.get("name", ""), kind=KIND_DASHBOARD) for d in dashboards]
-    objects.extend(SourceObject(name=name, kind=KIND_WORKSHEET) for name in worksheets if name and name not in placed)
+    for worksheet in worksheets:
+        name = worksheet.attrib["name"]
+        if name not in placed:
+            objects.append(SourceObject(name, KIND_WORKSHEET, is_tooltip=name in tooltips))
     return objects
 
 
 def page_map(report_dir: Path) -> tuple[dict[str, str], list[str]]:
-    """`({page id: displayName}, problems)` for a PBIR report.
+    """`({page id: visibility}, problems)` for a PBIR report.
 
     A page whose `page.json` cannot be read is a PROBLEM, not a page. The previous version fell back
     to the containing directory's name, so round-1 review measured forcing every read to fail and
@@ -313,7 +329,7 @@ def page_map(report_dir: Path) -> tuple[dict[str, str], list[str]]:
             continue
         if name in found:
             problems.append(f"two page definitions both declare the id {name!r}")
-        found[name] = str((payload or {}).get("displayName") or name)
+        found[name] = str((payload or {}).get("visibility", "AlwaysVisible"))
     order = (json_object(pages_root / "pages.json") or {}).get("pageOrder")
     if not isinstance(order, list):
         problems.append(
@@ -670,12 +686,14 @@ def _identify(root: Path, unit: str, source: Path) -> UnitIdentity | str | None:
     return UnitIdentity(name=unit, source_path=source, source_sha256=digest, workbook_luid=luid, revision=revision)
 
 
-def _page_rows(
+def _page_rows(  # pylint: disable=too-many-arguments
     objects: list[SourceObject],
     emitted: dict[str, str],
     explained: dict[tuple[str, str], str],
     scoped: ScopedEvidence,
     require_validation_grade: bool,
+    *,
+    package: bool,
 ) -> list[dict[str, Any]]:
     """One readiness row per expected page, splitting explained from unexplained drops."""
     rows = []
@@ -687,7 +705,11 @@ def _page_rows(
             status, reason = PAGE_DROPPED_EXPLAINED, explained[key]
         else:
             status, reason = PAGE_DROPPED_UNEXPLAINED, None
-        rows.append(_page_row(obj, status, scoped, reason, require_validation_grade))
+        row = _page_row(obj, status, scoped, reason, require_validation_grade)
+        if package and status == PAGE_EMITTED:
+            row["_visible"] = emitted[obj.page_id] == "AlwaysVisible"
+            row["_hidden_tooltip"] = obj.is_tooltip and emitted[obj.page_id] == "HiddenInViewMode"
+        rows.append(row)
     return rows
 
 
@@ -830,7 +852,14 @@ def assess_unit(  # pylint: disable=too-many-arguments,too-many-positional-argum
         unit,
         report_dir,
         source,
-        _page_rows(objects, emitted, drop_explanations(handover), scoped, require_validation_grade),
+        _page_rows(
+            objects,
+            emitted,
+            drop_explanations(handover),
+            scoped,
+            require_validation_grade,
+            package=package_identity is not None,
+        ),
         scoped.census,
     )
 
@@ -1451,6 +1480,7 @@ def _read_package_data(
         )
     status = {
         **dict.fromkeys((*data_access.DIRECT_ACCEPTED_STATES, "provider_inherited"), STATUS_READY),
+        "snapshot_ready": STATUS_READY,
         "blocked": STATUS_FINDINGS,
         "cannot_establish": STATUS_CANNOT_ESTABLISH,
     }[assessment.state]
@@ -1768,6 +1798,34 @@ def _scan_package_source(
     return report
 
 
+def _warn_hidden_tooltips(report: dict[str, Any], records: tuple[PackageEvidence, ...]) -> bool:
+    """Only missing standalone captures may warn; even refused or rejected names veto absence."""
+    units = report["units"]
+    if len(units) != 1 or units[0]["status"] != STATUS_FINDINGS:
+        return False
+    pages = units[0]["pages"]
+    gaps = [page for page in pages if page["readiness"] != READY]
+    if not gaps or not any(p.get("_visible") and p["readiness"] == READY and p["evidence"] == "present" for p in pages):
+        return False
+    candidates = [
+        evidence_reader.reference_candidate(record.entry, record.state)
+        if record.origin == "reference"
+        else oid.Candidate(names=(record.entry.get("view_name") or record.entry.get("view_url_name") or "",))
+        for record in records
+    ]
+    if not all(
+        page.get("_hidden_tooltip")
+        and page["readiness"] == BLIND
+        and page["evidence"] == "absent"
+        and not oid.name_lookalikes(oid.ObjectIdentity(KIND_WORKSHEET, page["source_object"]), candidates)
+        for page in gaps
+    ):
+        return False
+    for page in gaps:
+        page["warning"] = _TOOLTIP_WARNING
+    return True
+
+
 def _reference_then_binding(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     root: Path,
     roles: Phase1RoleIdentityResult,
@@ -1794,10 +1852,15 @@ def _reference_then_binding(  # pylint: disable=too-many-arguments,too-many-posi
         )
         if not _typed_reference(report):
             return _package_refusal(root, "reference", (CODE_INPUT_INVALID,))
+        if report["status"] not in _REFERENCE_SUCCESS and not (
+            report["status"] == STATUS_FINDINGS
+            and not require_validation_grade
+            and source.kind == "workbook"
+            and _warn_hidden_tooltips(report, roles.evidence)
+        ):
+            return _package_verdict(report, report["status"], "reference", (f"reference_{report['status'].lower()}",))
     except _SHAPE_ERRORS:
         return _package_refusal(root, "reference", (CODE_INPUT_INVALID,))
-    if report["status"] not in _REFERENCE_SUCCESS:
-        return _package_verdict(report, report["status"], "reference", (f"reference_{report['status'].lower()}",))
     try:
         status, codes, inspection = _inspect_package(root, baseline, reads)
     except _SHAPE_ERRORS:
@@ -2004,6 +2067,10 @@ def render(report: dict[str, Any], *, verbose: bool = False) -> str:
             f"cannot-establish packages={report['packages_cannot_establish']}. "
             "START_READY is input readiness, not COMPLETE or fidelity sign-off. BOUND remains UNVALIDATED."
         )
+        for unit in report["units"]:
+            for page in unit["pages"]:
+                if "warning" in page:
+                    lines.append(f"  WARNING {unit['unit']} {page['page_id']}: {page['warning']}")
         if report["pages_expected"] and not report["all_evidence_validation_grade"]:
             lines.append(GRADE_CEILING_NOTE)
         return "\n".join(lines)
@@ -2112,6 +2179,7 @@ def _public_package_report(report: dict[str, Any]) -> dict[str, Any]:
                             "source_type",
                             "revision",
                             "render_key",
+                            "warning",
                         )
                         if key in page
                     },

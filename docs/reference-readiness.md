@@ -186,6 +186,21 @@ and a dispatch decision reading that exit code would launch an agent to build bl
 outcome this exists to prevent, delivered by a flag. Advisory consumers read `--json -`, whose `status`
 always carries the true verdict.
 
+### Hidden tooltip worksheets (#930)
+
+Normal workbook package entry warns without prompting when the **only** gaps are emitted
+worksheets explicitly marked `HiddenInViewMode` with no standalone reference. Another named
+Tableau worksheet must reference each one by exact name in a `customized-tooltip` formatted-text
+run (decoded `<Sheet name="Detail" …>`). At least one emitted visible page (visibility omitted or
+`AlwaysVisible`) must have ready evidence. A missing page, a same-name rejected, refused or
+conflicting capture, or any other blocker gets no exception. Ordinary scans and
+`--require-validation-grade` remain unchanged. Fresh binding and the full cohort still have to pass.
+
+The redacted page `warning` also appears in human output. The unit retains `FINDINGS` and the
+worksheet remains `blind`, unscored and in the denominator (for example, **1/2**, not 2/2).
+Carry the warning into the handoff as a limitation: neither the worksheet nor the tooltip
+interaction is verified. Package `START_READY` does not certify fidelity or completion.
+
 ### Resuming package review
 
 **First package dispatch requires current `START_READY` and process exit 0.** A later integrity
@@ -210,14 +225,18 @@ verifies intent or the note.
 
 Hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
 inspection, not a new entry check. Inspection neither grants `START_READY` nor establishes
-receipt acceptance, numeric parity, `COMPLETE` or promotion. Retained extra files still block
-exact namespace checks. DAX and refresh rules are unchanged.
+receipt acceptance, numeric parity, `COMPLETE` or promotion. Completion checks the set of working
+files, not why they changed: a new receipt or clean namespace does not show a human reconciled the
+edits. Keep **new** replay and repair evidence in the private run outside the package from the
+outset; any extra file in the package fails the exact namespace check. Never move or delete
+existing in-package evidence, or reseal, just to pass. DAX and refresh rules are unchanged.
 
 ---
 
 ## Fail closed — the one design rule
 
-`blind`, `unverifiable` and `insufficient-grade` are all distinct from `ready`, and **none exits 0**.
+`blind`, `unverifiable` and `insufficient-grade` are all distinct from `ready`. Only the
+[hidden tooltip warning](#hidden-tooltip-worksheets-930) permits package entry with a blind row.
 
 The mechanism is that **evidence failing the checks below cannot be matched**. `Evidence` is only
 reachable through `Evidence.build()`, which returns either an accepted record or a `RejectedEvidence`
@@ -777,6 +796,7 @@ trail or probe ledger, so no new package earns `live_data_ok` or a human-authori
 | state | validation / ceiling | codes | meaning |
 |---|---|---|---|
 | `local_import_ready` | `validated` / `data_validated` | `all-flat-file`, `package-self-contained` | all sources are local and shipped |
+| `snapshot_ready` | `unvalidated` / `structural_only` | `embedded-snapshot` | one owned Hyper-only workbook, one attributable CSV; frozen local review only, no provider inheritance or upstream refresh proof |
 | `live_unproven` | `unvalidated` / `data_validated` | `live-unproven` | live direct source, local bytes complete; START_READY, but no data proof yet |
 | `authorized_model_only` | `unvalidated` / `structural_only` | `brief-model-only` (legacy: plus `human-authorize`) | brief `fallback_authorization = "model_only_unvalidated"` with `model_only` scope |
 | `provider_inherited` | the provider's | `provider-exact` | consumer of one exact provider, including a `live_unproven` provider |

@@ -8,14 +8,17 @@ import json
 import os
 import re
 import shutil
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import check_reference_readiness
 import test_data_access_contract as authority
 import test_package_role_identity as s2
 import test_package_unit_reproductions as producer
+from migration_bundle import engine_artifact_records
 from test_data_access_contract import _root_fixture  # noqa: F401  # shared pytest fixture
 from test_package_unit_gates import (
     DS_LUID,
@@ -25,8 +28,10 @@ from test_package_unit_gates import (
     _brief,
     _bundle,
     _stamp_resolved_published_pair,
+    _write_input_manifest,
     pkg,
     sdf,
+    write_handover,
 )
 
 
@@ -514,6 +519,107 @@ def _local_bundle(parent: Path) -> tuple[Path, Path, dict]:
             "brief": _brief(parent, UNIT),
         },
     )
+
+
+def _hyper_asset(bundle: Path, change: str) -> None:
+    original = next((bundle.parent / "assets").glob("*.twb"))
+    asset = original.with_suffix(".twbx")
+    connection = "class='postgres' dbname='sales'" if change == "database" else "class='hyper' dbname='Original.hyper'"
+    enabled = "false" if change == "disabled" else "true"
+    xml = (
+        original.read_text(encoding="utf-8")
+        .replace("class='excel-direct'", connection)
+        .replace("enabled='true'", f"enabled='{enabled}'")
+        .replace("Data/test.twb Files/federated.hyper", "Data/Current.hyper")
+    )
+    with zipfile.ZipFile(asset, "w") as archive:
+        archive.writestr("Book.twb", xml)
+        archive.writestr("Data/Current.hyper", b"fixture")
+    original.unlink()
+    write_handover(bundle, UNIT, source_id=asset.name)
+    _write_input_manifest(bundle, [asset])
+    provenance = pkg.read_json(bundle / "source-provenance.json")
+    provenance["inputs"][0]["input"] = {"file": asset.name, "sha256": pkg.sha256_of(asset)}
+    pkg.write_json(bundle / "source-provenance.json", provenance)
+
+
+def _hyper_output(bundle: Path, change: str) -> Path:
+    csv = bundle / "data" / "Cities" / "Current" / "Extract_Extract.csv"
+    csv.parent.mkdir(parents=True)
+    csv.write_bytes(b"City\nExample\n")
+    table = bundle / "pbip" / UNIT / f"{UNIT}.SemanticModel" / "definition" / "tables" / "Rows.tmdl"
+    table.with_name("_Measures.tmdl").write_text(
+        'table _Measures\n\tpartition _Measures = calculated\n\t\tmode: import\n\t\tsource = Row("Value", BLANK())\n',
+        encoding="utf-8",
+    )
+    database = 'Web.Contents("https://example.invalid")' if change == "extra-read" else '"Original.hyper"'
+    (table.parent.parent / "expressions.tmdl").write_text(
+        f'expression Database = {database} meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n',
+        encoding="utf-8",
+    )
+    promoted_from = "#shared[Other]" if change == "decoy" else "Source"
+    table.write_text(
+        "table Rows\n\tpartition Rows = m\n\t\tmode: import\n\t\tsource =\n"
+        f'\t\t\tlet Source = Csv.Document(File.Contents("{csv}"), [Delimiter=",", Encoding=1252, '
+        f"QuoteStyle=QuoteStyle.Csv]), Promoted = Table.PromoteHeaders({promoted_from}, [PromoteAllScalars=true]), "
+        'Typed = Table.TransformColumnTypes(Promoted, {{"City", type text}}) in Typed\n',
+        encoding="utf-8",
+    )
+    receipt = pkg.read_json(bundle / "engine-output-receipt.json")
+    if change == "noncanonical":
+        receipt["engine"]["canonical"] = False
+    receipt["artifacts"] = engine_artifact_records(bundle)
+    hashes = {row["path"]: row["sha256"] for row in receipt["artifacts"]}
+    if change == "stale-tree":
+        hashes[table.relative_to(bundle).as_posix()] = "0" * 64
+    inputs = bundle / "input_manifest.json"
+    pkg.write_json(inputs, {**pkg.read_json(inputs), "engine_output_tree": {"version": 1, "files": hashes}})
+    receipt.update(input_manifest_sha256=pkg.sha256_of(inputs), report_sha256=pkg.sha256_of(bundle / "report.json"))
+    pkg.write_json(bundle / "engine-output-receipt.json", receipt)
+    if change == "substituted":
+        csv.write_bytes(b"City\nOther\n")
+    return table.relative_to(bundle / "pbip" / UNIT)
+
+
+@pytest.mark.parametrize(
+    "change", ["none", "substituted", "disabled", "database", "stale-tree", "noncanonical", "extra-read", "decoy"]
+)
+def test_attributable_hyper_import_only(tmp_path: Path, change: str) -> None:
+    """Use the engine's literal Import shape, real parser and normal producer/binder, without Desktop."""
+    bundle, out, options = _local_bundle(tmp_path)
+    _hyper_asset(bundle, change)
+    table = _hyper_output(bundle, change)
+    options["brief"] = _brief(tmp_path, UNIT, numeric_obligation="none")
+    manifest = pkg.package_unit(bundle, UNIT, out, **options)
+    root = out / UNIT
+    assessment = pkg.data_access.read_data_access(root / "data-access.json")
+    assert manifest["data_sources"]["self_contained"]
+    assert (
+        pkg.data_access.package_spec_facts(pkg.read_json(root / "migration-spec.json")).refusal_code
+        == "source-key-invalid"
+    )
+    if change != "none":
+        assert assessment.codes == ("source-key-invalid",)
+        assert pkg.bind_package(root).exit_code == 3
+        return
+    assert assessment.to_json() == {
+        **producer.LOCAL_PROJECTION,
+        "state": "snapshot_ready",
+        "codes": ["embedded-snapshot"],
+        "validation": "unvalidated",
+        "effective_scope": "model_and_report",
+        "max_phase2_claim": "structural_only",
+    }
+    assert pkg.data_access.parse_data_access(assessment.dumps()) == assessment
+    assert "Frozen snapshot for local review only" in (root / "README.md").read_text(encoding="utf-8")
+    bound = pkg.bind_package(root)
+    assert bound.exit_code == 0 and bound.inspection.state == "BOUND"
+    assert bound.inspection.validation == "UNVALIDATED"
+    assert check_reference_readiness.scan(root)["status"] == "START_READY"
+    shipped_table = root / "fabric" / table
+    shipped_table.write_bytes(shipped_table.read_bytes().replace(b"Extract_Extract.csv", b"Other.csv"))
+    s2.reseal(root)
+    assert pkg.bind_package(root, inspect=True).codes == ("binding_source_facts_mismatch",)
 
 
 @pytest.mark.parametrize("change", ["csv-delete", "spec", "projection"])

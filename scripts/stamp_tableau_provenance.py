@@ -69,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import parse_tableau  # noqa: E402  # pylint: disable=wrong-import-position
 from object_identity import RevisionKey, revision_key  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import pat_secret, redact, resolve_env, scrub_tree  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import INVENTORY_MAX_PAGES, INVENTORY_PAGE_SIZE, Inventory, inventory_object, pagination  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("provenance")
 
@@ -128,9 +129,6 @@ CANCELLED_CODE = "cancelled"
 RESULT_STATUSES = SUCCESS_STATUSES | {"partial", "failed", "empty"}
 NO_ORIGIN_NOTE = "no workbook of this LUID or name on the site - local-only input"
 INCOMPLETE_INVENTORY_NOTE = "workbook not found in the incomplete inventory page - origin cannot be established"
-INVENTORY_PAGE_SIZE = 1000
-INVENTORY_MAX_PAGES = 1000
-INVENTORY_MAX_COUNT = (1 << 63) - 1
 INVENTORY_ERROR_CODES = frozenset({"inventory-truncated", "inventory-cannot-establish"})
 INVENTORY_FACT_KEYS = frozenset(
     {"returned_count", "requested_page_size", "page_number", "page_size", "total_available"}
@@ -662,32 +660,9 @@ class InventoryCompleteness(NamedTuple):
         return _error(code, OP_INVENTORY, **facts)
 
 
-def _pagination_count(value: object) -> int | None:
-    """REST counts may be decimal strings or integers, never coercible/nonfinite values."""
-    if isinstance(value, str):
-        if re.fullmatch(r"[0-9]{1,19}", value) is None:
-            return None
-        value = int(value)
-    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= INVENTORY_MAX_COUNT:
-        return value
-    return None
-
-
 def _inventory_completeness(returned_count: int, metadata: object) -> InventoryCompleteness:
     """Parse only bounded numeric facts, retaining malformed-versus-missing evidence."""
-    if not isinstance(metadata, dict):
-        return InventoryCompleteness("cannot_establish", returned_count, invalid_fields=1)
-    counts = {
-        key: _pagination_count(metadata[key]) for key in ("pageNumber", "pageSize", "totalAvailable") if key in metadata
-    }
-    page = InventoryCompleteness(
-        "cannot_establish",
-        returned_count,
-        counts.get("pageNumber"),
-        counts.get("pageSize"),
-        counts.get("totalAvailable"),
-        sum(value is None for value in counts.values()),
-    )
+    page = InventoryCompleteness("cannot_establish", returned_count, *pagination(metadata))
     return classify_inventory(page.facts())
 
 
@@ -732,14 +707,6 @@ def classify_inventory(facts: dict[str, int | None]) -> InventoryCompleteness:
     return page._replace(status="complete") if page.returned_count < facts["requested_page_size"] else page
 
 
-def _inventory_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """No authority-bearing REST object may silently replace a duplicate field."""
-    record = dict(pairs)
-    if len(record) != len(pairs):
-        raise ValueError("duplicate REST response field")
-    return record
-
-
 def _finite_json_number(text: str) -> float:
     value = float(text)
     if not math.isfinite(value):
@@ -751,7 +718,7 @@ def _rest_json(payload: bytes) -> Any:
     """One strict decoder for sign-in, inventory, user visibility, catalog and detail."""
     return json.loads(
         payload,
-        object_pairs_hook=_inventory_object,
+        object_pairs_hook=inventory_object,
         parse_float=_finite_json_number,
         parse_constant=_finite_json_number,
     )
@@ -896,8 +863,10 @@ class TableauLookup:  # pylint: disable=too-many-instance-attributes
 
     def _workbook_inventory(self) -> tuple[list[dict[str, Any]], InventoryCompleteness]:
         """Follow only an explicitly paged listing; preserve ambiguous first-page diagnostics."""
-        seen: set[str] = set()
-        rows, first = self._workbook_page(1, seen)
+        inventory = Inventory(self._workbook_page, f"/sites/{self.site_id}/workbooks", "workbooks", "workbook")
+        metadata = inventory.first()
+        rows = inventory.rows
+        first = _inventory_completeness(len(rows), metadata)
         total = first.total_available
         if (
             len(rows) != INVENTORY_PAGE_SIZE
@@ -908,45 +877,17 @@ class TableauLookup:  # pylint: disable=too-many-instance-attributes
         ):
             return rows, first
 
-        pages = _inventory_page_count(total)
-        if pages > INVENTORY_MAX_PAGES:
-            raise ValueError("workbook inventory exceeds page limit")
-        for number in range(2, pages + 1):
-            batch, page = self._workbook_page(number, seen)
-            if (
-                page.page_number != number
-                or page.page_size != INVENTORY_PAGE_SIZE
-                or page.total_available != total
-                or len(batch) != min(INVENTORY_PAGE_SIZE, total - len(rows))
-            ):
-                raise ValueError("inconsistent workbook inventory page")
-            rows.extend(batch)
-        assembled = first._replace(returned_count=len(rows), page_number=pages, pages_read=pages)
+        inventory.finish(total, INVENTORY_PAGE_SIZE)
+        assembled = first._replace(returned_count=len(rows), page_number=inventory.number, pages_read=inventory.number)
         return rows, classify_inventory(assembled.facts())
 
-    def _workbook_page(self, number: int, seen: set[str]) -> tuple[list[dict[str, Any]], InventoryCompleteness]:
+    def _workbook_page(self, path: str) -> dict:
         if self.reporter.cancelled:
             raise RuntimeError(CANCELLED_CODE)
-        status, payload = self._call(
-            "GET",
-            f"/sites/{self.site_id}/workbooks?pageSize={INVENTORY_PAGE_SIZE}&pageNumber={number}",
-            accept="application/json",
-        )
+        status, payload = self._call("GET", path, accept="application/json")
         if status != 200:
             raise RuntimeError(f"listing workbooks failed: HTTP {status}")
-        document = _rest_json(payload)
-        if not isinstance(document, dict) or not isinstance(document.get("workbooks"), dict):
-            raise ValueError("invalid workbook inventory")
-        rows = document["workbooks"].get("workbook", [])
-        rows = ([rows] if rows else []) if isinstance(rows, dict) else rows
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise ValueError("invalid workbook inventory rows")
-        for row in rows:
-            luid = row.get("id")
-            if not isinstance(luid, str) or not luid or luid != luid.strip() or luid.casefold() in seen:
-                raise ValueError("invalid or duplicate workbook inventory ID")
-            seen.add(luid.casefold())
-        return rows, _inventory_completeness(len(rows), document.get("pagination", {}))
+        return _rest_json(payload)
 
     def current_workbook(self, stem: str) -> dict | None:
         """Reacquire this input's identity/uniqueness without changing the legacy inventory event."""

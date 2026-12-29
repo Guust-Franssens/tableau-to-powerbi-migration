@@ -1364,6 +1364,46 @@ def test_next_is_one_exact_command_or_a_named_agent_step(tmp_path: Path) -> None
     assert (payload["units"][0]["stage"], payload["units"][0]["working_package"]) == ("converted", "not-started")
 
 
+@pytest.mark.parametrize(
+    "state,reason",
+    [
+        ("cannot_establish", "source-key-invalid"),
+        ("blocked", "unknown-target"),
+        ("PRIVATE_TEXT", "projection-invalid"),
+        ("missing", "projection-invalid"),
+    ],
+)
+def test_refused_package_never_gets_the_bind_command(tmp_path: Path, capsys, state: str, reason: str) -> None:
+    import t2p  # pylint: disable=import-outside-toplevel
+
+    run = _run(tmp_path)
+    _report(run)
+    root = run / "packages" / "Book"
+    manifest = _package(root, artifacts={"data_access": "data-access.json"})
+    if state != "missing":
+        projection = rs.data_access.DataAccessAssessment(
+            state, (), None, None, "not_established", None, "none", (reason,)
+        )
+        (root / "data-access.json").write_text(projection.dumps(), encoding="utf-8")
+        manifest["contents"]["files"]["data-access.json"] = hashlib.sha256(
+            (root / "data-access.json").read_bytes()
+        ).hexdigest()
+        _write_json(root / "package-manifest.json", manifest)
+
+    payload, code = rs.build_status(str(run))
+    action = payload["next_action"]
+    assert code == 0 and action["kind"] == "human" and action["command"] is None
+    assert reason in action["headline"] and "PRIVATE_TEXT" not in json.dumps(payload)
+
+    _report(run, ("Book", "Other"))
+    other = run / "packages" / "Other"
+    _package(other, "Other")
+    assert t2p.main(["status", "--run", str(run)]) == 0
+    output = capsys.readouterr().out
+    assert 'Cannot bind: ["Book"]' in output and reason in output
+    assert f'Next: python scripts/set_data_folder.py --package "{other}"' in output
+
+
 def _path_failure(run: Path, front_door: dict | None) -> None:
     record = json.loads((run / "run.json").read_text(encoding="utf-8"))
     record["scope"] = {"selection": {"project": "Finance", "workbook": None}}

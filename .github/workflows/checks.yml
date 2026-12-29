@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR supersedes the older run. Every other trigger gets a unique group
+# (its run id, in a disjoint key space) and is never cancelled, so master, scheduled and manual runs always finish.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('checks-pr-{0}', github.event.pull_request.number) || format('checks-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -70,7 +76,26 @@ jobs:
           uv run pylint conftest.py
 
       - name: Tests
+        if: github.event_name != 'pull_request'
         run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q
+
+      # Pull requests run the same suite as three steps so the feedback arrives sooner. The first is
+      # file-grouped parallel; `timing` tests are deselected under xdist by conftest.py, and the
+      # copied-bundle test is excluded because its nested run inherits `not timing` there. The next two
+      # steps run exactly those two sets serially, so nothing is dropped. `--basetemp` must stay short:
+      # tests/test_run_estate.py needs a shallow tmp_path (xdist adds a popen-gwN level) and its
+      # unexpected-skip gate fails the run otherwise.
+      - name: Tests (pull request, parallel)
+        if: github.event_name == 'pull_request'
+        run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q -n auto --dist loadfile --basetemp /tmp/p --deselect tests/test_skills.py::test_a_bundled_skill_passes_its_own_tests_after_being_copied_out_of_this_repo
+
+      - name: Tests (pull request, serial timing)
+        if: github.event_name == 'pull_request'
+        run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q -m timing
+
+      - name: Tests (pull request, serial copied bundle)
+        if: github.event_name == 'pull_request'
+        run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q tests/test_skills.py::test_a_bundled_skill_passes_its_own_tests_after_being_copied_out_of_this_repo
 
       - name: Migration spec contract gate
         run: uv run python scripts/validate_spec.py --all --check
