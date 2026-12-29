@@ -327,7 +327,9 @@ Desktop **discards `cache.abf` when the model definition is newer than the cache
 `definition/*.tmdl` opened `NO_DATA` with a cache present). So:
 
 > make **all** TMDL edits, **load them into Desktop** (reload a clean Desktop, or close it by PID and
-> reopen), then refresh, then save.
+> reopen), then refresh, then save. A metadata-only description pass
+> ([`powerbi-ai-readiness`](../powerbi-ai-readiness/SKILL.md#descriptions-cache-first-no-refresh)) is
+> the exception: it does not by itself require or trigger a refresh or save.
 
 For an operator, [one step](#one-step-open-refresh-save-close-863) does the reopen, refresh and save
 in one command. It opens a fresh Desktop on the current disk definition, so finish all edits first.
@@ -344,8 +346,9 @@ keys the cache to the definition it was built from. Whether a culture-only, desc
 byte-identical rewrite also invalidates it is **UNMEASURED**.
 
 > ⚠️ **Do NOT gate on `cache.abf` mtime >= newest definition-file mtime.** That cache 15 s newer than
-> its definition is exactly the false green it would pass. After any TMDL rewrite, refresh and save
-> again, then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
+> its definition is exactly the false green it would pass. A refused timestamp gate after a
+> metadata-only description pass (`powerbi-ai-readiness`) never triggers an automatic refresh or save;
+> report it. When handoff evidence needs fresh data, an operator-directed refresh and save, then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
 > `PREFLIGHT: DATA_OK` with no refresh). Compare behaviour, never timestamps.
 
 > **Hand-off rule:** leave the model **localized + refreshed**, and tell whoever commits to refresh
