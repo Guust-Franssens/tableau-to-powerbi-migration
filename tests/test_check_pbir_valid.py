@@ -44,6 +44,7 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
         (0, "", "error", None, None),  # no summary line, no positive evidence
         (1, "[ERR_MODULE_NOT_FOUND] boom", "error", None, None),
         (1, GAP_TEXT, "error", None, None),  # a gap is not a known defect, whatever the exit code
+        (0, "1 error(s), 0 warning(s); result=failed\n", "error", None, None),  # exit 0 contradicting its own summary
     ],
 )
 def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncode, stdout, status, codes, errors):

@@ -156,8 +156,10 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     # A schema gap alone is a coverage hole, never a pass; a known defect still outranks it.
     if proc.returncode != 0 and not defects:
         return unestablished(SCHEMA_GAP_DETAIL if gap else out.strip(), exit_code=proc.returncode)
-    if proc.returncode == 0 and gap:
-        return unestablished(SCHEMA_GAP_DETAIL, exit_code=0, codes=codes, schema_unreachable=True)
+    if proc.returncode == 0 and (gap or int(counts.group(1)) > 0):
+        return unestablished(
+            SCHEMA_GAP_DETAIL if gap else out.strip(), exit_code=0, codes=codes, schema_unreachable=gap
+        )
 
     entry = {
         "report": str(report),
@@ -265,16 +267,21 @@ def main(argv: list[str] | None = None) -> int:
         "reports_errored": 0,
         "findings": [],
     }
+    skipped = None
     for path in args.paths:
         one = scan(path, args.cli)
         if one["status"] == "SKIPPED":
-            merged = one
-            break
+            skipped = skipped or one
+            continue
         merged["reports_scanned"] += one["reports_scanned"]
         merged["reports_invalid"] += one["reports_invalid"]
         merged["reports_errored"] += one.get("reports_errored", 0)
         merged["findings"].extend(one["findings"])
         merged["status"] = max(merged["status"], one["status"], key=_RANK.__getitem__)
+    if skipped and merged["status"] != "INVALID":
+        merged = skipped
+    elif skipped:
+        merged["skipped_reason"] = skipped["reason"]
 
     if args.warn_only:
         merged["warn_only"] = True
