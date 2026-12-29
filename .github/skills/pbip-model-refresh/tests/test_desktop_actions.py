@@ -2294,24 +2294,27 @@ def test_progress_read_error_prints_unknown_then_reconnects_without_a_stale_valu
     assert connections == ["open", "close", "open"]
 
 
-def test_progress_prints_on_any_change_and_at_least_every_thirty_seconds(
+def test_progress_prints_on_changes_and_every_ten_seconds_while_waiting(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clock, _connections = _scripted_progress(monkeypatch, [1, 1, 1, 2, 2, 2])
-    progress = refresh_pbip_model._Progress(_held_ui_context())
-    for moment in (0, 29, 30, 31):
+    progress = refresh_pbip_model._Progress(_held_ui_context(), "refreshing")
+    for moment in (0, 9, 10, 11):
         clock[0] = moment
         progress._tick()
+    monkeypatch.setattr(refresh_pbip_model, "_dialog_field", lambda _context: '"Sign in"')
+    clock[0] = 12
+    progress._tick()
     progress.phase("canaries")
-    for moment in (32, 33):
-        clock[0] = moment
-        progress._tick()
+    clock[0] = 13
+    progress._tick()
 
     assert capsys.readouterr().out.splitlines() == [
-        "REFRESH_STATUS elapsed=0s phase=invoke process_jobs=1 dialog=none",
-        "REFRESH_STATUS elapsed=30s phase=invoke process_jobs=1 dialog=none",
-        "REFRESH_STATUS elapsed=31s phase=invoke process_jobs=2 dialog=none",
-        "REFRESH_STATUS elapsed=32s phase=canaries process_jobs=2 dialog=none",
+        "REFRESH_STATUS elapsed=0s phase=refreshing process_jobs=1 dialog=none",
+        "REFRESH_STATUS elapsed=10s phase=refreshing process_jobs=1 dialog=none",
+        "REFRESH_STATUS elapsed=11s phase=refreshing process_jobs=2 dialog=none",
+        'REFRESH_STATUS elapsed=12s phase=refreshing process_jobs=2 dialog="Sign in"',
+        'REFRESH_STATUS elapsed=13s phase=canaries process_jobs=2 dialog="Sign in"',
     ]
 
 
@@ -3428,6 +3431,33 @@ def test_refresh_without_options_runs_the_skill_defaults(self_open) -> None:
     assert self_open.log["run"] == [(123, False, 123, None, False)]
 
 
+@pytest.mark.parametrize("flags", [[], ["--verbose"]])
+def test_refresh_raw_observations_are_opt_in_but_failure_details_always_print(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], self_open, flags: list[str]
+) -> None:
+    ready = _settle_observation("ready")
+
+    def fail(*_args, **_kwargs) -> int:
+        refresh_pbip_model.emit_observation(ready)
+        with pytest.raises(ValueError):
+            refresh_pbip_model.emit_observation(replace(ready, pid="invalid"))
+        worker = threading.Thread(target=query_probe.emit_observation, args=(ready,))
+        worker.start()
+        worker.join()
+        print("REFRESH: DATA_CHECK_FAILED")
+        print("DESKTOP_DETAILS: failed read", file=sys.stderr)
+        return 2
+
+    monkeypatch.setattr(open_desktop, "_run", fail)
+    assert open_desktop.main([str(self_open.pbip), "--refresh", *flags]) == 2
+    captured = capsys.readouterr()
+    assert captured.err.count("DESKTOP_OBSERVATION ") == (2 if flags else 0)
+    assert "DESKTOP_DETAILS: failed read" in captured.err
+    assert "REFRESH: DATA_CHECK_FAILED" in captured.out and "closed PID 123" in captured.out
+    refresh_pbip_model.emit_observation(ready)
+    assert capsys.readouterr().err.startswith("DESKTOP_OBSERVATION ")
+
+
 def test_a_dialog_after_a_failed_refresh_leaves_the_desktop_open_for_a_human(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], self_open
 ) -> None:
@@ -3533,12 +3563,13 @@ def test_a_launch_that_started_nothing_is_not_released(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        (["{pbip}", "--canaries", "Orders"], "--canaries and --no-save need --refresh"),
-        (["{pbip}", "--no-save"], "--canaries and --no-save need --refresh"),
-        (["--check", "--refresh"], "--canaries and --no-save need --refresh"),
+        (["{pbip}", "--canaries", "Orders"], "need --refresh"),
+        (["{pbip}", "--no-save"], "need --refresh"),
+        (["{pbip}", "--verbose"], "--verbose need --refresh"),
+        (["--check", "--refresh"], "need --refresh"),
         (["--refresh"], "give either a .pbip path or --check"),
     ],
-    ids=["canaries", "no-save", "check", "no-path"],
+    ids=["canaries", "no-save", "verbose", "check", "no-path"],
 )
 def test_refresh_options_without_a_refresh_or_a_path_start_nothing(
     capsys: pytest.CaptureFixture[str], self_open, argv: list[str], message: str

@@ -190,10 +190,18 @@ def _verdict(argv: list[str], results: list[tuple[str, int]], implicit: bool, ca
 @pytest.mark.parametrize("mode", ["--no-save", "--save-only"])
 def test_an_empty_canary_still_beats_every_other_verdict(capsys, mode: str) -> None:
     """NO_DATA outranks DATA_OK and SAVE_OK: an empty table is the loudest fact in the run."""
-    out = _verdict(["--pid", "1", "--canaries", "Orders", "Live", mode], [("Orders", 5), ("Live", 0)], False, capsys)
+    out = _verdict(["--pid", "1", "--canaries", "Orders", "Live", mode], [("Orders", 1), ("Live", 0)], False, capsys)
+    assert "'Orders' - data present" in out and "'Live' - empty" in out
+    assert "row(s)" not in out
     assert "REFRESH: NO_DATA" in out
     assert "Live" in out
     assert "_OK" not in out
+
+
+def test_verify_only_reports_actual_counts(capsys) -> None:
+    """The read-only COUNTROWS check is not a TOPN presence probe."""
+    out = _verdict(["--pid", "1", "--verify-only", "--canaries", "Orders"], [("Orders", 42)], False, capsys)
+    assert "42 row(s) in 'Orders'" in out
 
 
 def _bound_connection(monkeypatch, conn):

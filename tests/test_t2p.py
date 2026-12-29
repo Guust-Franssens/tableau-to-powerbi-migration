@@ -1210,7 +1210,10 @@ def _fake_refresh_owner(root: Path, code: int) -> None:
 
 
 @pytest.mark.parametrize(("code", "status"), [(0, "ok"), (1, "error"), (2, "error"), (3, "cannot_establish")])
-def test_refresh_delegates_the_path_and_flags_and_returns_the_child_verdict(monkeypatch, tmp_path, capfd, code, status):
+def test_refresh_delegates_the_path_and_flags_and_returns_the_child_verdict(
+    monkeypatch, tmp_path, capfd, code: int, status: str
+) -> None:
+    """JSON retains the full diagnostic stream on stderr and only the envelope on stdout."""
     _fake_refresh_owner(tmp_path, code)
     monkeypatch.setattr(t2p, "ROOT", tmp_path)
     pbip = tmp_path / "pkg"
@@ -1220,20 +1223,23 @@ def test_refresh_delegates_the_path_and_flags_and_returns_the_child_verdict(monk
     result = json.loads(captured.out)
     jsonschema.validate(result, t2p.ENVELOPE_SCHEMA)
     assert len(captured.out.splitlines()) == 1, "child output must not reach the JSON stdout"
-    forwarded = [str(pbip.resolve()), "--refresh", "--canaries", "Orders", "Sales", "--no-save"]
+    forwarded = [str(pbip.resolve()), "--refresh", "--canaries", "Orders", "Sales", "--no-save", "--verbose"]
     assert f"CHILD {json.dumps(forwarded)}" in captured.err
     assert (result["command"], result["status"], result["exit_code"]) == ("refresh", status, code)
     assert (result["authority"], result["delegated_exit_code"]) == ("open_desktop.py --refresh", code)
     assert result["run_location"] is None and result["path_report"] is None
 
 
-def test_refresh_human_mode_streams_the_child_and_adds_nothing(monkeypatch, tmp_path, capfd):
+@pytest.mark.parametrize("flags", [[], ["--verbose"]])
+def test_refresh_human_mode_streams_the_child_and_adds_nothing(monkeypatch, tmp_path, capfd, flags: list[str]) -> None:
+    """Only an explicit request for verbose diagnostics enables them in human mode."""
     _fake_refresh_owner(tmp_path, 0)
     monkeypatch.setattr(t2p, "ROOT", tmp_path)
 
-    assert t2p.main(["refresh", str(tmp_path / "model.pbip")]) == 0
+    pbip = tmp_path / "model.pbip"
+    assert t2p.main(["refresh", str(pbip), *flags]) == 0
     captured = capfd.readouterr()
-    assert captured.out.splitlines() == [f"CHILD {json.dumps([str((tmp_path / 'model.pbip').resolve()), '--refresh'])}"]
+    assert captured.out.splitlines() == [f"CHILD {json.dumps([str(pbip.resolve()), '--refresh', *flags])}"]
     assert captured.err == ""
 
 

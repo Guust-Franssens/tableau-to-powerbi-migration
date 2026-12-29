@@ -1314,7 +1314,7 @@ t2p doctor [--env <path>] [--json]
 t2p start --project <exact-name|LUID> [--env <path>] [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
 t2p status --run <absolute-local-run> [--json]
 t2p units {list | show <id> | find [--name <text>] [--luid <luid>]} [--runs-parent <path>] [--json]
-t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--json]
+t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
 t2p check <explicit-package-path> [--scope model] [--json]
 t2p desktop observe {--pid <pid> [--process-start <token>] | <pbip-or-folder>} [--json]
 t2p desktop collect {--pid <pid> --process-start <token> | <pbip-or-folder>} --out <private-file>
@@ -1366,7 +1366,7 @@ python -B scripts/t2p.py doctor [--env <path>] [--json]
 python -B scripts/t2p.py start --project <exact-name|LUID> [--env <path>] [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
 python -B scripts/t2p.py status --run <absolute-local-run> [--json]
 python -B scripts/t2p.py units {list | show <id> | find [--name <text>] [--luid <luid>]} [--runs-parent <path>] [--json]
-python -B scripts/t2p.py refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--json]
+python -B scripts/t2p.py refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
 python -B scripts/t2p.py check <explicit-package-path> [--scope model] [--json]
 python -B scripts/t2p.py desktop observe {--pid <pid> [--process-start <token>] | <pbip-or-folder>} [--json]
 ```
@@ -1458,6 +1458,9 @@ It runs `open_desktop.py --refresh`: open the model in a NEW Desktop, refresh th
 it by PID tree, but only while that PID still has its launch start time. Progress streams live (the PID at once, `OPEN_DESKTOP:` and `REFRESH_STATUS` lines, then
 the one `REFRESH:` verdict) and the child's exit code is the result: 0 OK, 1 data or persist failure,
 2 refused or error, 3 a human is needed (a Desktop dialog leaves that Desktop open, named by PID). A close that is skipped or fails prints the PID, can leave that Desktop running and keeps the refresh verdict as the exit code.
+During refresh, an unchanged status about every 10 seconds signals liveness only. `data present`
+means at least one row, not a total. Use `--verbose` for raw Desktop observations on stderr;
+`--json` retains those diagnostics on stderr automatically.
 This run just opened that Desktop, so its unsaved-changes flag is ignored; every other refresh still
 refuses a dirty one. `--no-save` discards the data on close. No `--automatic-source-scope` is passed, so
 it is operator-run only, never an agent's automatic refresh. JSON adds `authority`
