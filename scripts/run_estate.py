@@ -4295,7 +4295,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         pbir_valid=check_pbir_validity(
             args.output,
             # An explicit applicable=False is contradicted by any workbook in the inventory.
-            (report.get("definition_of_done") or {}).get("applicable") is False and not report.get("workbooks"),
+            (report.get("definition_of_done") or {}).get("applicable") is False and report.get("workbooks") == [],
         ),
         blank_placeholders=check_blank_placeholders(args.output),
         empty_models=check_empty_models(args.output),

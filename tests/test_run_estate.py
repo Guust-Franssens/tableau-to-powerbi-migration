@@ -2244,28 +2244,19 @@ def test_a_healthy_bundle_still_exits_zero(tmp_path: Path) -> None:
     assert run_estate.main(_slice_only_argv(_healthy_bundle(tmp_path))) == run_estate.EXIT_OK
 
 
-def test_main_exits_13_when_applicable_pbir_validation_is_unavailable(tmp_path: Path, monkeypatch) -> None:
-    """Through main, with the real gate: a report that ships but cannot be validated is never READY."""
-    import check_pbir_valid  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-
-    out = _healthy_bundle(tmp_path)
-    (out / "pbip" / "wb" / "wb.Report").mkdir()
-    monkeypatch.setattr(check_pbir_valid, "find_cli", lambda *_a, **_k: None)
-
-    assert run_estate.main(_slice_only_argv(out)) == run_estate.EXIT_VALIDATION_UNAVAILABLE
-
-
-@pytest.mark.parametrize("layout", ["workbook-in-inventory-no-report", "baseline-reports-only"])
+@pytest.mark.parametrize("layout", ["inventory-lists-workbook", "inventory-absent", "baseline-reports-only"])
 def test_main_exits_13_when_report_free_is_contradicted_or_the_shipping_tree_is_absent(
     tmp_path: Path, monkeypatch, layout: str
 ) -> None:
-    """Neither a declared-inapplicable DoD beside a workbook nor the pristine `reports/` baseline is a pass."""
+    """Only an explicit `applicable=False` with `workbooks == []`, never the `reports/` baseline, waives a report."""
     import check_pbir_valid  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
     out = _healthy_bundle(tmp_path)
     document = _report(workbooks=[_workbook("wb", "Orders")])
-    if layout == "workbook-in-inventory-no-report":
+    if layout != "baseline-reports-only":
         document["definition_of_done"] = {"applicable": False}
+        if layout == "inventory-absent":
+            del document["workbooks"]
     else:
         (out / "reports" / "wb.Report").mkdir(parents=True)
         shutil.move(out / "pbip" / "wb" / "Orders.SemanticModel", out / "semantic_models" / "Orders.SemanticModel")

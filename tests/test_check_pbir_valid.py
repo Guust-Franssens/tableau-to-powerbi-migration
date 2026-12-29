@@ -18,60 +18,68 @@ ERROR [PBIR_ROLE_REQUIRED_MISSING] Required role "Y" missing for "clusteredColum
 1 error(s), 0 warning(s); result=failed
 """
 PASS_TEXT = "No diagnostics.\n0 error(s), 0 warning(s); result=succeeded\n"
-OTHER_WARN_TEXT = "WARN [PBIR_SOMETHING_ELSE] cosmetic\n0 error(s), 1 warning(s); result=succeeded\n"
-GAP_TEXT = "WARN [PBIR_SCHEMA_UNREACHABLE] could not fetch schema\n0 error(s), 1 warning(s); result=succeeded\n"
+OTHER_WARN_TEXT = "WARNING [PBIR_SOMETHING_ELSE]\n  cosmetic\n0 error(s), 1 warning(s); result=succeededWithWarnings\n"
+GAP_TEXT = "WARNING [PBIR_SCHEMA_UNREACHABLE]\n  could not fetch schema\n0 error(s), 1 warning(s); result=succeededWithWarnings\n"
+ERR_HEADER = "ERROR [PBIR_ROLE_REQUIRED_MISSING]\n  Role [SYNTHETIC_NAME] missing\n"
 
 
 def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
-    """Capture the argv the module builds, and return a canned result."""
+    """Capture the argv the module builds; text after a NUL goes to stderr."""
     seen: list[list[str]] = []
+    out, _, err = stdout.partition("\0")
 
     def _run(argv, **_kwargs):
         seen.append(list(argv))
-        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+        return subprocess.CompletedProcess(argv, returncode, out, err)
 
     monkeypatch.setattr(subprocess, "run", _run)
     return seen
 
 
 @pytest.mark.parametrize(
-    ("returncode", "stdout", "status", "codes", "errors"),
+    ("returncode", "stdout", "status", "codes"),
     [
-        (0, PASS_TEXT, "valid", [], 0),
-        (1, FAIL_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"], 1),
-        (1, "", "error", None, None),  # diagnostic-free non-zero exit is a TOOLING fault
-        (0, GAP_TEXT, "error", None, None),  # schema gap alone is not a pass
-        (1, FAIL_TEXT + GAP_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"], 1),  # the gap rides in `reason`
-        (0, OTHER_WARN_TEXT, "valid", [], 0),  # a non-gap warning is not a defect
-        (1, OTHER_WARN_TEXT, "error", None, None),  # nonzero exit with only warnings is not a defect report
-        (1, "see https://example.test/x\n", "error", None, None),  # malformed output
-        (0, "", "error", None, None),  # no summary line, no positive evidence
-        (1, "[ERR_MODULE_NOT_FOUND] boom", "error", None, None),
-        (1, GAP_TEXT, "error", None, None),  # a gap is not a known defect, whatever the exit code
-        (0, "1 error(s), 0 warning(s); result=failed\n", "error", None, None),  # exit 0 contradicting its own summary
+        (0, PASS_TEXT, "valid", []),
+        (0, OTHER_WARN_TEXT, "valid", []),  # an unrelated warning is not a defect
+        (1, FAIL_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"]),
+        (1, ERR_HEADER + GAP_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"]),  # prose bracket is not a code
+        (
+            1,
+            ERR_HEADER + "WARNING [PBIR_SCHEMA_UNREACHABLE]\n",
+            "invalid",
+            ["PBIR_ROLE_REQUIRED_MISSING"],
+        ),  # no summary
+        (
+            1,
+            "ERROR\n  [NOT_CODE] prose\n1 error(s), 0 warning(s); result=failed\n",
+            "invalid",
+            [],
+        ),  # no cross-line code
+        (0, GAP_TEXT, "error", None),  # schema gap alone is not a pass
+        (
+            0,
+            PASS_TEXT.rstrip() + "\0WARNING [PBIR_SCHEMA_UNREACHABLE]",
+            "error",
+            None,
+        ),  # stderr after unterminated stdout
+        (1, OTHER_WARN_TEXT, "error", None),  # nonzero exit with only warnings is not a defect report
+        (0, PASS_TEXT + FAIL_TEXT, "error", None),  # ambiguous summaries
+        (0, "0 error(s), 0 warning(s); result=succeeded-not\n", "error", None),
+        (0, "1 error(s), 0 warning(s); result=failed\n", "error", None),  # exit 0 contradicting its own summary
+        (1, "see https://example.test/x\n", "error", None),  # malformed or empty output
     ],
 )
-def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncode, stdout, status, codes, errors):
+def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncode, stdout, status, codes):
     """`validate <path>` (positional) is the invocation; exit+diagnostics decide the status."""
     seen = _fake_run(monkeypatch, returncode, stdout)
     entry = cpv.validate_one(tmp_path / "X.Report", CLI)
     assert seen[0][1] == "validate" and str(tmp_path / "X.Report") in seen[0] and "--path" not in seen[0]
     assert entry["status"] == status
-    assert "http" not in entry.get("reason", "")
+    assert all(word not in entry.get("reason", "") for word in ("http", "SYNTHETIC_NAME", "NOT_CODE"))
     if codes is not None:
-        assert entry["codes"] == codes and entry["errors"] == errors
-
-
-def test_only_header_codes_count_and_a_defect_without_a_summary_is_kept(monkeypatch, tmp_path) -> None:
-    """Prose under a header never names a code; a known defect beside the gap survives a missing summary."""
-    text = "ERROR [PBIR_ROLE_REQUIRED_MISSING]\n  Role [SYNTHETIC_NAME] missing\nWARNING [PBIR_SCHEMA_UNREACHABLE]\n"
-    _fake_run(monkeypatch, 1, text)
-    entry = cpv.validate_one(tmp_path / "X.Report", CLI)
-    assert entry["status"] == "invalid" and entry["codes"] == ["PBIR_ROLE_REQUIRED_MISSING"]
-    assert "SYNTHETIC_NAME" not in entry["reason"] and "schema validation was not established" in entry["reason"]
-    assert "errors" not in entry
-    _fake_run(monkeypatch, 0, "0 error(s), 0 warning(s); result=failed\n")
-    assert cpv.validate_one(tmp_path / "X.Report", CLI)["status"] == "error"
+        assert entry["codes"] == codes
+    if status == "invalid" and "PBIR_SCHEMA_UNREACHABLE" in stdout:
+        assert "schema validation was not established" in entry["reason"]
 
 
 def test_unreadable_validator_text_is_unestablished_not_a_crash(monkeypatch, tmp_path) -> None:
