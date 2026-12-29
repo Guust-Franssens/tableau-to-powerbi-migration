@@ -2662,6 +2662,7 @@ def test_real_save_failures_are_not_cleared(
     output = capsys.readouterr().out
     assert ("REFRESH: CREDENTIAL_UNKNOWN" if failure == "observer" else "REFRESH: NOT_PERSISTED") in output
     assert "REFRESH: DATA_OK" not in output
+    assert "  data   : 'Orders' - data present" in output, "a failed Save must not hide the data check"
 
 
 def _wire_main(monkeypatch: pytest.MonkeyPatch, context: UIRefreshContext, instance: dict, cache: Path) -> None:
@@ -2713,7 +2714,8 @@ def test_save_only_never_refreshes_and_earns_save_ok_only_on_a_clean_post_save_b
     if dirty_after_save:
         assert result == 1, output
         assert calls == ["canaries", "Save"]
-        assert "REFRESH: NOT_PERSISTED (post-Save verification unavailable: DesktopActionError)" in output
+        assert "verification unavailable: DesktopActionError: post-Save bridge clean state unestablished)" in output
+        assert "  data   : 'Orders' - data present" in output, "a failed Save must not hide the canaries"
         assert "SAVE_OK" not in output
     else:
         assert result == 0, output
@@ -2792,7 +2794,7 @@ def test_save_only_refuses_before_save_so_the_cache_is_untouched(
     if refusal == "no_data":
         assert "REFRESH: NO_DATA (empty: Orders" in output
     else:
-        assert "REFRESH: NOT_PERSISTED (UI Save was not established: ObservationUnavailable)" in output
+        assert "NOT_PERSISTED (UI Save was not established: ObservationUnavailable: CATALOGUE_CHANGED)" in output
     assert "REFRESH_SUMMARY " in output
     assert "SAVE_OK" not in output
 

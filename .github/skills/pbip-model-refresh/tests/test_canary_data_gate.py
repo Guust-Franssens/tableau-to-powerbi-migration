@@ -184,6 +184,7 @@ def test_row_counts_falls_back_to_first_table_and_flags_implicit(monkeypatch) ->
 def _verdict(argv: list[str], results: list[tuple[str, int]], implicit: bool, capsys) -> str:
     args = refresh_pbip_model._build_arg_parser().parse_args(argv)
     verdict = refresh_pbip_model.derive_data_verdict(results, implicit)
+    refresh_pbip_model._emit_data_lines(args, results)
     refresh_pbip_model._emit_data_verdict(None, 0.0, args, results, verdict)
     return capsys.readouterr().out
 

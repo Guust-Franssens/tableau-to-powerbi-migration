@@ -123,6 +123,7 @@ from _lock import (  # noqa: F401  # pylint: disable=unused-import
 # here so callers and tests reach it via refresh_pbip_model.
 from _verdict import (  # noqa: F401  # pylint: disable=unused-import
     _canary_tables,
+    _emit_data_lines,
     _emit_data_verdict,
     derive_data_verdict,
 )
@@ -1378,7 +1379,7 @@ def _cli_save(  # pylint: disable=too-many-return-statements
         print("REFRESH: TIMEOUT - UI Save was not invoked after the operation deadline")
         return 3
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        return _ui_stop(exc, None, f"NOT_PERSISTED (UI Save was not established: {type(exc).__name__})", 1)
+        return _ui_stop(exc, None, f"NOT_PERSISTED (UI Save was not established: {type(exc).__name__}: {exc})", 1)
     if not action.invoked:
         print(f"REFRESH: NOT_PERSISTED (UI Save refused: {action.reason})")
         return 1
@@ -1388,7 +1389,7 @@ def _cli_save(  # pylint: disable=too-many-return-statements
             print("REFRESH: NOT_PERSISTED (Desktop did not return to READY within the settle window after Save)")
             return 1
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        reason = f"NOT_PERSISTED (post-Save verification unavailable: {type(exc).__name__})"
+        reason = f"NOT_PERSISTED (post-Save verification unavailable: {type(exc).__name__}: {exc})"
         return _ui_stop(exc, "Post-Save", reason, 1)
     return None
 
@@ -1542,6 +1543,7 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
         verdict = derive_data_verdict(results, implicit=not canaries, allow_mixed=all_sources)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         return _ui_stop(exc, "Completion", f"DATA_CHECK_FAILED ({type(exc).__name__}: {exc})", 2)
+    _emit_data_lines(args, results)
 
     if not args.no_save and verdict.code != "NO_DATA":
         progress.phase("saving")
@@ -1578,6 +1580,7 @@ def _ui_save_only_locked(
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             return _ui_stop(exc, "Pre-Save", f"DATA_CHECK_FAILED ({type(exc).__name__}: {exc})", 2)
         results = [(item.table, item.returned_rows) for item in observations]
+        _emit_data_lines(args, results)
         if all(rows > 0 for _, rows in results):
             progress.phase("saving")
             refused = _cli_save(context, cache, deadline, model_gate=False)
@@ -1912,6 +1915,7 @@ def _run_operation(  # pylint: disable=too-many-return-statements,too-many-local
         if not _identity_gate(port, cache):
             return 2
         results, implicit = row_counts(port, _canary_tables(args))
+        _emit_data_lines(args, results)
         return _emit_data_verdict(cache, before_stamp, args, results, derive_data_verdict(results, implicit))
     # Gate on identity before Refresh: refreshing a sibling's model is a self-consistent false positive.
     # `--save-only` checks the model only after Save, because MCP edits legitimately differ from disk;
