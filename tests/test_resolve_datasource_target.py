@@ -169,7 +169,7 @@ def _write_raw_dir(tmp_path: Path, *, published: list[dict]) -> None:
 
 def test_missing_structure_evidence_is_refused_rather_than_resolved(tmp_path, capsys):
     _write_raw_dir(tmp_path, published=[{"id": "d1", "name": "Dup"}])
-    (tmp_path / "raw" / "structure.json").unlink()
+    (tmp_path / "raw" / "structure.json").write_text("{}", encoding="utf-8")
     assert rdt.main(["--raw", str(tmp_path), "--name", "Dup", "--class", "published"]) == 3
     assert "REFUSED" in capsys.readouterr().out
 

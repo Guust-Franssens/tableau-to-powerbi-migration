@@ -1092,12 +1092,18 @@ def _checkpoint(out: Path, inventory: dict[str, list], redactor=None) -> None:
     LOG.info("  checkpoint: pass-1 inventory persisted to %s", out / "raw")
 
 
-def _clear_final_artifacts(out: Path) -> None:
+def _clear_final_artifacts(out: Path, catalogue: bool = False) -> None:
     """Remove final verdict artifacts from an earlier run before writing fresh raw checkpoints."""
     for name in ("report.md", "assessment.json", "estate.db"):
         path = out / name
         if path.exists():
             path.unlink()
+    if catalogue:
+        # Raw evidence of passes a catalogue run omits would otherwise be read as this run's.
+        keep = {spec.label for spec in CATALOGUE}
+        for path in (out / "raw").glob("*.json"):
+            if path.stem not in keep:
+                path.unlink()
 
 
 def _write_run_marker(conn: sqlite3.Connection, assembled: dict[str, Any]) -> None:
@@ -1908,7 +1914,7 @@ def main() -> int:
 
     started = time.perf_counter()
     args.out.mkdir(parents=True, exist_ok=True)
-    _clear_final_artifacts(args.out)
+    _clear_final_artifacts(args.out, args.catalogue_only)
     raw = collect(
         site,
         survey,
