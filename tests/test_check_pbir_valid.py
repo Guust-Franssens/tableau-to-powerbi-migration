@@ -72,6 +72,12 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
         (1, OTHER_WARN_TEXT, "error", None),  # nonzero exit with only warnings is not a defect report
         (0, PASS_TEXT * 2, "error", None),  # ambiguous summaries
         (0, GAP_TEXT.split("\n", 2)[2], "error", None),  # warning counted but not identified
+        (
+            0,
+            "WARNING [private text]\n" + GAP_TEXT.split("\n", 2)[2],
+            "error",
+            None,
+        ),  # unreadable code is not identified
         (0, "0 error(s), 0 warning(s); result=succeeded-not\n", "error", None),
         (0, "1 error(s), 0 warning(s); result=failed\n", "error", None),  # exit 0 contradicting its own summary
         (1, "see https://example.test/x\n", "error", None),  # malformed or empty output
@@ -115,6 +121,12 @@ def test_missing_cli_or_report_skips_and_empty_discovery_is_waived_only_when_dec
         (0, GAP_TEXT, "ERROR", ["schema validation was not established"]),
         (1, FAIL_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "Bind the stub", "do NOT delete the visual"]),
         (1, FAIL_TEXT + GAP_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "schema validation was not established"]),
+        (
+            1,
+            FAIL_TEXT.replace("0 warning(s)", "1 warning(s)"),
+            "INVALID",
+            ["PBIR_ROLE_REQUIRED_MISSING", "warning coverage not established"],
+        ),  # unidentified warning: defect kept, coverage unknown, no schema claim
     ],
 )
 def test_scan_status_and_render(monkeypatch, tmp_path, returncode, stdout, status, needles) -> None:

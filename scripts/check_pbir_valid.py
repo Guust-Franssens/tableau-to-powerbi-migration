@@ -156,28 +156,28 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     headers = [(level, code if _CODE_RE.fullmatch(code) else "UNRECOGNISED") for level, code in _HEADER_RE.findall(out)]
     defects = sorted({code for level, code in headers if level == "ERROR"})
     gap = any(code == SCHEMA_UNREACHABLE for _level, code in headers)
-    exit_code = proc.returncode
+    # One decision for both paths: warnings are accounted for only when the summary count equals the
+    # warnings whose code was actually read.
+    unaccounted = not counts or int(counts[1]) != sum(lv != "ERROR" and cd != "UNRECOGNISED" for lv, cd in headers)
 
-    if exit_code != 0 and (defects or (counts and counts[0] != "0")):
+    if proc.returncode != 0 and (defects or (counts and counts[0] != "0")):
         # A real defect outranks a coverage gap, and the gap is disclosed beside it. Counts are never invented.
         reason = "validator reported " + (", ".join(defects) or f"{counts[0]} error(s)")
-        entry = {"report": str(report), "status": "invalid", "exit_code": exit_code, "codes": defects}
+        entry = {"report": str(report), "status": "invalid", "exit_code": proc.returncode, "codes": defects}
         if counts:
             entry.update(errors=int(counts[0]), warnings=int(counts[1]))
-        return {**entry, "schema_unreachable": gap, "reason": f"{reason}; {SCHEMA_GAP_DETAIL}" if gap else reason}
+        if gap:
+            reason += f"; {SCHEMA_GAP_DETAIL}"
+        elif unaccounted:
+            reason += "; warning coverage not established"
+        return {**entry, "schema_unreachable": gap, "reason": reason}
     # Without a summary line (empty, garbage or a crashed CLI) this gate has no opinion on a pass.
     if not counts:
-        return unestablished("validator produced no usable output", exit_code=exit_code)
+        return unestablished("validator produced no usable output", exit_code=proc.returncode)
     # A warning the output does not identify cannot be shown to be unrelated to the schema gap.
-    if (
-        gap
-        or exit_code != 0
-        or counts[:2] != ("0", str(sum(level != "ERROR" for level, _code in headers)))
-        or defects
-        or counts[2] == "failed"
-    ):
+    if any([gap, proc.returncode != 0, unaccounted, defects, counts[0] != "0", counts[2] == "failed"]):
         reason = SCHEMA_GAP_DETAIL if gap else "validator exit status and diagnostics disagree"
-        return unestablished(reason, exit_code=exit_code, schema_unreachable=gap)
+        return unestablished(reason, exit_code=proc.returncode, schema_unreachable=gap)
     return {"report": str(report), "status": "valid", "exit_code": 0, "codes": [], "errors": 0}
 
 
