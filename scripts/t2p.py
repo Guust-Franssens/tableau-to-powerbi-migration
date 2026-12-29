@@ -1375,16 +1375,7 @@ def _status_human(result: dict) -> None:
                 ]
             )
     paths = _status_path_lines(result.get("path_report") or {}, scalar)
-    action = result.get("next")
-    steps = (
-        [
-            "Next: " + scalar(action.get("command") or action.get("headline")),
-            f"Blocked by: {scalar(action.get('gate'))} (owner {scalar(action.get('owner'))}; "
-            f"kind {scalar(action.get('kind'))})",
-        ]
-        if action
-        else []
-    )
+    steps = _status_steps(result.get("next"), observed, scalar)
     if observed is not None and observed.get("intent") == "assessment":
         lines.extend(steps)
     else:
@@ -1397,6 +1388,25 @@ def _status_human(result: dict) -> None:
             ]
         )
     _print_safe("\n".join(lines))
+
+
+def _status_steps(action: dict | None, observed: dict | None, scalar: Callable[[Any], str]) -> list[str]:
+    """Keep an independent bind command visible alongside any refused units."""
+    if not action:
+        return []
+    lines = []
+    if action.get("gate") == "data_binding" and any(
+        row["code"] == "PACKAGE_DATA_ACCESS" for row in (observed or {}).get("findings", [])
+    ):
+        lines.append("Cannot bind: " + scalar(action["affected_units"]))
+        if action.get("command"):
+            lines.append(scalar(action["headline"]))
+    return [
+        *lines,
+        "Next: " + scalar(action.get("command") or action.get("headline")),
+        f"Blocked by: {scalar(action.get('gate'))} (owner {scalar(action.get('owner'))}; "
+        f"kind {scalar(action.get('kind'))})",
+    ]
 
 
 def _print_safe(text: str) -> None:

@@ -26,6 +26,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import check_path_ceiling as ceiling
+import package_data_access as data_access
 import package_filesystem as pfs
 import stamp_tableau_provenance as prov
 import unit_ids
@@ -603,6 +604,24 @@ def _stored_readiness(manifest: dict[str, Any], observation: PackageObservation,
         )
 
 
+def _binding_refusals(path: Path, integrity: pfs.PackageFilesystemResult, manifest: dict) -> tuple[str, ...]:
+    """Observe recorded refusals only. A positive projection never proves binding will succeed."""
+    name = "data-access.json"
+    artifacts = manifest.get("artifacts")
+    if not any(row.relative_path == name for row in integrity.verified_files) and not (
+        isinstance(artifacts, dict) and "data_access" in artifacts
+    ):
+        return ()  # Legacy package without a projection.
+    held = pfs.read_verified_member(path, integrity, name)
+    if not isinstance(held, pfs.HeldVerifiedMember):
+        return ("projection-invalid",)
+    try:
+        recorded = data_access.parse_data_access(held.content.decode("utf-8"))
+    except (UnicodeError, data_access.DataAccessProjectionError):
+        return ("projection-invalid",)
+    return recorded.codes if recorded.state in ("blocked", "cannot_establish") else ()
+
+
 def _package_observations(run: Path, findings: list[Finding]) -> list[tuple[Path, PackageObservation]]:
     """Each already-discovered package directory with its observation; the path is never rebuilt
     later from a raw recorded name."""
@@ -653,6 +672,11 @@ def _package_observations(run: Path, findings: list[Finding]) -> list[tuple[Path
             if key in manifest:
                 setattr(observation, key, _flag(manifest[key], findings, observation.relative_path, observation.unit))
         _bindings(manifest, observation, findings)
+        if integrity.is_clean and observation.binding_state == "unbound":
+            findings.extend(
+                Finding("PACKAGE_DATA_ACCESS", observation.relative_path, code, observation.unit)
+                for code in _binding_refusals(path, integrity, manifest)
+            )
         observation.reference = _reference(manifest, observation, findings)
         _stored_readiness(manifest, observation, findings)
     return observations
@@ -937,6 +961,30 @@ def _rerun(manifest: dict[str, Any]) -> dict[str, Any]:
     return rerun
 
 
+def _binding_action(run: Path | None, packages: list[PackageObservation], findings: list[Finding]) -> dict[str, Any]:
+    refused = [row for row in findings if row.code == "PACKAGE_DATA_ACCESS"]
+    excluded = {row.source for row in refused}
+    unbound = [p for p in packages if p.binding_state == "unbound" and p.relative_path not in excluded]
+    command = None
+    if unbound:
+        first = min(p.relative_path for p in unbound)
+        target = run / first if run is not None else Path(first)
+        command = f'python scripts/set_data_folder.py --package "{target}"'
+    headline = "Bind the retained package with `python scripts/set_data_folder.py --package <absolute-package>`."
+    if refused:
+        codes = ", ".join(sorted({row.reason for row in refused}))
+        headline = f"Cannot establish data access ({codes}). Confirm the source with its owner before repackaging."
+    return {
+        "headline": headline,
+        "affected_units": sorted({row.unit for row in refused or unbound if row.unit}),
+        "details": [asdict(row) for row in refused],
+        "kind": "command" if command else "human",
+        "command": command,
+        "owner": "set_data_folder.py" if command else "package_unit.py",
+        "gate": "data_binding",
+    }
+
+
 def _next_action(  # pylint: disable=too-many-arguments
     run_ok: bool,
     report_scope: str,
@@ -987,12 +1035,7 @@ def _next_action(  # pylint: disable=too-many-arguments
         ]
         kind, owner, gate = "human", "package_unit.py", "package_integrity"
     elif any(package.binding_state == "unbound" for package in packages):
-        headline = "Bind the retained package with `python scripts/set_data_folder.py --package <absolute-package>`."
-        unbound = sorted(package.relative_path for package in packages if package.binding_state == "unbound")
-        target = run.joinpath(*unbound[0].split("/")) if run is not None else Path(unbound[0])
-        command = f'python scripts/set_data_folder.py --package "{target}"'
-        affected = sorted(package.unit for package in packages if package.unit and package.binding_state == "unbound")
-        kind, owner, gate = "command", "set_data_folder.py", "data_binding"
+        return _binding_action(run, packages, findings)
     elif any(
         package.reference["status"] in {"recorded_partial", "recorded_missing", "not_recorded"} for package in packages
     ):
