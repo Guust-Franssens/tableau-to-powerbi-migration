@@ -556,12 +556,13 @@ def test_select_views_filters_by_exact_workbook_luid(monkeypatch):
         @staticmethod
         def get_json(_path):
             return {
+                "pagination": {"totalAvailable": 2},
                 "workbooks": {
                     "workbook": [
                         {"id": wanted, "name": "Duplicate caption"},
                         {"id": other, "name": "Duplicate caption"},
                     ]
-                }
+                },
             }
 
     monkeypatch.setattr(oracle, "list_views", lambda _session: views)
@@ -578,7 +579,10 @@ def test_select_views_refuses_unknown_luid_without_caption_fallback(monkeypatch)
 
         @staticmethod
         def get_json(_path):
-            return {"workbooks": {"workbook": [{"id": "known", "name": "Requested Caption"}]}}
+            return {
+                "pagination": {"totalAvailable": 1},
+                "workbooks": {"workbook": [{"id": "known", "name": "Requested Caption"}]},
+            }
 
     monkeypatch.setattr(oracle, "list_views", lambda _session: [{"id": "view", "workbook": {"id": "known"}}])
 

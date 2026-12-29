@@ -43,9 +43,12 @@ def test_capture_joins_late_workbook_and_split_views_before_limiting() -> None:
 
 
 def test_empty_and_singleton_inventories() -> None:
-    """No continuation for short, uncontradicted single pages."""
+    """No continuation for single pages whose reported total they already cover."""
     site = Mock(site_id="site")
-    site.get_json.side_effect = [{"views": {}}, {"workbooks": {"workbook": {"id": "w", "name": "One"}}}]
+    site.get_json.side_effect = [
+        {"pagination": {"totalAvailable": 0}, "views": {}},
+        {"pagination": {"totalAvailable": "1"}, "workbooks": {"workbook": {"id": "w", "name": "One"}}},
+    ]
     assert oracle.select_views(site, None, 0, ["w"]) == ([], {"w": "One"})
 
 
@@ -102,15 +105,12 @@ def test_early_match_does_not_excuse_bad_later_workbook_page() -> None:
         oracle.select_views(site, None, 1, ["w0"])
 
 
-@pytest.mark.parametrize("total", [None, True, 1_000_001])
-def test_capture_refuses_unprovable_or_unbounded_first_page(total: int | None) -> None:
-    """A full first page without a usable total is not evidence of completeness."""
+@pytest.mark.parametrize("total", [True, 1_000_001])
+def test_capture_refuses_unbounded_first_page(total: int | bool) -> None:
+    """A full first page with a boolean or over-limit total is not evidence of completeness."""
     site = Mock(site_id="site")
     first = next(iter(_large_pages().values()))
-    if total is None:
-        del first["pagination"]["totalAvailable"]
-    else:
-        first["pagination"]["totalAvailable"] = total
+    first["pagination"]["totalAvailable"] = total
     site.get_json.side_effect = [first]
     with pytest.raises(ValueError, match="inventory"):
         oracle.list_views(site)
@@ -179,20 +179,16 @@ def test_capture_refuses_larger_total_without_page_size(pagination: dict) -> Non
 
 @pytest.mark.parametrize(
     "pagination",
-    [
-        {"pageNumber": "1"},
-        {"pageNumber": 1, "pageSize": None},
-        {"pageNumber": 1, "pageSize": 2},
-        {"pageSize": 2},
-    ],
+    [None, {}, {"pageNumber": "1"}, {"pageSize": 2}, {"pageNumber": 1, "pageSize": 2}],
+    ids=["absent", "empty", "number-only", "size-only", "short-numbered-and-sized"],
 )
-def test_short_page_with_advertised_pagination_without_total_is_unprovable(
-    survey: assess_estate.Site, pagination: dict
-) -> None:
-    """Nonempty advertised pagination without a total is unprovable, even when the page is short."""
-    page = {"pagination": pagination, "views": {"view": [{"id": "v"}]}}
+def test_first_page_without_total_is_unprovable_even_when_short(survey: assess_estate.Site, pagination: dict) -> None:
+    """Both readers require a valid total; a short or empty page is not evidence of completeness."""
+    page = {"views": {"view": [{"id": "v"}]}}
+    if pagination is not None:
+        page["pagination"] = pagination
     site = Mock(site_id="site", get_json=Mock(side_effect=[page]))
-    with pytest.raises(ValueError, match="inventory"):
+    with pytest.raises(ValueError, match="unprovable inventory pagination"):
         oracle.list_views(site)
     with patch.object(survey, "_raw", side_effect=[(200, json.dumps(page).encode())]):
         rows, error = survey.paged("/views", "views", "view")
