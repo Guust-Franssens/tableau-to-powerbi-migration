@@ -1100,9 +1100,9 @@ def _clear_final_artifacts(out: Path, catalogue: bool = False) -> None:
             path.unlink()
     if catalogue:
         # Raw evidence of passes a catalogue run omits would otherwise be read as this run's.
-        keep = {spec.label for spec in CATALOGUE}
+        omitted = {spec.label for spec in INVENTORY} - {spec.label for spec in CATALOGUE} | {"structure", "serverinfo"}
         for path in (out / "raw").glob("*.json"):
-            if path.stem not in keep:
+            if path.stem in omitted:
                 path.unlink()
 
 
