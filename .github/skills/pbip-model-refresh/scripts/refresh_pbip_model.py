@@ -1511,7 +1511,9 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
             return 3
         progress.phase("canaries")
         canaries = _canary_tables(args)
-        implicit = not canaries
+        all_sources = getattr(args, "one_step", False) and not canaries
+        if all_sources:
+            canaries = list({part.table_id: part.table_name for part in baseline.partitions}.values())
         if deadline - time.monotonic() <= 0:
             print("REFRESH: TIMEOUT - data checks did not begin before the operation deadline")
             return 3
@@ -1521,16 +1523,19 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
             print("REFRESH: TIMEOUT - data-check result arrived after the operation deadline")
             return 3
         results = [(item.table, item.returned_rows) for item in observations]
+        if all_sources and [table for table, _ in results] != targets:
+            raise DesktopActionError("incomplete or invalid source table observations")
+        verdict = derive_data_verdict(results, implicit=not canaries, allow_mixed=all_sources)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         return _ui_stop(exc, "Completion", f"DATA_CHECK_FAILED ({type(exc).__name__}: {exc})", 2)
 
-    if not args.no_save and all(rows > 0 for _, rows in results):
+    if not args.no_save and verdict.code != "NO_DATA":
         progress.phase("saving")
         refused = _cli_save(context, cache, deadline, model_gate=True)
         if refused is not None:
             return refused
     print(progress.finish())
-    return _emit_data_verdict(cache, before_stamp, args, results, implicit)
+    return _emit_data_verdict(cache, before_stamp, args, results, verdict)
 
 
 def _ui_save_only_locked(
@@ -1567,7 +1572,7 @@ def _ui_save_only_locked(
             if not _identity_gate(context.port, cache):
                 return 2
         print(progress.finish())
-    return _emit_data_verdict(cache, before_stamp, args, results, False)
+    return _emit_data_verdict(cache, before_stamp, args, results, derive_data_verdict(results, False))
 
 
 def _api_refusal(exc: Exception) -> Exception:
@@ -1740,8 +1745,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--canaries",
         nargs="*",
         help="Tables to VERIFY after the refresh, one per distinct live source. A refresh whose "
-        "canaries all return rows earns the model-level DATA_OK; with none, the first queryable table "
-        "is probed and the verdict is downgraded to name that single table",
+        "canaries all return rows earns DATA_OK. With no names, direct --pid checks only the first "
+        "queryable table (TABLE_OK); one-step refresh checks every Import M table",
     )
     parser.add_argument("--save", action="store_true", help="Accepted no-op: Save is the default")
     parser.add_argument(
@@ -1893,7 +1898,7 @@ def _run_operation(  # pylint: disable=too-many-return-statements,too-many-local
         if not _identity_gate(port, cache):
             return 2
         results, implicit = row_counts(port, _canary_tables(args))
-        return _emit_data_verdict(cache, before_stamp, args, results, implicit)
+        return _emit_data_verdict(cache, before_stamp, args, results, derive_data_verdict(results, implicit))
     # Gate on identity before Refresh: refreshing a sibling's model is a self-consistent false positive.
     # `--save-only` checks the model only after Save, because MCP edits legitimately differ from disk;
     # its canaries and the PID/port/catalogue binding still refuse before Save.
