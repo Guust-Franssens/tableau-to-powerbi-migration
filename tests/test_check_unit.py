@@ -6079,7 +6079,9 @@ def test_r2_v4_human_approval_is_artifact_bound_and_overlays_only_the_gate(
 
     def revoke_after_read(snapshot: object) -> list:
         rows = original(snapshot)
-        record_path.unlink()
+        record_path.write_text(
+            json.dumps({**_r2_approval_record(final, [finding]), "schema_version": True}), encoding="utf-8"
+        )
         return rows
 
     monkeypatch.setattr(cu, "_receipt_obligations", revoke_after_read)
@@ -6093,7 +6095,7 @@ def test_r2_v4_json_output_cannot_overwrite_the_approval_record(tmp_path: Path) 
     with pytest.raises(SystemExit):
         cu.main(
             [
-                str(tmp_path),
+                str(tmp_path / "pkg"),
                 "--receipt-sha256",
                 "a" * 64,
                 "--approval-record",

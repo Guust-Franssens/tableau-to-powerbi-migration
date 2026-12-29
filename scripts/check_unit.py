@@ -3102,7 +3102,7 @@ class _PinnedSnapshot:
     handoff: roles.CurrentWorkingSourceDataHandoff
     policy: roles.BriefPolicy
     approved_finding_ids: frozenset[str]
-    approval: tuple[Path, dict[str, Any]] | None = None
+    approval: tuple[Path, str] | None = None
 
 
 def _completion_row(check_id: str, stage: str, code: str, status: str = STATUS_NOT_CHECKED) -> dict[str, Any]:
@@ -3397,7 +3397,7 @@ def _completion_inputs(  # pylint: disable=too-many-return-statements,too-many-l
         handoff,
         policy,
         approved_finding_ids,
-        (approval_path, record) if approval_path is not None else None,
+        (approval_path, json.dumps(record, sort_keys=True)) if approval_path is not None else None,
     )
     checks = [_completion_row("iteration-history", "HISTORY", f"current_final_v{version}", STATUS_PASS)]
     check = _current_source_data(snapshot, target, _data_observations(chain[-1].payload["generated"])["status"])
@@ -3544,13 +3544,6 @@ def _same_snapshot(snapshot: _PinnedSnapshot, target: Path) -> dict[str, Any]:
         or tuple(artifact[key] for key in _TARGET_FIELDS) != snapshot.target_tuple
     ):
         return _completion_row("current-snapshot", "SNAPSHOT", "final_snapshot_changed")
-    if snapshot.approval is not None:
-        try:
-            unchanged = iteration_receipt.read_strict_json(snapshot.approval[0]) == snapshot.approval[1]
-        except (OSError, RuntimeError, ValueError, iteration_receipt.ReceiptError):
-            unchanged = False
-        if not unchanged:
-            return _completion_row("current-snapshot", "APPROVAL", "approval_record_changed")
     code = roles.validate_current_source_data_handoff(
         target, snapshot.handoff, expected_package_working_revision=snapshot.working_revision
     )
@@ -3562,6 +3555,16 @@ def _same_snapshot(snapshot: _PinnedSnapshot, target: Path) -> dict[str, Any]:
     for checked in (_working_namespace(snapshot, target), _import_model_class(target, snapshot.handoff.model_path)):
         if checked["status"] != STATUS_PASS:
             return _completion_row("current-snapshot", checked["stage"], checked["code"])
+    if snapshot.approval is not None:
+        try:
+            unchanged = (
+                json.dumps(iteration_receipt.read_strict_json(snapshot.approval[0]), sort_keys=True)
+                == (snapshot.approval[1])
+            )
+        except (OSError, RuntimeError, ValueError, iteration_receipt.ReceiptError):
+            unchanged = False
+        if not unchanged:
+            return _completion_row("current-snapshot", "APPROVAL", "approval_record_changed")
     return _completion_row("current-snapshot", "SNAPSHOT", "same_caller_pinned_snapshot", STATUS_PASS)
 
 
@@ -4394,9 +4397,9 @@ def main(argv: list[str] | None = None) -> int:
     if (
         args.approval_record is not None
         and args.json is not None
-        and args.approval_record.exists()
+        and args.approval_record.expanduser().exists()
         and args.json.exists()
-        and args.approval_record.samefile(args.json)
+        and args.approval_record.expanduser().samefile(args.json)
     ):
         parser.error("--json must not overwrite the --approval-record input")
 
