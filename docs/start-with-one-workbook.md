@@ -33,11 +33,9 @@ selected installed-skill route.
 
 ## 0. Before anything — the two prerequisites that cost real time
 
-> ⚠️ **The data source must ALREADY be connected in Power BI Desktop, signed in, under the account
-> you will run as.** An agent cannot see or set Desktop's saved data-source connections, and it
-> cannot fill a sign-in dialog. If the connection is not there, the agent burns an hour failing to
-> authenticate and then has to stop and ask you anyway. Open Desktop, connect to the database or
-> warehouse the dashboard reads, and confirm it refreshes — *before* you start.
+> **For live data**, sign in to the database or warehouse in Power BI Desktop under the account
+> you will use. An agent cannot set Desktop's saved credentials. A sign-in or other dialog is
+> an immediate human stop. The shipped model still needs its own real-data proof.
 
 Get the environment green with the direct preflight command, without a signing-policy pre-check:
 
@@ -150,19 +148,17 @@ own exit code, never by printed success text or another operation's result.
 
 ## 5. Prepare the agent handoff
 
-After the requested reference bar and the applicable dispatch prerequisites are met, pick
-**`tableau-migrator`** in Copilot CLI or VS Code, or name it in chat. Substitute the actual allocated
-bundle path and the accepted evidence grade; package dispatch remains subject to the pending-consumer
-boundary linked above.
+Ask for a faithful local re-creation. The [dispatcher](../AGENTS.md#starting-a-migration--the-dispatchers-job)
+passes the request and restrictions, exact allocated run, unit, source, bundle, working, handover
+and reference paths and evidence grade to `@tableau-migrator` through the task tool. The default
+is one owned report and model. A published datasource is not a request for shared delivery;
+check [delivery constraints](operator-runbook.md#15-scope-and-handoff) before packaging.
 
-```
-@tableau-migrator migrate migrations/workbooks/<slug> — bundle is at <allocated bundle path>,
-reference screenshots are in migrations/workbooks/<slug>/reference (accepted manifest grade: <grade>).
-```
-
-Write the four answers it needs into `migrations/workbooks/<slug>/migration-brief.md` first — scope,
-autonomy, fidelity bar (faithful re-creation vs. modernise), and what to do at a wall. It is
-stateless and cannot infer them, and the file survives a closed terminal.
+`package_unit.py` generates the private brief. Builders and validator require package-cohort
+`START_READY` and exit 0. Manual screenshots support layout and text review, not COMPLETE.
+The closing report states that numbers were not compared with Tableau (`numbers_not_compared`).
+If you explicitly request numeric comparison, the packager records it as required; the current
+checker cannot award COMPLETE for that request.
 
 ---
 
@@ -176,9 +172,8 @@ stateless and cannot infer them, and the file survives a closed terminal.
 
 ## Two limits worth knowing up front
 
-1. **A Power BI Desktop error dialog still needs you.** The agent cannot read it. When Desktop stops
-   on an error, copy the text and paste it into the chat — that is the intended route, and UI
-   automation is not a recommended substitute.
+1. **A Power BI Desktop dialog still needs you.** The agent stops and leaves it open. Resolve
+   sign-in in Desktop, never by pasting credentials into chat.
 2. **Power Query M has no validation path equivalent to TMDL.** Generated M that is subtly wrong is
    not self-detectable yet, so a data-shaping step deserves a human read even when every gate is
    green.

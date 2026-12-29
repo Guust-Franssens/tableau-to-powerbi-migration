@@ -1361,6 +1361,7 @@ def test_next_is_one_exact_command_or_a_named_agent_step(tmp_path: Path) -> None
         "tableau-migrator",
         "not_packaged",
     ), "a converted but unpackaged unit names the agent step, not START_READY"
+    assert "Packaging generates the brief" in action["headline"]
     assert (payload["units"][0]["stage"], payload["units"][0]["working_package"]) == ("converted", "not-started")
 
 

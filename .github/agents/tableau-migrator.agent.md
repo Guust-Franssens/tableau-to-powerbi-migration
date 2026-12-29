@@ -33,7 +33,7 @@ description: Orchestrates end-to-end migration of a Tableau workbook (.twb/.twbx
 ## Owns / does not own
 
 - Owns: dispatch order, barriers, handoff gates, `limitations_encountered` updates, closeout report, `check_unit.py`, promotion.
-- Does not own: TMDL/DAX/local AI (`pbi-semantic-builder`, S), PBIR (`pbi-report-builder`, R), independent fidelity sign-off (`pbi-migration-validator`, V), the issued v2 brief and plan/order/destination (the dispatcher), deployment (only by separate explicit agreement).
+- Does not own: TMDL/DAX/local AI (`pbi-semantic-builder`, S), PBIR (`pbi-report-builder`, R), independent fidelity sign-off (`pbi-migration-validator`, V), requested delivery (the dispatcher), deployment (only by separate explicit agreement).
 - Route every repair, even a one-line one, to its owner.
 - Order: V triages every handover row first (fixable, human-accepted limitation, false-claim). Then S, then a verified saved warm cache (`--handoff` exit 0, rows for every commissioned table), then R, then a fresh V. Never run model and report work concurrently on one bundle.
 - Send each open finding not on the human-approved list to its owner at least once; cap fix rounds at 3. A finding the owner cannot fix comes back with the reason: present it to the human as a proposed limitation. Only the human accepts; never auto-accept.
@@ -46,9 +46,10 @@ Run `powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1` first. Nonz
 [preflight cannot start](../../docs/operator-runbook.md#preflight-cannot-start).
 If recovery is allowed, retry the **exact originating command and arguments**.
 
-Require from the dispatcher: the existing run, unit and source; the private issued v2 brief; the canonical bundle, working-tree, handover and reference paths. Anything missing or mismatched: report BLOCKED. Never write the brief, allocate a run, invent a spec, or rerun the engine over an existing bundle.
-Give each delegate the run, unit, source, working path, brief, handover and references, plus H once a final receipt exists. V gets artifacts and findings, never builder rationale.
-Give V the limitations the human approved, in the brief or later. That is the only accepted list.
+Require the request and restrictions, exact existing run, unit, source, bundle, working-tree, handover and reference paths, and any commissioned provider. Missing or conflicting authority: report BLOCKED. Never allocate a run, invent a spec or rerun the engine over a bundle.
+On initial preparation, `package_unit.py` generates the private v3 `migration-brief.md`; never supply or edit it. Default to an owned workbook, even in batches. Only use `--provider-package` for an explicitly requested shared consumer; stop for unsupported published-source integration before provider work ([§1.5](../../docs/operator-runbook.md#15-scope-and-handoff)). Use `--require-numeric-comparison` only on explicit request; warn that COMPLETE is then unavailable.
+Give each delegate those inputs and the generated brief, plus H once a final receipt exists. V gets artifacts and findings, never builder rationale.
+Give V the limitations the human approved separately. That is the only accepted list.
 
 ## Tools and skills
 
@@ -70,7 +71,7 @@ Give V the limitations the human approved, in the brief or later. That is the on
 - Keep `limitations_encountered` current: drop entries the current artifacts show are no longer true and put every entry no builder will fix to the human. Updating approves nothing.
 - Hold the caller's exact 64-hex H unchanged. V signs off the same H and shipped bytes.
 - Only `python scripts\check_unit.py <package> --scope all --receipt-sha256 <H>` establishes COMPLETE.
-- `numeric_obligation` other than an independently verified `none` and missing Power BI plus Tableau numbers: report `CANNOT_ESTABLISH(NUMERIC): Phase-2 COMPLETE was not established.`
+- For current `numeric_obligation = "none"` disclose `numbers_not_compared`: numbers were not compared with Tableau. Otherwise report `CANNOT_ESTABLISH(NUMERIC): Phase-2 COMPLETE was not established.`
 - When open findings were human-accepted, pass the human's external approval record to both `check_unit.py` and `promote_unit.py` as `--approval-record` (contract: `scripts/README.md`); without it no open finding is approved.
 - Promote with `scripts\promote_unit.py` and the identical H. A forced promotion reads `PROMOTED unchecked; Phase-2 COMPLETE was not established.`
 - Return counts, page scores, findings, proposed limitations awaiting the human, current limitations, unverified scope and combined cost (multi-unit runs: one combined cost). End with a verdict and the next owner.

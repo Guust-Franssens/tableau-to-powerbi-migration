@@ -9,8 +9,8 @@ same pipeline with steps 1–4 skipped.
 
 > **This repository is PUBLIC.** Nothing here names a customer, tenant, site, workspace, host or
 > token. Every real value is a placeholder — `<site>`, `<workspace-id>`, `<tenant-id>`, `<bundle>` —
-> and comes from either the git-ignored `.env` (Tableau credentials) or the migration brief
-> (destination, scope, autonomy). If you paste a real value into a file that git can see, you have
+> and comes from either the git-ignored `.env` (Tableau credentials) or private run records
+> (requested scope, approved destination). If you paste a real value into a file that git can see, you have
 > made a mistake; see [§7 Public-repo hygiene](#7-public-repo-hygiene).
 
 ## Start here
@@ -42,7 +42,7 @@ For an **approved live project**:
 Use the absolute run printed by `start`; the assessment stage of a scoped start reads the site's workbook, datasource and project
 listings only (no usage, IAM or scoring; run `t2p assess` for the estate assessment), and exit 0 means capture only.
 After successful capture, continue with the [agent handoff](../AGENTS.md#starting-a-migration--the-dispatchers-job):
-private briefs, START_READY / 0 before builders or validators, and independent Tableau sign-off.
+package-generated briefs, START_READY / 0 before builders or validators, and independent Tableau sign-off.
 Keep status output private. Doctor checks tooling, not source access or migration readiness.
 
 [Installation details](../scripts/README.md#narrow-t2ppy-pilot-refs-749--773) ·
@@ -624,7 +624,7 @@ Concurrent Desktop instances are **fine** — the Bridge addresses one by `--pid
 error, not bad luck. Note your PID when you open one, and close only what you opened
 (`Stop-Process -Id <literal-pid> -Force`; map instance → migration by `MainWindowTitle`).
 
-### 1.5 Write the brief
+### 1.5 Scope and handoff
 
 The normal front door is `python scripts\start_migration.py` for the named scope; it allocates once
 and prints absolute run/bundle/handover/reference paths. Repo-local `_runs` is the default;
@@ -633,76 +633,57 @@ and prints absolute run/bundle/handover/reference paths. Repo-local `_runs` is t
 [one-workbook guide](start-with-one-workbook.md). Published `sqlproxy` source calcs live on the server;
 fetch the `.tds/.tdsx` as evidence rather than infer a complete model from a dependent workbook.
 
-The brief is a **file**, not a conversation: it survives a dropped session and gives stateless agents
-the same intent. **Issue each unit's current v2 brief before packaging** at the final private path
-`<absolute-run>\assessment\briefs\<exact-unit>\migration-brief.md`, using the front door's printed
-bundle/handover/reference paths. The front door creates no brief draft or `dispatch.md`.
-For a run using compact workbook IDs, `<exact-unit>` is the printed `uNNNN` unit ID, and the brief's
-front-matter `unit` must use that same ID. Keep the run's `engine-input/` directory for the run's
-lifetime: the bundle's source and handover paths refer to those hard-linked files. The front door's
-`UNITS` file (`UNITS.md`) and `t2p units` output carry original source names, so treat them as
-private run evidence like the brief.
-Use the [current v2 schema](../scripts/README.md#current-packaged-numeric-scope-authority-363).
-Ask **once**, in one message, reusing known answers:
+Use the [dispatcher defaults](../AGENTS.md#starting-a-migration--the-dispatchers-job): faithfully
+re-create the requested workbook, project or site locally. No questionnaire. A credential, sign-in
+or modal dialog always requires a human. Deployment needs separate explicit agreement.
 
-1. the plan from §2 — this ordering, these workbooks, this destination workspace;
-2. **autonomy** — `guided` / `standard` (default) / `autopilot`;
-3. **fidelity bar** — faithful re-creation, or modernise where Power BI is better; include explicit
-   numeric comparison `none|required` (**no default**);
-4. **if we hit a wall — stop, or degrade?** (pre-authorising the fallback is what lets an unattended
-   run survive one);
-5. **who drives refreshes?** `uia` (default automated route) or `operator` (human-driven Desktop
-   handoff only).
-
-Record any source restrictions with the affected workbook in the private brief **before
+Record any source restrictions with the affected workbook in private run evidence **before
 contacting a database**. If production is excluded, do not probe it. Record the original
 source and any proposed test target separately. A requested alternative is not authority
 to change the connection or proof that production works.
 
-**Delivery target, before any provider brief.** A single selected workbook requests one owned
-report/model unless you chose a shared target explicitly. A published source is evidence of a
+**Delivery target, before packaging.** Each selected workbook, even in a batch, requests one owned
+report/model unless the user chose a shared target explicitly. A published source is evidence of a
 dependency, not authorisation to commission its delivery, and no `package_unit.py` run is a dry run.
-Decide from the survey and provenance you already hold, read-only. If the owned model cannot establish
-its real source legs, or the workbook uses two distinct published providers that one binding cannot
-share, stop before provider fanout and offer what is supported (explicit shared delivery for a single
-provider, or split the workbook). Repeated references to one provider are fine; unresolved identity is unknown, not
-two providers. This is a manual decision, not enforced by the packager, which cannot see intent across
-commands (owned integration of published sources is not supported yet, #857/#858).
+Decide read-only from the survey and provenance. Two distinct proven published providers that
+one binding cannot share mean **stop that workbook before provider fanout**. Repeated references
+to one provider are not two; unknown identity is not proof. Resolve missing definitions and ambiguous
+identities before committing to a target. Owned integration of published sources is unsupported
+(#857). If delivery cannot proceed as requested, explain and ask about the material change, e.g.
+a split or explicitly shared delivery for a single supported provider. Never infer shared delivery.
 
-Record exact source/working paths, dependencies, limitations and reference provider/capabilities/
-grade/ceiling. Pass the brief in every delegation (providers first only for commissioned shared work); never fabricate a spec.
-Dispatch `@tableau-migrator` via the task/subagent tool, passing the existing bundle and exact run/unit.
-Unavailable dispatch blocks work; it is not permission for inline substitution.
-The migrator prepares; builders/validator wait for the complete current package-cohort
+Dispatch `@tableau-migrator` via the task/subagent tool with the request, restrictions, exact run
+and unit (printed `uNNNN` on compact-ID runs), source, bundle, working, handover and reference
+paths, dependencies and evidence ceilings. Keep `engine-input/` for the run's lifetime: the bundle
+refers to its hard links. `UNITS.md` and `t2p units` reveal private source names.
+Unavailable dispatch blocks work; never substitute inline work or fabricate a spec.
+
+The migrator prepares; `package_unit.py` generates the [v3 brief](../scripts/README.md#current-packaged-numeric-scope-authority-363)
+at `<package>/migration-brief.md`. Pass it with the request in each subsequent delegation.
+Never supply or edit it. Numeric comparison defaults to `none`. Only an explicit request to compare
+numbers warrants `--require-numeric-comparison`; warn up front that COMPLETE is then unavailable.
+Disclose `numbers_not_compared` at closeout when numbers were not compared with Tableau.
+Legacy briefs and retired data states refuse. Preserve the edited package and repackage in a fresh
+location including any providers. After fresh entry checks, carry forward reviewed edits and certify
+afresh. Old receipts pin the old bytes; never discard work to clear a gate.
+Builders and validator wait for the complete current package-cohort
 **START_READY + process exit 0** under the [entry authority](reference-readiness.md#final-package-start_ready-562-622).
 
-Autonomy describes behaviour at a decision point:
-
-| level | reversible choice | costly or irreversible | credential wall |
-|---|---|---|---|
-| `guided` | ask | ask | ask |
-| **`standard`** (default) | decide, log it | **ask** | ask |
-| `autopilot` | decide, log it | decide, flag in the summary | **ask — always** |
-
-No level clears the credential stop — a modal sign-in dialog needs a human. Wall policy may
-specify the fallback in the brief (`fallback_authorization: model_only_unvalidated` with model-only
-scope, artifacts unvalidated),
-never pretend a source was reachable or infer authorization.
-
-> ⚠️ **Check the brief is actually ignored before you write anything into it:**
-> `git check-ignore -v -- <actual-private-brief-path>` (without a trailing slash). Repo-local runs
+> ⚠️ **Check private output is ignored before writing:**
+> `git check-ignore -v -- <actual-private-path>` (without a trailing slash). Repo-local runs
 > are covered by `/_*`; a short-root run outside the checkout cannot be committed by it, but is still
 > private. Neither case licenses deletion; keep the run as evidence. See §7.
 
-#### Refresh strategy and evidence
+#### Refresh and evidence
 
 The verified contract comes from `refresh_pbip_model.py`; re-read it before quoting a timeout. The
 [refresh skill](../.github/skills/pbip-model-refresh/SKILL.md) owns the procedure.
 
-| strategy | who drives it / ceiling | evidence |
-|---|---|---|
-| **`uia`** (default) | `refresh_pbip_model.py --pid <pid>`: Desktop's own Refresh and guarded Save through UI Automation; **3600 s** absolute backstop, configurable with `--refresh-absolute-timeout-seconds` | Always-on `REFRESH_STATUS` lines (phase, Process job count, dialog title) and a `REFRESH_SUMMARY`; only the `REFRESH:` verdict decides. |
-| `operator` | Agent prepares, stops and asks the operator to hit Refresh and Save in Desktop; never an automated fallback; no script-imposed ceiling | UI per-table row counts; then the same canary and cold-reopen evidence. |
+Desktop UI Automation is the standard refresh route. Agents use the skill's qualified
+`--automatic-source-scope` procedure for Desktop's Refresh and guarded Save; never drop the flag
+or switch routes on refusal. The absolute backstop is **3600 s**, configurable with
+`--refresh-absolute-timeout-seconds`. `REFRESH_STATUS` lines report phase, Process job count and
+dialog title; `REFRESH_SUMMARY` summarizes progress. Only the `REFRESH:` verdict decides.
 
 An operator can run the whole sequence in one command: `t2p refresh <pbip-or-folder>` opens a new
 Desktop, refreshes it, Saves and closes it (a skipped or failed close prints the PID and can leave that Desktop running), and streams the same progress. It passes no
@@ -767,7 +748,7 @@ Credentials come from ignored `.env` or exported environment (the latter wins), 
 For dashboards, include `--reference-best`: it probes `svg` → `pdf` → `png_high`, recording the
 best answered rung, per-rung verdicts and versions in `render_capability`. Never infer this from a
 version string or Cloud behaviour. Report each reference's provider/capabilities/grade/ceiling in
-the brief and `limitations_encountered`; oracle default-state images remain layout/text grade even
+private run evidence and `limitations_encountered`; oracle default-state images remain layout/text grade even
 when copied into `reference/`. The ladder raises the ceiling within text grade, never the grade.
 See [reference capture](reference-capture.md). Independent validation compares the shipped tree to
 Tableau with data, including labels/layout/interactions and commissioned values; structural checks
@@ -786,7 +767,7 @@ These are **expert/manual routes**, not a second normal front door:
 |---|---|
 | Server/Cloud site | Survey → assess → lineage → harvest → convert below; providers before consumers only for commissioned shared work. |
 | Folder of `.twb/.twbx` | `python scripts/run_estate.py --input <folder> --output <absolute-run>/bundle`; parsed specs determine local ordering. |
-| One `.twb/.twbx` | `python scripts/parse_tableau.py <file> -o <spec>`, then task-tool dispatch of `@tableau-migrator` with the brief; see the [one-workbook guide](start-with-one-workbook.md). |
+| One `.twb/.twbx` | `python scripts/parse_tableau.py <file> -o <spec>`, then conversion, references and task-tool dispatch as in the [one-workbook guide](start-with-one-workbook.md). |
 | `.tds/.tdsx` | `parse_tableau.py` accepts it directly; model-first phase, no report. |
 
 | # | command | ~time (38 wb / 55 assets) | produces |
@@ -1246,7 +1227,7 @@ project placement use the legacy name.
 The count dropping by exactly **2** (the model and its report) is the confirmation signal — a drop of
 1, or no drop, means you withheld a model-only unit or named the wrong folder. A `--skip` name that
 matches no directory under `<bundle>\pbip` refuses to start rather than silently deploying it.
-Record the withheld unit in the brief: an accepted gap is a decision, an unmentioned one is a
+Record the withheld unit in private run evidence: an accepted gap is a decision, an unmentioned one is a
 defect. The real run exits **3 / `EXIT_INCOMPLETE`** when the attempted deploy succeeds but a unit
 was withheld (§2 step 6).
 
@@ -1266,7 +1247,7 @@ before handing off the constructed package. Construction is only `ASSEMBLED`; fi
 dispatch requires the current package-only `START_READY` result.
 
 ```powershell
-python scripts\package_unit.py --bundle _bundle --unit <Unit> --brief <unit-specific-v2-brief> `
+python scripts\package_unit.py --bundle _bundle --unit <Unit> `
     --reference migrations\workbooks\<slug>\reference `
     --out _runs\<NNN>-<slug>\packages `
     --json _runs\<NNN>-<slug>\packages\packaging.json
@@ -1327,17 +1308,17 @@ an optional external approval record binds the human's explicit acceptance to th
 package revision, and open finding IDs; the file must remain outside the package. It does not change
 receipt bytes or excuse missing evidence. Only the
 all-scope checker may return COMPLETE/0; tokenless all-scope and every layer scope are not COMPLETE.
-It judges the current pinned owned/import package, original W, current v2 brief and all remaining
-data/AI/visual/history evidence. Current v2 numeric `none` waives comparison only, with the exact
-numeric disclosure; required/unknown scope remains `CANNOT_ESTABLISH(NUMERIC)`/nonzero.
+It judges the current pinned owned/import package, original W, current v3 brief and all remaining
+data/AI/visual/history evidence. Numeric `none` excludes only comparison; retain the checker's
+`numbers_not_compared` disclosure. Required or unknown scope cannot earn COMPLETE.
 Preserve the checker's current-snapshot disclaimer: no authenticated producer, original commissioning,
 latest-ever snapshot, durable persistence or receiving-machine proof. Full
 [Phase-2 contract and disclosures](../scripts/README.md#phase-2-complete--one-caller-pinned-current-snapshot-check).
 `--force` conflicts with H before effects; force never overrides shipment guards and records exactly:
 **PROMOTED unchecked; Phase-2 COMPLETE was not established.**
 
-For a shared datasource, construct **each unit separately with its own current v2 brief**. The
-consumer construction command also receives `--provider-package <absolute-provider>`. Then:
+Only for commissioned shared delivery, package the provider first. Pass
+`--provider-package <absolute-provider>` when constructing the consumer. Then:
 
 ```powershell
 python scripts\set_data_folder.py --package <absolute-provider>
@@ -1528,26 +1509,23 @@ hand-roll it ✅ verified from the module docstring:
 
 ## 3. Decision points — stop and ask
 
-**Gate B — after parse + source checks, before building.** Present these as **ONE block, not four serial stops**: serial
-stops are the same questions with strictly more waiting, and each is another chance to catch the
-customer out of the room. Where the brief (§1.5) already answered one, **apply it and say so** — do
-not re-ask.
+**Gate B — after parse + source checks, before building.** Group only unresolved decisions
+that need a human. Apply known restrictions without re-asking. Stop immediately on a dialog.
 
 1. Published datasources → fetch the `.tds` as read-only evidence and apply the owned default (see §1.5 delivery target); ask only if the plan must change.
 2. Unproven live sources → follow [live-source-reachability](../.github/skills/live-source-reachability/SKILL.md);
-   distinguish structural findings from human credential/dialog stops, or use the brief's model-only
-   unvalidated fallback.
+   distinguish structural findings from human credential/dialog stops. `live_unproven` still owes
+   real-data proof; never downgrade to model-only.
 3. Extract-only sources → explain what the saved copy means: “Power BI can review these
    saved rows, but they won't update from the original database.” Report the extract date
    if known, otherwise “unknown”. Repeat this limitation at handoff. If live data is required
    or snapshots are prohibited, stop that workbook for a human decision before using the copy.
    Never substitute a copy for a known database without approval.
-4. The high-severity `limitations_encountered` digest → proceed, or narrow scope.
+4. The high-severity `limitations_encountered` digest → route fixes; only the human can accept
+   a remaining gap or narrow scope.
 
 Name the project, workbook and source, what Power BI can use, and what remains unverified.
 Group identical decisions only for the same source and scope. Continue independent workbooks.
-A fallback clears neither credentials nor validation. Reuse actual choices; never infer
-authorization from autonomy.
 
 ### 3.1 After assess/lineage — published datasources
 
@@ -1567,7 +1545,7 @@ and the `handover/` slices.
 **Ask:** resolve the failing workbooks, explicitly accept them as out of scope, or narrow the estate?
 
 **Do not deploy an `exit 3` bundle** because "most of it is fine". If the customer accepts the gap,
-record that acceptance in the brief — an accepted gap is a decision, an ignored one is a defect.
+record that acceptance in private run evidence — an accepted gap is a decision, an ignored one is a defect.
 
 **Ask about any empty model in the same breath, because you will only get one exit code.** A bundle
 that fails the DoD *and* contains a model that would load zero rows exits **3** and never says 6
@@ -1615,9 +1593,6 @@ the tool tells you it *is* the timer (some of our scripts self-bound and announc
 deadline; killing one of those at 120 s records *no verdict at all*, which is strictly worse than
 waiting). Then **stop and ask a specific question**: name the system, what you tried, the concrete
 options. Never re-run the same call hoping for a different result.
-
-**Autopilot does not override this.** It governs *choices*; a credential is a physical dependency on
-a human.
 
 ---
 
@@ -2188,7 +2163,7 @@ before fetching a single file — that is the correct amount of paranoia here.
 
 | path | why it was a hole |
 |---|---|
-| `migrations/workbooks/<slug>/migration-brief.md` | the rule was `/migrations/*/migration-brief.md` — **one level deep** — but `AGENTS.md` instructs writing the brief **two** levels deep, at `migrations/workbooks/<slug>/`. `git check-ignore` returned **NOT IGNORED** for the exact documented path. The brief holds the customer's name, scope and destination workspace. |
+| `migrations/workbooks/<slug>/migration-brief.md` | The old rule matched only one level, missing legacy briefs two levels deep. Keep both legacy and generated package briefs private. |
 | `_bundle/` (and `_bundle*/`) | the conventional convert output. It contains `report.json` with every workbook name, every calculated-field formula, and the generated TMDL/PBIR — i.e. the customer's content — while its sibling `_assessment*/` was already ignored. |
 
 **Habit, regardless:** before staging anything during an engagement,
@@ -2203,7 +2178,7 @@ Placeholders used in this document — and where the real value lives:
 | placeholder | source |
 |---|---|
 | `<host>`, `<site>`, `<pat-name>`, `<pat-secret>` | git-ignored `.env` (see `.env.example`) |
-| `<workspace-id>`, `<tenant-id>` | the migration brief (git-ignored) |
+| `<workspace-id>`, `<tenant-id>` | separately approved deployment details (private) |
 | `<bundle>` | your local output dir, e.g. `_bundle` |
 | `<engine>` | the resolved `tableau-fabric-skills` tree — §1.2 |
 
@@ -2238,7 +2213,7 @@ empty model — so a bundle can trip a gate the exit code never mentions. Read t
 | what did the deploy do, and when? | `<bundle>/deploy-journal.jsonl` — also the live progress meter |
 | which estate do these items belong to? | `<bundle>/deploy-estate-id.txt`, and each item's description in the service |
 | what must the customer connect? | `connections.md` from `scripts/connections_manifest.py` |
-| what is in scope, and who decided? | the migration brief (git-ignored) |
+| what is in scope, and who decided? | the private request and decision log; the packaged brief records scope, not consent |
 | am I holding the right token? | decode `tid`/`aud` — §1.3b |
 
 **Related reading:** [`/AGENTS.md`](../AGENTS.md) (dispatcher flow, Gate B, shared conventions) ·

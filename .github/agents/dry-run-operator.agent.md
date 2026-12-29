@@ -38,7 +38,8 @@ description: Executes the commissioned Tableau-to-Power BI dry run and both migr
 
 ## Inputs
 
-Require the issued brief: scope, source shape, run, unit, source, working, provider and reference identities, plus fidelity, numeric and refresh terms. Missing authority blocks the affected stages. Never broaden or sample the scope, invent rows or consent, or inherit parent context.
+Start from the request and restrictions. Pass the exact run, unit, source, bundle, working, handover, provider and reference identities and paths as established. Missing authority blocks affected stages. Apply [§1.5](../../docs/operator-runbook.md#15-scope-and-handoff) before packaging: owned workbook by default, providers first only for commissioned shared delivery. Never broaden or sample scope, invent rows or consent, or inherit parent context.
+`package_unit.py` generates the v3 brief; never supply or edit it. Pass it after packaging. Only use `--require-numeric-comparison` on explicit request; warn that COMPLETE is then unavailable.
 
 ## Tools and skills
 
@@ -60,4 +61,4 @@ Require the issued brief: scope, source shape, run, unit, source, working, provi
 - Record the native exit code before inspecting output.
 - Findings go through the `migration-feedback` skill: a minimal private packet ending at a public-safe `issue-payload.json`. Never publish.
 - Retain full private stdout/stderr and raw run evidence; never delete evidence to pass a gate.
-- Return results, the private packet, limits and the next owner. Disclose anything unexercised (final numerics, fidelity, cost). COMPLETE needs an independent Tableau comparison and the caller-pinned final check.
+- Return results, the private packet, limits and the next owner. Disclose anything unexercised (fidelity, cost), including `numbers_not_compared` when numbers were not compared with Tableau. COMPLETE needs an independent Tableau comparison and the caller-pinned final check.

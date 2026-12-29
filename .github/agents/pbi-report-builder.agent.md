@@ -39,7 +39,7 @@ description: Repairs and finishes the Power BI PBIR report that the deterministi
 
 ## Inputs
 
-Require the issued v2 brief, the original run and unit, the working report and model binding (`definition.pbir` byPath resolving to the intended shipped model), the handover requests, `viz_fidelity[]`, and the validator's routing (fixable, human-accepted limitation, false-claim). Missing authority blocks that step.
+Require the package-generated v3 brief, the original run and unit, the working report and model binding (`definition.pbir` byPath resolving to the intended shipped model), the handover requests, `viz_fidelity[]`, and the validator's routing (fixable, human-accepted limitation, false-claim). Missing authority blocks that step.
 Only the supplied `pbip/` or package `fabric/` is the working tree; pristine `reports/` is reference-only.
 Before any report work, the semantic owner must have handed over a warm saved `cache.abf` with real rows for every commissioned table. If not, stop and route back. Never refresh it yourself.
 

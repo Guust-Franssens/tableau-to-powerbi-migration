@@ -39,7 +39,7 @@ description: Finishes the Fabric Power BI semantic model (TMDL) that the determi
 
 ## Inputs
 
-Require the issued v2 brief; the exact run, unit, source and existing `.SemanticModel` and working paths; the bundle handover or `migration-spec.json`; reference identities and grades. Missing authority returns to the orchestrator; never invent a spec, path or field.
+Require the package-generated v3 brief; the exact run, unit, source and existing `.SemanticModel` and working paths; the bundle handover or `migration-spec.json`; reference identities and grades. Missing authority returns to the orchestrator; never invent a spec, path or field.
 
 ## Tools and skills
 
@@ -61,7 +61,7 @@ Reuse the tools below before building your own. Your own code is the last resort
 ## Output and handoff
 
 - The initial model check is diagnostic: repair the owned findings. At handoff `check_datamodel.py` exits 0 (after bundle edits, `check_migration_progress.py --tamper` too; `PACKAGE_DRIFT` alone is package state, not bundle drift), and each remaining finding is an unresolved blocker with its owner.
-- After edits, reopen, refresh, save through the host skill, except a metadata-only description pass per `powerbi-ai-readiness` section 3, which needs neither and never replaces this evidence. Require `REFRESH: DATA_OK + PERSISTED`, real rows for every commissioned table, a warm `cache.abf`, and every non-trivial measure compared at real grain with `EVALUATE` against the Tableau value.
+- After edits, reopen, refresh, save through the host skill, except a metadata-only description pass per `powerbi-ai-readiness` section 3, which needs neither and never replaces this evidence. Require `REFRESH: DATA_OK + PERSISTED`, real rows for every commissioned table, a warm `cache.abf`, and `EVALUATE` checks of non-trivial measures at real grain. Compare with Tableau values only when requested.
 - Seal AI last: `python scripts\set_ai_instructions.py --check --strict --model <model> --md <md>` exit 0 with `qnaEnabled: true`. Never `--adopt-existing`; never author synonyms.
 - Fix each validator finding routed to you, or return it with the reason it cannot be fixed; never accept it yourself.
 - Record build-stage limitations in `limitations_encountered` with `stage: "semantic_build"`. A recorded limitation is only a proposal until the human approves it.

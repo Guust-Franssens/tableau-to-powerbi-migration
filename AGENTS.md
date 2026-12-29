@@ -22,21 +22,18 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 1. **Start** `python scripts\start_migration.py` for the requested scope ([arguments](scripts/README.md#run-setup)).
    It allocates and prints the **absolute run folder**: repo-local `_runs` by default, `--runs-parent` opt-in.
    Do not pre-allocate another run or silently widen scope.
-2. **Ask once**, reusing answers: plan/order/destination; autonomy (`standard`); fidelity bar including
-   explicit numeric comparison `none|required`; stop-or-degrade policy; refresh strategy (`uia` default
-   or `operator` human handoff only).
-   Numeric scope has **no default**; the other defaults and modes follow the runbook.
-   Each selected workbook, in a batch too, defaults to one owned report/model unless a shared target
-   is chosen explicitly; a published source is a dependency, not a delivery request. Before any brief
-   or package, decide from the survey: two distinct proven published providers that one binding cannot
-   share → explain and stop that workbook early; unknown identity is not proof; repeated references to
-   one provider are not two. Ask only if the plan must change.
-3. **Issue each unit's current v2 brief before packaging** at
-   `<absolute-run>\assessment\briefs\<exact-unit>\migration-brief.md`, using the front door's printed
-   bundle/handover/reference paths. For compact-ID runs, `<exact-unit>` is the printed unit ID and the
-   brief's front-matter `unit` must match it. The front door creates no brief draft or `dispatch.md`.
+2. **Follow the request without a questionnaire.** Aim for faithful local re-creation. Decide and log
+   reversible choices privately; ask only for missing essentials, material changes, costly or
+   irreversible decisions and mandatory human stops. Use Desktop UI Automation for refresh.
+3. **Check delivery before packaging.** Each selected workbook, in a batch too, defaults to one owned
+   report/model. A published source is a dependency, not a delivery request. Decide from the survey:
+   two distinct proven published providers that one binding cannot share → explain and stop that
+   workbook early; unknown identity is not proof; repeated references to one provider are not two.
+   Owned integration of published sources is unsupported (#857). Stop before provider fanout if
+   the plan must change. Only explicitly requested shared delivery permits `--provider-package`.
 4. **Dispatch `@tableau-migrator` per unit via the task/subagent tool**; providers first only for commissioned shared work.
-   Pass existing bundle, exact run/unit, brief and working paths; no rerun into that bundle.
+   Pass the request, exact run/unit (printed ID), source, existing bundle, working, handover and
+   reference paths, restrictions and any commissioned provider. No rerun into that bundle.
    The migrator prepares, then uses validator triage, model/report builders and independent sign-off.
    Pass this initial-entry barrier in its task: current package-cohort **START_READY + process exit 0**
    before any builder/validator work ([entry authority](docs/reference-readiness.md#final-package-start_ready-562-622)).
@@ -44,7 +41,8 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 5. **Done includes independent fidelity comparison against Tableau** on the shipped working tree:
    Desktop with data; labels/layout/interactions and commissioned values, within evidence ceilings.
    Require `@pbi-migration-validator` sign-off and the [final check](docs/INDEX.md); conversion/capture
-   success or structural checks alone prove neither a match nor COMPLETE. Disclose unverified scope.
+   success or structural checks alone prove neither a match nor COMPLETE. Disclose unverified scope,
+   including **numbers not compared with Tableau** (`numbers_not_compared`).
    Deploy only by separate, explicit agreement.
 
 ## Run identity and the brief
@@ -55,15 +53,17 @@ Use a dedicated session/run; record real `session_id` before work; flag unrelate
 Missing attribution stays unknown; agent-only anchors omit descendants. Separate model-call and elapsed
 time. **Multi-unit runs report one combined cost, not per-unit estimates.**
 
-The private `migration-brief.md` follows the [v2 schema](scripts/README.md#current-packaged-numeric-scope-authority-363),
-not inferred consent. Record intake choices, exact source/working paths, dependencies, limitations and each
-reference's provider/capabilities/grade/ceiling. Pass it in every delegation; never fabricate a spec.
-[Runbook §1.5/§3](docs/operator-runbook.md) owns refresh, attribution and Gate B: present unresolved
-post-parse/source-check choices together. A fallback neither supplies credentials nor earns validation.
+`package_unit.py` generates `<package>/migration-brief.md` ([v3](scripts/README.md#current-packaged-numeric-scope-authority-363)).
+Never supply or edit it. Numeric comparison defaults to `none`; only an explicit request warrants
+`--require-numeric-comparison`. Warn up front: `required` cannot reach COMPLETE today.
+After packaging pass the generated brief with every delegation. Keep decisions, limitations and
+reference provider/capabilities/grade/ceiling in private run evidence; never fabricate a spec.
+[Runbook §1.5/§3](docs/operator-runbook.md) owns refresh, attribution and Gate B. A live source
+still needs real-data proof; never downgrade it to model-only.
 
 ## Runtime boundaries and expert fallback
 
-**Credential/dialog stops override autonomy:** stop for a human; never acquire, enter or fabricate
+**Credentials and dialogs:** stop for a human; never acquire, enter or fabricate
 credentials, automate approval, or bypass a tool's structural refusal. This is instruction-level
 and tool behavior, not a filesystem credential gate.
 Credentials belong in ignored `.env`/environment, not CLI secrets. Never commit or publicly expose customer
