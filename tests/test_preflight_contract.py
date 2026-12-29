@@ -1932,6 +1932,7 @@ def test_windows_preflight_host_cache_boundary(tmp_path: Path, monkeypatch) -> N
         ("no_adomd", {"adomd_client"}),
     ],
 )
+@pytest.mark.windows_shard_a
 def test_doctor_actual_windows_child(tmp_path: Path, mode: str, ids: set) -> None:
     """Actual full Windows child, bounded synthetic observations only; never workstation credentials."""
     child, calls = _synthetic_preflight_child(tmp_path, mode, diagnostics=True)

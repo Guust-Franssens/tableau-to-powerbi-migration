@@ -230,11 +230,11 @@ jobs:
         run: uv sync --all-extras
 
       - name: Tests (pbip-model-refresh bundle, on the platform it actually runs on)
-        if: matrix.shard == 'a'
+        if: matrix.shard == 'b'
         run: uv run pytest -q .github/skills/pbip-model-refresh/tests/
 
       - name: Tests (preflight signing-policy controls, without changing Group Policy)
-        if: matrix.shard == 'a'
+        if: matrix.shard == 'b'
         run: uv run pytest -q tests/test_preflight_signing_policy.py --basetemp _preflight_signing_tests
 
       - name: Tests (real installed t2p executable and synthetic preflight child)
@@ -242,7 +242,7 @@ jobs:
         run: uv run python -B -m pytest -q -rA --durations=40 tests\test_t2p_install.py tests\test_preflight_contract.py::test_doctor_actual_windows_child tests\test_preflight_contract.py::test_preflight_accepts_repository_mcp_config tests\test_preflight_contract.py::test_windows_preflight_host_cache_boundary -m "${{ matrix.marker }}" --basetemp _t2p_install_pytest
 
       - name: Tests (package descriptor transactions and data-access generations)
-        if: matrix.shard == 'a'
+        if: matrix.shard == 'b'
         run: uv run pytest -q tests\test_package_transactions.py tests\test_package_data_access_swap.py --basetemp _package_tx_tests
 
   # Required check name preserved: passes only if every shard succeeded (a skipped or cancelled shard fails it).
