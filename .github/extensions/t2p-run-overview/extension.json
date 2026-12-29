@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "t2p-run-overview",
+      "displayName": "Migration run overview",
+      "description": "Read-only overview of one explicitly selected local migration run, from run_status.py schema v2: recorded stage counts, findings, searchable unit list.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "run": { "type": "string", "description": "Absolute local run folder to show. Optional; can also be entered in the panel." }
+        },
+        "additionalProperties": false
+      },
+      "actions": [
+        {
+          "name": "refresh",
+          "description": "Re-read the selected run via run_status.py. Returns only state and counts, no run contents."
+        }
+      ]
+    }
+  ]
+}
