@@ -115,7 +115,9 @@ function unitList(env, units) {
     const redraw = () => {
         const qq = filters.q.toLowerCase();
         const shown = rows.filter((u) => !qq || `${u.name} ${u.unit} ${u.id}`.toLowerCase().includes(qq));
-        count.textContent = `${shown.length} of ${units.length} units`;
+        count.textContent = env.inventory_scope === "unestablished"
+            ? `${shown.length} of ${units.length} observed units · inventory total unknown`
+            : `${shown.length} of ${units.length} units`;
         list.replaceChildren(...shown.map((u) => h("li", {}, h("button", { type: "button", class: "unit", "aria-pressed": String(selected === u), onclick: () => { selected = u; render(); } },
             h("span", { class: "name" }, show(u.name ?? u.unit)), chip(label(u.kind)), chip(label(u.stage), `st-${STAGES.indexOf(u.stage)}`), u.package ? chip("package") : null))));
         if (!shown.length) list.append(h("li", { class: "muted" }, "No units match these filters."));
@@ -184,6 +186,7 @@ document.getElementById("select").addEventListener("submit", (e) => {
     e.preventDefault();
     filters.q = filters.stage = filters.kind = "";
     selected = null;
+    current = { run: runInput.value, busy: true, snapshot: null };
     render();
     run(() => api("/api/select", { run: runInput.value }));
 });
