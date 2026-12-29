@@ -131,6 +131,7 @@ def _pipeline(tmp_path_factory):
     assert code == 0, "the coordinator must accept the bundle before anything is deployed"
     assert validated, "the offline validator must be asked about the shipped reports"
     assert {Path(report) for report in validated} == set(check_pbir_valid.find_reports(work / "bundle"))
+    assert sorted(Path(report).name for report in validated) == [f"{name}.Report" for name in EXPECTED_REPORTS]
 
     return {
         "site": site,
