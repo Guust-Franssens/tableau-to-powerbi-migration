@@ -44,8 +44,9 @@ it clears the ownership evidence.
 - **Evidence.** Offline tests prove disk stamping and byte preservation only. A 2026-07-30 publish
   kept an older *unmarked* payload. Marker survival across Desktop save, MCP export or service
   round-trip is **Unmeasured**: never claim it, nor Copilot obedience; re-seal after each.
-- **Deferred, post-deploy:** AI data schema (including AI visibility), synonyms authoring, verified
-  answers, semantic indexing, "Approved for Copilot" and tenant/workspace Copilot/Q&A settings. Pull
+- **Deferred, post-deploy:** AI data schema (including AI visibility), synonyms authoring,
+  verified answers, semantic indexing, "Approved for Copilot" and tenant/workspace Copilot/Q&A
+  settings. Pull
   service-authored state before redeploying local files. Never call a model "Copilot verified".
 
 Stamping does not update an open Desktop model and its effect on `.pbi/cache.abf` is unmeasured: stamp
