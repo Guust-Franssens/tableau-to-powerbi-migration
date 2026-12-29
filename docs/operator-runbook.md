@@ -1074,7 +1074,7 @@ and 2/5 reproduced by running the command:
 
 | exit | constant | meaning | what to do |
 |---|---|---|---|
-| `0` | `EXIT_OK` | `ESTATE: READY` — DoD not failed, no approval collisions, no invalid reports, no report-referenced BLANK() placeholders, no empty models | proceed |
+| `0` | `EXIT_OK` | `ESTATE: READY` — DoD not failed, no approval collisions, no invalid reports, no report-referenced BLANK() placeholders, no empty models, PBIR validation established (or the unit declared report-free) | proceed |
 | `1` | `EXIT_ENGINE_FAILED` | the engine itself exited non-zero | read the last 2000 chars it printed (the wrapper prints them to stderr) |
 | `2` | `EXIT_USAGE` | ✅ reproduced both shapes: `--input` missing without `--slice-only` prints `ERROR: --input is required…`; a missing `--output` is argparse's own exit 2 | fix the command |
 | `3` | `EXIT_DOD_FAILED` | engine's definition of done is `failed` | **§3 decision point** — do not deploy |
@@ -1087,6 +1087,7 @@ and 2/5 reproduced by running the command:
 | `10` | `EXIT_PATH_CEILING` | **pre-engine refusal** (#479): the projected canonical PBIP path exceeds Power BI Desktop's measured UTF-16 file or directory ceiling, or the estate cannot be assessed safely; workbook IDs do not shorten datasource or other residual source-derived paths. A datasource unit is projected only as its visual-free shell, so a longer datasource path is refused with the same exit after conversion, by the emitted-tree measurement | allocate a run under a short EXTERNAL parent instead: `python scripts/work_dirs.py <unit> --runs-parent <short-dir> --json`, then point `--output` at that run's `bundle/` and retry: `LongPathsEnabled` and `\\?\` prefixes do not make Desktop accept these paths |
 | `11` | `EXIT_PROVENANCE_FAILED` | **post-engine refusal** (#576) — `<bundle>/source-provenance.json` could not be published, or the published result is not a pass: a failed or empty stamp, or one that contradicts itself (a `success`/`local_only` status carrying no inputs, a count that disagrees with its list) | read `<bundle>/source-provenance.json` — `phase.status` and `phase.errors[].code` name the cause; nothing downstream (adjudication, handover slices) ran |
 | `12` | `EXIT_UNIT_IDS` | **staging or identity refusal** (#836): the host cannot hard-link selected workbooks, reconcile or enumerate the `engine-input/` mirror, verify the engine's report paths and unchanged source bytes, or safely restore a declared display name | keep the bundle as evidence; resolve the named source/destination or identity discrepancy and retry the same run. No copy fallback is attempted; a hard-link probe refusal occurs before reservation, while later failures reuse already reserved IDs |
+| `13` | `EXIT_VALIDATION_UNAVAILABLE` | **applicable PBIR validation was not established** (#661): CLI absent, crash/timeout/unusable output, `PBIR_SCHEMA_UNREACHABLE` without a known defect, or no discovered report where the engine did not declare the report question inapplicable. Defects (exit 7) outrank it; the output is retained but not validated | read `<bundle>/pbir-validity-check.json`. Report the facts separately (tool present, schema access, defects); the cause of a schema failure is unknown unless the CLI says. `powerbi-report-author doctor --check-network` is a diagnostic only and does not clear a report-level `PBIR_SCHEMA_UNREACHABLE`. Never disable TLS verification or change trust stores automatically |
 
 ❌ **Correction: exits 5 and 6 are NOT "pending branch only"** — the previous edition said so, and
 §5.1 check 10 was written against the same stale assumption. Both shipped 2026-08-13 (#109, #111).
@@ -1971,9 +1972,9 @@ estate as *ready for review*, never as *validated*.
 
 ❌ **A green `validate` is necessary, not sufficient.** TMDL deserialization and
 `powerbi-report-author validate` both pass defects that only surface in Desktop **with data**. And
-`validate` reports 0 errors even when it could not fetch the visual schema at all
-(`PBIR_SCHEMA_UNREACHABLE`) — `preflight.ps1` checks mechanically whether a green result this session
-means "schema-checked" or only "structure-checked".
+`validate` exits 0 when it could not fetch the visual schema at all
+(`PBIR_SCHEMA_UNREACHABLE`), so `check_pbir_valid.py` treats that as **not validated** (exit 2, or 1 if a
+real defect is also present). Bare `preflight.ps1` `doctor` never tests the network.
 
 ❌ **The engine's own output currently fails `validate`** on this estate (§4.9, issue #108), so a red
 result there is not evidence about *your* migration.

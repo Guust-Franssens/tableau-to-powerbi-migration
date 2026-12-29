@@ -597,6 +597,42 @@ def test_warn_is_allowed_through() -> None:
     assert ok is True
 
 
+def _gate_exit(
+    tmp_path: Path, monkeypatch, *, cli: bool, report: bool, report_free: bool = False, pbir: dict | None = None
+):
+    """Run the REAL PBIR gate and verdict over a hand-built bundle; the CLI is a canned answer, never executed."""
+    import check_pbir_valid  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    monkeypatch.setattr(run_estate, "check_pbir_validity", REAL_CHECK_PBIR_VALIDITY)
+    monkeypatch.setattr(check_pbir_valid, "find_cli", lambda *_a, **_k: "cli" if cli else None)
+    out = tmp_path / "bundle"
+    (out / "pbip" / "W.Report" if report else out).mkdir(parents=True)
+
+    def _validate(path, _cli, **_kwargs):
+        return {"report": str(path), "status": "valid", "errors": 0, **(pbir or {})}
+
+    monkeypatch.setattr(check_pbir_valid, "validate_one", _validate)
+    verdict = run_estate.check_pbir_validity(out, report_free)
+    gates = run_estate.GateResults({}, True, "", verdict, {"status": "OK"}, {"status": "OK"})
+    return run_estate.final_verdict(gates, out)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"cli": True, "report": True}, run_estate.EXIT_OK),
+        ({"cli": False, "report": True}, run_estate.EXIT_VALIDATION_UNAVAILABLE),
+        ({"cli": True, "report": True, "pbir": {"status": "error", "detail": "gap"}}, 13),
+        ({"cli": True, "report": True, "pbir": {"status": "invalid", "errors": 1}}, run_estate.EXIT_INVALID_PBIR),
+        ({"cli": True, "report": False}, run_estate.EXIT_VALIDATION_UNAVAILABLE),
+        ({"cli": False, "report": False, "report_free": True}, run_estate.EXIT_OK),
+    ],
+)
+def test_pbir_gate_outcomes_are_never_a_silent_pass(tmp_path, monkeypatch, kwargs, expected) -> None:
+    """Only a complete validation or an explicitly report-free unit passes; a real defect still outranks a gap."""
+    assert _gate_exit(tmp_path, monkeypatch, **kwargs) == expected
+
+
 def test_a_run_without_a_definition_of_done_is_not_failed() -> None:
     """A datasource-only run has no report to bind, so DoD is not applicable. That is not a failure."""
     report = _report()
@@ -2287,17 +2323,17 @@ def _report_consuming_placeholder(out: Path, workbook: str = "Alpha") -> None:
     )
 
 
-def _without_pbir_validator(monkeypatch) -> None:
-    """Run as if Node/the first-party validator were absent, which `check_pbir_valid` supports.
+REAL_CHECK_PBIR_VALIDITY = run_estate.check_pbir_validity
 
-    Not a convenience: PBIR validity OUTRANKS this gate, and these fixtures are hand-written PBIR
-    fragments rather than whole reports, so on a machine that has the CLI the run would stop at
-    EXIT_INVALID_PBIR and never reach the branch under test. Patching `find_cli` exercises the real
-    `scan` down its real SKIPPED path instead of substituting a fake verdict.
+
+@pytest.fixture(autouse=True)
+def _pbir_gate_out_of_the_way(monkeypatch):
+    """Most fixtures are hand-written PBIR fragments, so the PBIR gate is stubbed to OK unless a test opts back in.
+
+    Tests of the gate itself call `monkeypatch.setattr(run_estate, "check_pbir_validity", REAL_CHECK_PBIR_VALIDITY)`.
     """
-    import check_pbir_valid  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-
-    monkeypatch.setattr(check_pbir_valid, "find_cli", lambda *_args, **_kwargs: None)
+    ok = {"status": "OK", "reports_scanned": 1, "reports_invalid": 0, "findings": []}
+    monkeypatch.setattr(run_estate, "check_pbir_validity", lambda *_args, **_kwargs: dict(ok))
 
 
 def test_a_report_referenced_blank_placeholder_blocks_a_bundle_on_its_first_run(
@@ -2314,7 +2350,6 @@ def test_a_report_referenced_blank_placeholder_blocks_a_bundle_on_its_first_run(
     scenery: it pins the phase ordering that made the evidence unreadable, and it is what forces
     the correlation to come from `report.json`.
     """
-    _without_pbir_validator(monkeypatch)
     out = tmp_path / "bundle"
     _write(out / "report.json", json.dumps(_placeholder_report()))
     _placeholder_model(out)
@@ -2334,7 +2369,6 @@ def test_the_blank_placeholder_verdict_is_printed_even_when_the_definition_of_do
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     """Precedence is DoD-first, but the reader must still be told about both."""
-    _without_pbir_validator(monkeypatch)
     out = tmp_path / "bundle"
     _write(out / "report.json", json.dumps(_placeholder_report(dod_status="failed")))
     _placeholder_model(out)
@@ -2348,7 +2382,6 @@ def test_the_blank_placeholder_verdict_is_printed_even_when_the_definition_of_do
 
 def test_the_blank_placeholder_verdict_is_persisted_for_later_steps(tmp_path: Path, monkeypatch) -> None:
     """The triage step runs in a different process and must not have to re-derive this."""
-    _without_pbir_validator(monkeypatch)
     out = tmp_path / "bundle"
     _write(out / "report.json", json.dumps(_placeholder_report()))
     _placeholder_model(out)
@@ -2373,7 +2406,6 @@ def test_an_unreadable_handover_input_cannot_silence_the_other_gates(tmp_path: P
     The report.json here deliberately does not carry the engine's `workbooks` list, which is what
     sends the checker to its `handover/` fallback and so makes the corrupt slice reachable at all.
     """
-    _without_pbir_validator(monkeypatch)
     out = tmp_path / "bundle"
     _write(out / "report.json", json.dumps({"tool": "tableau-fabric-skills"}))
     _write(
@@ -2689,7 +2721,6 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
 
 
 def _prepare_id_run_gates(monkeypatch) -> None:
-    _without_pbir_validator(monkeypatch)
     monkeypatch.setattr(run_estate, "stamp_inputs", lambda *_args: run_estate.ProvenanceStampResult(True, "ok", "ok"))
     monkeypatch.setattr(run_estate, "check_definition_of_done", lambda _report: (True, "pass"))
     monkeypatch.setattr(run_estate, "find_approval_collisions", lambda _report: {})
@@ -3339,7 +3370,6 @@ def test_storage_decision_absence_preserves_engine_argv(tmp_path: Path, monkeypa
 
 def _first_run(tmp_path: Path, monkeypatch, version: str = "2.339.0") -> tuple[Path, Path, Path]:
     """Build the bundle the way a real run builds it, so both baselines are the real ones."""
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", version)
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -3474,7 +3504,6 @@ def test_a_slice_only_backfill_cannot_bless_downstream_work_as_engine_output(tmp
     bill of health - one step removed from where the barrier was looking. The marker is now read,
     the baseline is not trusted, and the bundle stays indeterminate until acknowledged.
     """
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -3535,7 +3564,6 @@ def test_a_bundle_with_no_baseline_blocks_rather_than_reporting_clean(tmp_path: 
     from a real pass only by warning TEXT. Unassessable is now its own blocking state; the flag is
     how a legacy bundle stays usable, which is exactly what the flag is for.
     """
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -3553,7 +3581,6 @@ def test_a_bundle_with_no_baseline_blocks_rather_than_reporting_clean(tmp_path: 
 
 def test_an_unassessable_bundle_is_recoverable_with_both_acknowledgements(tmp_path: Path, monkeypatch) -> None:
     """The escape hatch has to work, or the barrier bricks every bundle built before it existed."""
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -3879,7 +3906,6 @@ def test_an_existing_but_non_bundle_output_folder_is_not_treated_as_a_bundle(tmp
     and blocking would be noise on a first run. "Cannot assess" must block only where the engine has
     actually been.
     """
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -3937,7 +3963,6 @@ def _emitted_run(
     `stamp_inputs` is the SENTINEL: it is the first thing that runs after the gate, so a mutation that
     deletes the gate or moves it later lets the sentinel fire on an over-ceiling tree.
     """
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -4161,7 +4186,6 @@ def test_a_refusal_preserves_the_engine_output_and_what_built_it(tmp_path: Path,
 
 def test_an_engine_failure_keeps_its_precedence_and_writes_no_path_report(tmp_path: Path, monkeypatch) -> None:
     """A failed engine has no output to judge - the path gate must not claim one."""
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     src = tmp_path / "src"
     src.mkdir()
@@ -4442,7 +4466,6 @@ def test_a_failed_provenance_replace_leaves_the_prior_artifact_byte_identical(tm
 def test_a_provenance_failure_stops_before_adjudication_and_handover(
     tmp_path: Path, monkeypatch, status: str, error_code: str
 ) -> None:
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -4543,7 +4566,6 @@ def test_the_provenance_line_names_the_artifact_bundle_relatively(
 
 def test_the_success_log_line_carries_no_host_path(tmp_path: Path, monkeypatch, caplog) -> None:
     """The line emitted on the PASSING path - the one a run emits every time - is shareable too."""
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -4566,7 +4588,6 @@ def test_the_success_log_line_carries_no_host_path(tmp_path: Path, monkeypatch, 
 
 def test_the_refusal_console_line_carries_no_host_path(tmp_path: Path, monkeypatch) -> None:
     """`main`'s printed refusal names the artifact bundle-relatively, not by its location on disk."""
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -4684,7 +4705,6 @@ def test_an_honest_local_only_result_is_published_unchanged_and_passes(tmp_path:
 
 def test_a_contradictory_result_never_reaches_adjudication_or_handover(tmp_path: Path, monkeypatch) -> None:
     """The consequence the verdict exists for, measured through `main` rather than asserted."""
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -5508,7 +5528,6 @@ def test_an_over_ceiling_emitted_tree_starts_no_worker_and_announces_no_provenan
     The sentinel is the SUPERVISOR rather than `stamp_inputs`, so a mutation that moves provenance
     ahead of the gate is caught by a started process as well as by a printed event.
     """
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     out = tmp_path / "bundle"
     src = tmp_path / "src"
@@ -5565,7 +5584,6 @@ def test_the_real_worker_speaks_exactly_the_protocol_the_parent_accepts(tmp_path
 
 def _protocol_main(tmp_path: Path, monkeypatch, messages: list[dict]) -> tuple[int, dict, Path]:
     """Replay a spawned worker through the actual coordinator and its one publication attempt."""
-    _without_pbir_validator(monkeypatch)
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     src, out = tmp_path / "src", tmp_path / "bundle"
     src.mkdir()

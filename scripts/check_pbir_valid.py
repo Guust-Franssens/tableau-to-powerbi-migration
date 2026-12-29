@@ -62,8 +62,9 @@ What it will NOT tell you
 That the report is CORRECT. A clean result means "no structural defect the first-party validator
 recognises" - the same "necessary, not sufficient" limit every other gate in this repo carries. A
 report can validate perfectly and still render the wrong number, bind to an empty model, or drop a
-visual the source had. It also cannot run without Node and the CLI on PATH; that case degrades to
-SKIPPED and never blocks, so an estate run on a machine without the toolchain still completes.
+visual the source had. Exit codes: 0 OK, 1 INVALID (a real defect, even when the schema was also
+unreachable), 2 validation not established (CLI absent, crash, timeout, unusable output, or
+`PBIR_SCHEMA_UNREACHABLE` without a known defect). `--warn-only` is diagnostic and certifies nothing.
 """
 
 from __future__ import annotations
@@ -86,6 +87,13 @@ CLI_PKG = "@microsoft/powerbi-report-authoring-cli"
 # is ~20x headroom - generous enough never to false-positive, tight enough that a hung CLI on a
 # 38-workbook estate cannot park the run indefinitely.
 TIMEOUT_SEC = 120
+
+SCHEMA_UNREACHABLE = "PBIR_SCHEMA_UNREACHABLE"
+SCHEMA_GAP_DETAIL = (
+    "schema validation was not established (cause unknown to this check); a bare `doctor` does not test "
+    f"the network, and `{CLI} doctor --check-network` is a diagnostic that does not clear this report"
+)
+_RANK = {"OK": 0, "ERROR": 1, "INVALID": 2}
 
 _CODE_RE = re.compile(r"\[([A-Z][A-Z0-9_]{3,})\]")
 _SUMMARY_RE = re.compile(r"(\d+)\s+error\(s\).*?(\d+)\s+warning\(s\)", re.IGNORECASE)
@@ -157,14 +165,22 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     if proc.returncode != 0:
         # Keep the validator's own words - a paraphrase of a schema error is a liability.
         entry["detail"] = "; ".join(ln.strip() for ln in out.splitlines() if "ERROR" in ln)[:800]
+    if SCHEMA_UNREACHABLE in codes:
+        # Exit 0 with this code means the schema layer was skipped, so nothing was fully checked. A
+        # real defect (exit != 0) keeps `invalid`; the gap is disclosed beside it, never instead of it.
+        entry["schema_unreachable"] = True
+        if proc.returncode == 0:
+            entry["status"] = "error"
+            entry["detail"] = SCHEMA_GAP_DETAIL
+        else:
+            entry["detail"] = f"{entry['detail']}; {SCHEMA_GAP_DETAIL}" if entry["detail"] else SCHEMA_GAP_DETAIL
     return entry
 
 
 def scan(root: Path, cli_path: str | None = None) -> dict:
     """Validate every shipping report under `root`.
 
-    Degrades to `SKIPPED` (never `INVALID`) when the CLI is absent, so an estate run on a machine
-    without Node still completes rather than failing for a reason that is not the migration's fault.
+    `SKIPPED` (never `INVALID`) when the CLI is absent: validation was not established.
     """
     cli = find_cli(cli_path)
     reports = find_reports(root)
@@ -179,9 +195,8 @@ def scan(root: Path, cli_path: str | None = None) -> dict:
     findings = [validate_one(r, cli) for r in reports]
     invalid = [f for f in findings if f["status"] == "invalid"]
     errored = [f for f in findings if f["status"] == "error"]
-    # Only a real refusal BLOCKS. A checker that could not form an opinion is reported loudly but
-    # does not refuse the bundle - the bundle may be perfectly fine, and halting every migration on
-    # a tooling fault is the more expensive mistake.
+    # Only a real refusal is INVALID, and it outranks a coverage gap. A checker that could not form an
+    # opinion is ERROR/SKIPPED: not cleared, and never reported as a pass.
     status = "INVALID" if invalid else ("ERROR" if errored else "OK")
     return {
         "status": status,
@@ -258,18 +273,19 @@ def main(argv: list[str] | None = None) -> int:
         merged["reports_invalid"] += one["reports_invalid"]
         merged["reports_errored"] += one.get("reports_errored", 0)
         merged["findings"].extend(one["findings"])
-        if one["status"] == "INVALID" or merged["reports_invalid"]:
-            merged["status"] = "INVALID"
-        elif one["status"] == "ERROR" and merged["status"] == "OK":
-            merged["status"] = "ERROR"
+        merged["status"] = max(merged["status"], one["status"], key=_RANK.__getitem__)
 
+    if args.warn_only:
+        merged["warn_only"] = True
     if args.json:
         args.json.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
     if not args.quiet:
         print(render(merged))
-    if args.warn_only or merged["status"] != "INVALID":
+        if args.warn_only and merged["status"] != "OK":
+            print("  --warn-only: exit 0 is diagnostic only and does NOT certify this report.")
+    if args.warn_only or merged["status"] == "OK":
         return 0
-    return 1
+    return 1 if merged["status"] == "INVALID" else 2
 
 
 if __name__ == "__main__":

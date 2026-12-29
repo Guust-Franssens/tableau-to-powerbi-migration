@@ -275,15 +275,15 @@ foreach ($cliName in $cliFloor.Keys) {
         -DoctorId $doctorCliId -DoctorReason $v.Kind -DoctorRemedy 'inspect_cli_release'
 }
 
-# --- PBIR JSON-schema reachability (does `validate` actually run its schema layer this session?) ---
-# `validate` reports 0 errors even when it could NOT fetch the visualContainer schema (PBIR_SCHEMA_UNREACHABLE),
-# so this answers mechanically whether a green validate means "schema-checked" or only "structure-checked".
+# --- PBIR validator self-check (local only: NOT a schema-network check) ---
+# Bare `doctor` does not fetch schemas, so a pass here says nothing about schema access. `validate`
+# reports PBIR_SCHEMA_UNREACHABLE itself and check_pbir_valid.py then refuses to call that validated.
 if (Get-Command 'powerbi-report-author' -ErrorAction SilentlyContinue) {
     $doc = & powerbi-report-author doctor 2>&1 | Out-String
     $docOk = $doc -match '"ok"\s*:\s*true'
     Add-Check 'powerbi-report-author doctor' 'optional' $docOk `
-        $(if ($docOk) { 'self-checks OK (node, ajv, metadata provider)' } else { 'doctor reported a problem' }) `
-        'Run `powerbi-report-author doctor` for detail. If schema fetch fails, treat a 0-error `validate` as STRUCTURE-ONLY (see AGENTS.md).'
+        $(if ($docOk) { 'local self-checks OK (node, ajv, metadata provider); schema network NOT checked' } else { 'doctor reported a problem' }) `
+        'Run `powerbi-report-author doctor` for detail. Schema access is only established by validation itself; if it reports PBIR_SCHEMA_UNREACHABLE, `powerbi-report-author doctor --check-network` is a diagnostic (the cause may stay unknown).'
 }
 
 # --- The deterministic conversion engine: ONE copy, and it is the plugin (issue #107) -------------

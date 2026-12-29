@@ -18,6 +18,7 @@ ERROR [PBIR_ROLE_REQUIRED_MISSING] Required role "Y" missing for "clusteredColum
 1 error(s), 0 warning(s); result=failed
 """
 PASS_TEXT = "No diagnostics.\n0 error(s), 0 warning(s); result=succeeded\n"
+GAP_TEXT = "WARN [PBIR_SCHEMA_UNREACHABLE] could not fetch schema\n0 error(s), 1 warning(s); result=succeeded\n"
 
 
 def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
@@ -38,6 +39,8 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
         (0, PASS_TEXT, "valid", [], 0),
         (1, FAIL_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"], 1),
         (1, "", "error", None, None),  # diagnostic-free non-zero exit is a TOOLING fault
+        (0, GAP_TEXT, "error", ["PBIR_SCHEMA_UNREACHABLE"], 0),  # schema gap alone is not a pass
+        (1, FAIL_TEXT + GAP_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING", "PBIR_SCHEMA_UNREACHABLE"], 1),
     ],
 )
 def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncode, stdout, status, codes, errors):
@@ -61,6 +64,7 @@ def test_missing_cli_skips_and_never_blocks(monkeypatch, tmp_path) -> None:
     ("returncode", "stdout", "status", "needles"),
     [
         (1, "", "ERROR", ["TOOLING fault"]),
+        (0, GAP_TEXT, "ERROR", ["schema validation was not established"]),
         (1, FAIL_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "Bind the stub", "do NOT delete the visual"]),
     ],
 )
@@ -74,6 +78,17 @@ def test_scan_status_and_render(monkeypatch, tmp_path, returncode, stdout, statu
     assert report["reports_invalid"] == (1 if status == "INVALID" else 0)
     text = cpv.render(report)
     assert all(needle in text for needle in needles)
+
+
+def test_main_exit_codes_and_warn_only_certify_nothing(monkeypatch, tmp_path, capsys) -> None:
+    """0 clean, 1 defect (even beside a schema gap), 2 not established; --warn-only exits 0 but says so."""
+    (tmp_path / "pbip" / "W.Report").mkdir(parents=True)
+    monkeypatch.setattr(cpv, "find_cli", lambda _explicit=None: CLI)
+    for returncode, stdout, code in [(0, PASS_TEXT, 0), (1, FAIL_TEXT + GAP_TEXT, 1), (0, GAP_TEXT, 2)]:
+        _fake_run(monkeypatch, returncode, stdout)
+        assert cpv.main([str(tmp_path), "--quiet"]) == code
+    assert cpv.main([str(tmp_path), "--warn-only"]) == 0
+    assert "not" in capsys.readouterr().out.lower()
 
 
 def test_find_reports_scans_pbip_only_unless_pointed_at_a_report(tmp_path) -> None:
