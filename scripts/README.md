@@ -1488,7 +1488,9 @@ phase failed, it shows the front door's own rerun command under `C:\t2p` (author
 run recorded `front_door.env`/`storage_decision`; otherwise flagged with a note). **Next** and
 **Blocked by** project the owner's `next_action` as JSON `next {kind: command|agent|human, command,
 headline, owner, gate, affected_units}`: e.g. the exact `set_data_folder.py --package "<abs>"` for an
-unbound package, or the `tableau-migrator` agent step for a converted but unpackaged unit. Status never
+unbound package, or the `tableau-migrator` agent step for a converted but unpackaged unit.
+For recorded data-access refusals, `affected_units` lists the excluded units and the headline
+gives the reasons. Any bind command is for a different package without a recorded refusal. Status never
 runs the command. Names and paths are customer labels: **local-only, not publication consent**.
 Presence, package claims and historical success never make handoff green: **NOT CHECKED**; readiness,
 credentials, liveness, fidelity, START_READY and COMPLETE remain **unestablished**.

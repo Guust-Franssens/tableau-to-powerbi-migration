@@ -654,6 +654,11 @@ Ask **once**, in one message, reusing known answers:
 5. **who drives refreshes?** `uia` (default automated route) or `operator` (human-driven Desktop
    handoff only).
 
+Record any source restrictions with the affected workbook in the private brief **before
+contacting a database**. If production is excluded, do not probe it. Record the original
+source and any proposed test target separately. A requested alternative is not authority
+to change the connection or proof that production works.
+
 **Delivery target, before any provider brief.** A single selected workbook requests one owned
 report/model unless you chose a shared target explicitly. A published source is evidence of a
 dependency, not authorisation to commission its delivery, and no `package_unit.py` run is a dry run.
@@ -1265,7 +1270,8 @@ python scripts\package_unit.py --bundle _bundle --unit <Unit> --brief <unit-spec
     --reference migrations\workbooks\<slug>\reference `
     --out _runs\<NNN>-<slug>\packages `
     --json _runs\<NNN>-<slug>\packages\packaging.json
-# After construction and original data proof, bind separately when applicable:
+# If status reports a data-access refusal, resolve it with the source owner before repackaging.
+# Bind other independent packages separately when applicable:
 python scripts\set_data_folder.py --package <absolute-package>
 # Final Phase-1 readiness (stdout-only JSON; never a file-valued --json):
 python scripts\check_reference_readiness.py _runs\<NNN>-<slug>\packages\<Unit> --json -
@@ -1531,11 +1537,17 @@ not re-ask.
 2. Unproven live sources → follow [live-source-reachability](../.github/skills/live-source-reachability/SKILL.md);
    distinguish structural findings from human credential/dialog stops, or use the brief's model-only
    unvalidated fallback.
-3. Extract-only sources → materialize real rows, or model-only.
+3. Extract-only sources → explain what the saved copy means: “Power BI can review these
+   saved rows, but they won't update from the original database.” Report the extract date
+   if known, otherwise “unknown”. Repeat this limitation at handoff. If live data is required
+   or snapshots are prohibited, stop that workbook for a human decision before using the copy.
+   Never substitute a copy for a known database without approval.
 4. The high-severity `limitations_encountered` digest → proceed, or narrow scope.
 
-Each question is answered once per migration, not once per session. A fallback clears neither
-credentials nor validation; reuse actual choices, never infer authorization from autonomy.
+Name the project, workbook and source, what Power BI can use, and what remains unverified.
+Group identical decisions only for the same source and scope. Continue independent workbooks.
+A fallback clears neither credentials nor validation. Reuse actual choices; never infer
+authorization from autonomy.
 
 ### 3.1 After assess/lineage — published datasources
 
