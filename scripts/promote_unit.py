@@ -1470,9 +1470,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--approval-record requires --receipt-sha256")
     if args.approval_record is not None:
         args.approval_record = args.approval_record.expanduser().absolute()
-        out = args.json_path and args.json_path.absolute()
+        out = args.json_path and args.json_path.resolve()
         if out and (
-            args.approval_record == out
+            args.approval_record.resolve() == out
             or (out.exists() and args.approval_record.exists() and args.approval_record.samefile(out))
         ):
             parser.error("--json must not overwrite the --approval-record input")

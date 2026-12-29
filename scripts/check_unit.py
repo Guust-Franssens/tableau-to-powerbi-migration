@@ -4405,8 +4405,8 @@ def main(argv: list[str] | None = None) -> int:
     if (
         args.approval_record is not None
         and args.json is not None
-        and (record := args.approval_record.expanduser().absolute()) is not None
-        and (record == args.json.absolute() or (record.exists() and args.json.exists() and record.samefile(args.json)))
+        and (record := args.approval_record.expanduser().resolve()) is not None
+        and (record == args.json.resolve() or (record.exists() and args.json.exists() and record.samefile(args.json)))
     ):
         parser.error("--json must not overwrite the --approval-record input")
 
