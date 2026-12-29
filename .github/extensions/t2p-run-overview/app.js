@@ -50,17 +50,13 @@ function scopeText(env) {
 
 function statusStrip(snap) {
     const env = snap.envelope;
-    if (snap.mode === "assessment") {
-        const a = env.assessment;
-        return h("div", { class: "strip" }, chip(`Assessment: ${label(a.assessment)}`),
-            chip(`Admin Insights: ${label(a.admin_insights)}`), chip(`HTML: ${label(a.report)}`),
-            h("span", { class: "muted" }, env.planning?.assessed_at ?? ""));
-    }
-    return h("div", { class: "strip" },
-        chip(`Recorded: ${label(env.run_recorded_status)}`),
-        chip(scopeText(env)),
-        chip(`Certification: ${show(env.current_certification)}`),
-        h("span", { class: "muted", title: "Inventory of recorded files only; not validation, readiness, liveness or deployment." }, "inventory only ⓘ"));
+    const a = env.assessment;
+    return h("details", { class: "context" }, h("summary", {}, "Run details"),
+        h("p", {}, show(env.selected_run)), h("p", {}, `Observed ${new Date(snap.observedAt).toLocaleString()}`),
+        a ? `Assessment: ${label(a.assessment)} · ${env.planning?.assessed_at ?? "date unknown"} · Admin Insights: ${label(a.admin_insights)} · HTML: ${label(a.report)}` :
+            `Recorded: ${label(env.run_recorded_status)} · ${scopeText(env)} · Certification: ${show(env.current_certification)}`,
+        h("p", {}, "Recorded inventory only. This does not establish readiness or live session status."),
+        env.next_action ? h("p", {}, `${env.next_action.headline} · ${label(env.next_action.gate)} · ${show(env.next_action.owner)}`) : null);
 }
 
 function problemList(env) {
@@ -80,8 +76,10 @@ function stageBar(units) {
 function nextAction(env) {
     const na = env.next_action;
     if (!na?.headline) return null;
-    return h("div", { class: "next" }, h("span", { class: "tag" }, "Next"), h("span", {}, na.headline),
-        na.gate ? chip(label(na.gate)) : null, na.owner ? chip(na.owner) : null,
+    if (na.gate === "scope_choice") return null;
+    const headline = na.gate === "data_binding" ? "Bind the retained package to its data folder" : na.headline;
+    return h("div", { class: "next" }, h("span", { class: "tag" }, "Next step"), h("strong", {}, headline),
+        headline !== na.headline ? h("details", {}, h("summary", {}, "Instructions"), h("code", {}, na.headline)) : null,
         na.affected_units?.length ? h("details", {}, h("summary", {}, `Affected units (${na.affected_units.length})`),
             na.affected_units.join(", ")) : null);
 }
@@ -95,11 +93,18 @@ function assessmentView(env) {
     const projects = new Map(books.filter(b => b.project_luid).map(b => [b.project_luid, b.project]));
     const tiers = new Map();
     for (const b of books) if (b.tier) tiers.set(b.tier, (tiers.get(b.tier) ?? 0) + 1);
-    const cards = [["Workbooks", books.length], ["Published views", plan.published_views],
-        ["Data sources", plan.datasources.length], ["Projects", plan.projects]];
     const controls = h("div", { class: "filters" });
     const list = h("div", { class: "books" });
-    const count = h("p", { class: "muted" });
+    const count = h("span", { class: "muted" });
+    const filtersLabel = h("button", { type: "button", class: "advanced", "aria-expanded": "false",
+        "aria-controls": "planning-options", onclick: () => {
+            options.hidden = !options.hidden;
+            filtersLabel.setAttribute("aria-expanded", String(!options.hidden));
+        } });
+    const reset = h("button", { type: "button", class: "clear", onclick: () => {
+        Object.assign(planFilters, emptyPlan);
+        render();
+    } }, "Reset");
     const buttons = [];
     const maxViews = books.reduce((max, b) => Math.max(max, b.views_lifetime), 1);
     const providers = new Map();
@@ -108,35 +113,47 @@ function assessmentView(env) {
         providers.get(id).push(s.name);
     }
     function bookRow(b) {
-        const complexity = incomplete && b.complexity === 0 ? "unknown" : show(b.complexity);
+        const complexity = b.complexity == null ? "Unknown" : show(b.complexity);
+        const uncertain = plan.tiers_provisional || plan.sparse;
         return h("details", { class: "book" },
             h("summary", {}, h("span", { class: "book-name" }, show(b.name), h("small", {}, b.project || "Project unknown")),
-                h("span", { class: "volume" }, `${b.views_lifetime.toLocaleString()} views`,
-                    h("meter", { min: 0, max: maxViews, value: b.views_lifetime, "aria-label": "Lifetime views" })),
-                h("span", {}, `Score ${complexity}${b.complexity_understated ? " *" : ""}`), chip(label(b.tier))),
-            h("p", {}, b.tier_reason),
+                h("span", { class: "volume" }, h("span", {class: "track", "aria-hidden": "true"},
+                    h("span", {style: `width:${100 * b.views_lifetime / maxViews}%`})),
+                    `${b.views_lifetime.toLocaleString()}`, h("span", {class: "compact"}, " views")),
+                h("span", {class: "score"}, complexity, b.complexity_understated ? h("span", {class: "flag", title: "May be understated"}, " *") : null),
+                h("span", {class: "tier"}, h("span", {class: "compact"}, "Tier: "), label(b.tier), uncertain ? " (unproven)" : "")),
+            h("p", {}, uncertain ? "Incomplete signals. Do not rely on the proposed tier." : b.tier_reason),
             b.complexity_understated ? banner("warn", "Complexity may be understated.", "Check published sources.") : null,
             h("dl", {}, [
                 ["Workbook ID", b.luid], ["Sources", providers.get(b.luid)?.join(", ") || "No confirmed links"],
+                ["Complexity", complexity],
                 ["Cumulative usage", `${(100 * b.cumulative_share).toFixed(1)}% at rank ${b.rank}`],
                 ["Sheets / dashboards", `${show(b.sheets)} / ${show(b.dashboards)}`],
                 ["Calculations", `${show(b.calcs)} total · ${show(b.lods)} LOD · ${show(b.table_calcs)} table`],
-                ["Other signals", `${show(b.subscriptions)} subscriptions · ${show(b.alerts)} alerts · ${show(b.custom_views)} custom views`],
+                ["Other signals", plan.degraded ? "Incomplete listings" : `${show(b.subscriptions)} subscriptions · ${show(b.alerts)} alerts · ${show(b.custom_views)} custom views`],
             ].flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
     }
     function redraw() {
-        for (const [button, field, value] of buttons) button.setAttribute("aria-pressed", String(planFilters[field] === value));
+        for (const [button, field, value] of buttons) {
+            const active = planFilters[field] === value;
+            button.setAttribute("aria-pressed", String(active));
+            if (field === "coverage") button.textContent = active ? "Clear focus" : `Focus on top ${plan.coverage[value]}`;
+        }
         const { min, max } = planFilters;
+        const advanced = ["tier", "source", "project", "min", "max"].filter(k => planFilters[k] !== "").length;
+        filtersLabel.textContent = advanced ? `Filters (${advanced})` : "Filters";
+        reset.hidden = !Object.values(planFilters).some(Boolean);
         const invalid = (min !== "" && max !== "" && Number(min) > Number(max)) || controls.querySelector(":invalid");
         const shown = invalid ? [] : selectBooks(plan, planFilters);
-        count.textContent = invalid ? "Enter a valid complexity range." : `${shown.length} of ${books.length} observed workbooks · ranked by lifetime views`;
+        count.textContent = invalid ? "Invalid range" : `${shown.length} of ${books.length}`;
         list.replaceChildren(...shown.map(bookRow));
+        if (!shown.length) list.append(h("p", { class: "empty" }, invalid ? "Check the minimum and maximum complexity." : "No matching workbooks. Reset the filters to see all."));
     }
-    function toggle(field, value, text, share = 0) {
-        const button = h("button", { type: "button", class: "slice", onclick: () => {
+    function toggle(field, value, text) {
+        const button = h("button", { type: "button", class: field === "coverage" ? "focus" : "slice", onclick: () => {
             planFilters[field] = planFilters[field] === value ? "" : value;
             redraw();
-        } }, text, share ? h("span", { class: "portion", style: `width:${100 * share}%` }) : null);
+        } }, text);
         buttons.push([button, field, value]);
         return button;
     }
@@ -145,6 +162,7 @@ function assessmentView(env) {
             options.map(([value, text]) => h("option", { value }, text))) :
             h("input", { type: field === "q" ? "search" : "number", placeholder: title, min: "0", step: "any" });
         el.setAttribute("aria-label", title);
+        if (el.type === "number") el.placeholder = title.startsWith("Min") ? "Min" : "Max";
         el.value = planFilters[field];
         planFilters[field] = el.value;
         el.addEventListener("input", () => { planFilters[field] = el.value; redraw(); });
@@ -152,23 +170,38 @@ function assessmentView(env) {
     }
     if (!tiers.has(planFilters.tier)) planFilters.tier = "";
     if (plan.sparse || incomplete || !plan.coverage[planFilters.coverage]) planFilters.coverage = "";
-    controls.append(control("q", "Search workbook, project or ID"),
+    const search = control("q", "Search workbooks or projects");
+    controls.append(
         control("project", "All projects", [...projects].map(([id, name]) => [id, `${name || "Unknown"} · ${id}`])),
         control("source", "All data sources", sources.map(s => [s.luid, `${s.name} (${s.consumers.length}) · ${s.luid}`])),
-        control("min", "Min score"), control("max", "Max score"),
-        h("button", { type: "button", onclick: () => { Object.assign(planFilters, emptyPlan); render(); } }, "Reset"));
-    const usage = plan.sparse || incomplete ? banner("warn", "Usage is sparse or incomplete.", "Treat tiers as unproven; choose scope manually.") :
-        h("div", { class: "chips" }, h("strong", {}, "Lifetime usage"),
-            Object.entries(plan.coverage).map(([target, rank]) => rank == null ? null :
-                toggle("coverage", target, `Top ${rank} reach ${target}%`)));
+        h("label", {class: "range"}, "Complexity", control("min", "Min complexity"), "–", control("max", "Max complexity")));
     const tierBar = h("div", { class: "chips" }, h("strong", {}, "Proposed tiers"),
-        [...tiers].map(([tier, n]) => toggle("tier", tier, `${label(tier)} · ${n}`, n / books.length)));
+        [...tiers].map(([tier, n]) => toggle("tier", tier, `${label(tier)} · ${n}`)));
+    const first = plan.coverage["80"];
+    const cut = books.find(b => b.rank === first);
+    const share = cut ? Number((cut.cumulative_share * 100).toFixed(1)) : 0;
+    const insight = first === 1 ? `One workbook accounts for ${share}% of views` :
+        `${first} of ${books.length} workbooks account for ${share}% of views`;
+    const usage = plan.sparse || incomplete || !cut ? banner("warn", "Usage is sparse or incomplete.", "Choose scope manually. Tiers are unproven.") :
+        h("div", { class: "insight" },
+            h("div", { class: "ring", style: `--share:${share}%`, "aria-hidden": "true" }, h("b", {}, `${share}%`)),
+            h("div", {}, h("div", { class: "tag" }, "Lifetime usage"),
+                h("h2", {}, insight),
+                first < books.length ? toggle("coverage", "80", "") : null));
+    const extra = plan.coverage["99"];
+    const secondCut = !plan.sparse && !incomplete && extra && extra !== first && extra < books.length ? toggle("coverage", "99", "") : null;
+    const options = h("div", {class: "options", id: "planning-options", hidden: true}, controls, tierBar,
+        secondCut ? h("div", {}, "99% coverage ", secondCut) : null);
     redraw();
     return h("section", { class: "assessment" },
-        h("div", { class: "metrics" }, cards.map(([title, value]) =>
-            h("div", {}, h("strong", {}, value.toLocaleString()), title))),
-        plan.degraded ? banner("warn", "Partial listings.", "Counts reflect observations only. Missing data is not zero.") : null,
-        usage, tierBar, controls, count, list,
+        plan.degraded ? banner("warn", plan.degraded_secondary ? "Incomplete supporting data." : "Partial listings.",
+            "Counts reflect observations only. Missing data is not zero.") : null,
+        usage,
+        h("p", { class: "totals" }, `${plan.published_views} published views · ${plan.datasources.length} data sources · ${plan.projects} projects`),
+        h("div", { class: "toolbar" }, search, filtersLabel, reset, options),
+        h("div", {class: "columns"}, h("strong", {}, "Workbooks ", count), h("span", {}, "Lifetime views ↓"),
+            h("span", {class: "score"}, "Complexity"), h("span", {}, "Proposed tier")),
+        list,
         h("details", { class: "context" }, h("summary", {}, "Dependencies, activity & access"),
             h("p", {}, `Partial lineage · ${plan.unresolved} unresolved records. Only confirmed IDs link workbooks. Missing links do not prove no use.`),
             sources.map(s => h("p", {}, `${s.name} · ${s.consumers.length} linked · ${s.luid}`)),
@@ -176,7 +209,7 @@ function assessmentView(env) {
                 `${plan.events} Admin Insights events · ${plan.window.first_day ?? "unknown"} to ${plan.window.last_day ?? "unknown"} · ${plan.unmapped} unmapped. Events are not people; collector not live-qualified.`),
             h("p", {}, `${plan.permissions[0]} ${plan.permissions[1]}. No permission mapping.`),
             h("p", {}, `Locked projects: ${plan.locked_projects.join(", ") || "none recorded"}. Access issues: ${plan.iam_cases.map(label).join(", ") || "none recorded"}.`)),
-        h("p", { class: "muted" }, "Estate totals stay fixed. Filters narrow the list only. * Score may be understated. A zero counter is not proof of disuse. Tiers do not approve retirement or migration."));
+        h("p", { class: "muted" }, "* Complexity may be understated. Zero views do not prove disuse. Tiers are suggestions, not approvals."));
 }
 
 function reviewPanel(review) {
@@ -187,7 +220,7 @@ function reviewPanel(review) {
             `${label(review.scope)}. Historical evidence, not current sign-off.`),
         review.open_findings != null ? h("p", {}, `Open findings: ${review.open_findings}`) : null,
         review.pages.map(page => h("details", {},
-            h("summary", {}, `Page ${page.ordinal} · ${label(page.whole_page_status)} · numeric: ${label(page.numeric_status)}`),
+            h("summary", {}, `Capture ${page.ordinal} · ${label(page.whole_page_status)} · numeric: ${label(page.numeric_status)}`),
             page.fidelity_score == null ? null : `Fidelity ${page.fidelity_score}/5 · `,
             Object.entries(page.visual_counts).map(([k, n]) => `${label(k)}: ${n}`).join(" · "))));
 }
@@ -290,7 +323,8 @@ function render() {
     if (view.notice) out.push(banner("warn", view.notice));
     if (snap.state === "partial") out.push(banner("warn", `⚠ Partial (exit ${snap.exitCode}).`, "Showing only what run_status could record."));
     const p = problemList(env);
-    out.push(statusStrip(snap), nextAction(env));
+    out.push(h("div", {class: "eyebrow"}, snap.mode === "assessment" ? "Estate assessment · planning only" : `Migration · ${scopeText(env)} · Certification: ${label(env.current_certification).toLowerCase()}`),
+        nextAction(env));
     if (p.count) {
         out.push(h("button", { type: "button", class: "chip btn problems has", "aria-expanded": String(showProblems),
             onclick: () => { showProblems = !showProblems; render(); } },
@@ -312,14 +346,22 @@ function render() {
         const body = h("div", { class: `split ${selected ? "has-detail" : ""}` }, unitList(env, env.units), selected ? detail(env, selected) : null);
         out.push(body, costPanel(view.run));
     }
-    root.replaceChildren(...out.filter(Boolean));
+    root.replaceChildren(...out.filter(Boolean), statusStrip(snap));
+}
+
+function resetRun() {
+    filters.q = filters.stage = filters.kind = "";
+    Object.assign(planFilters, emptyPlan);
+    showProblems = false;
+    cost = null;
+    selected = null;
 }
 
 let seq = 0;
 async function run(call) {
     const mine = ++seq;
+    const prevRun = current?.run;
     try {
-        const prevRun = current?.run;
         const next = await call();
         if (mine !== seq) return;
         current = next;
@@ -338,17 +380,14 @@ async function run(call) {
         if (mine !== seq) return;
         current = server ? { ...server, notice: `Could not switch run: ${err.message}` } : { run: null, snapshot: { state: "error", error: err.message } };
     }
+    if (prevRun !== current.run) resetRun();
     if (current.run && document.activeElement !== runInput) runInput.value = current.run;
     render();
 }
 
 document.getElementById("select").addEventListener("submit", (e) => {
     e.preventDefault();
-    filters.q = filters.stage = filters.kind = "";
-    Object.assign(planFilters, emptyPlan);
-    showProblems = false;
-    cost = null;
-    selected = null;
+    resetRun();
     current = { run: runInput.value, busy: true, snapshot: null };
     render();
     run(() => api("/api/select", { run: runInput.value }));

@@ -56,6 +56,14 @@ test("assessment without HTML: reconciled planning data stays local and separate
     assert.deepEqual(selectBooks(plan, {...filters, project: "wrong"}), []);
 });
 
+test("a complexity range does not select an unknown score as zero", () => {
+    const measured = {complexity: 0}, unknown = {complexity: null};
+    const plan = {workbooks: [measured, unknown]};
+    const filters = {q: "", min: "", max: "0"};
+    assert.deepEqual(selectBooks(plan, filters), [measured]);
+    assert.deepEqual(selectBooks(plan, {...filters, max: ""}), [measured, unknown]);
+});
+
 test("only one exact, attributable exported run may supply combined cost", () => {
     const run = "C:\\private\\001-estate";
     const row = {

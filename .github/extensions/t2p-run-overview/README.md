@@ -2,7 +2,7 @@
 
 A read-only Copilot canvas for **one local run**. Open an assessment to choose scope or a migration to see blockers and recorded work. No mode switch or extra intake.
 
-<img src="docs/preview-wide.png" alt="Wide layout with synthetic data" width="520"> <img src="docs/preview-narrow.png" alt="Narrow layout with synthetic data" width="200">
+<img src="docs/preview-wide.png" alt="Assessment ranked by lifetime usage" width="520"> <img src="docs/preview-narrow.png" alt="Migration next step and recorded stages in a sidebar" width="200">
 
 *Synthetic data only.*
 
@@ -11,7 +11,7 @@ A read-only Copilot canvas for **one local run**. Open an assessment to choose s
 1. Ask Copilot, pasting your own absolute run folder:
    > Open Migration workspace for `C:\path\to\_runs\001-estate`
 2. Or ask it to open the overview with no run, then use **Change run** in the header.
-3. **Assessment:** click a usage cutoff or tier, filter by project, confirmed source or complexity, and expand a workbook. **Migration:** filter by stage or kind and select a unit. **Refresh** re-reads the run.
+3. **Assessment:** focus on the most viewed workbooks or open **Filters** for tier, project, confirmed source and complexity. **Migration:** filter by stage or kind and select a unit. **Refresh** re-reads the run.
 
 `t2p assess` gathers private evidence without generating HTML. Use `t2p assess --html` for an offline handover. Existing runs retain their original report checks.
 
