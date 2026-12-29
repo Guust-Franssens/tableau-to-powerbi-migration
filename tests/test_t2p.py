@@ -668,6 +668,23 @@ def test_assess_defaults_to_no_export(monkeypatch, tmp_path, capsys):
     assert len(pipeline.commands) == 3
 
 
+@pytest.mark.parametrize("html", [False, True])
+@pytest.mark.parametrize("outcome", [None, "invalid", "available", "unavailable"])
+def test_assess_collector_zero_exit_requires_valid_output(monkeypatch, tmp_path, capsys, outcome, html):
+    """A native zero cannot validate a missing or malformed collector artifact."""
+    _Pipeline(monkeypatch, tmp_path, capsys, collector_outcome=outcome)
+    _config(monkeypatch)
+    valid = outcome in {"available", "unavailable"}
+    assert t2p.main(["assess", "--json", *(["--html"] if html else [])]) == (0 if valid else 1)
+    result, _ = _json(capsys)
+    stage = next(row for row in result["stages"] if row["stage"] == "admin_insights")
+    assert stage["native_exit_code"] == 0
+    assert stage["state"] == ("ok" if valid else "cannot_establish")
+    for collection in ("artifacts", "evidence"):
+        checks = [row["check"] for row in result[collection] if row["owner"] == "admin_insights_collector.py"]
+        assert checks == ["owner_validated" if valid else "not_established"]
+
+
 def test_assessment_status_projects_optional_export(monkeypatch, capsys):
     """Missing migration directories do not make assessment-only evidence incomplete."""
     observed = {

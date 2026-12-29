@@ -966,11 +966,13 @@ def main(
                 ]
                 result = run_child("admin_insights", 3, collector_command, child_env, collector_path)
                 collector_code = result.code if result.code is not None else 1
-                finish(
-                    result,
-                    3,
-                    "OK" if collector_code == 0 else "CANNOT_ESTABLISH" if collector_code == 3 else "FAILED",
-                )
+                state = assessment_report.evidence_state(assessment, html_requested=False)
+                if collector_code not in {0, 3}:
+                    finish(result, 3, "FAILED")
+                elif collector_code == 3 or state["admin_insights"] not in {"available", "unavailable"}:
+                    finish(result, 3, "CANNOT_ESTABLISH")
+                else:
+                    finish(result, 3, "OK")
 
             if args.html:
                 report_path = assessment / "assessment-report.html"
@@ -985,7 +987,7 @@ def main(
                     finish(result, 4, "FAILED")
                     return finalize_assessment(1, "report_publication_failed")
             try:
-                final_state = assessment_report.evidence_state(assessment, html_requested=args.html)
+                final_state = assessment_report.evidence_state(assessment) if args.html else state
                 assessment_observation.update(
                     admin_insights=final_state["admin_insights"],
                     admin_insights_reason=final_state["admin_insights_reason"],

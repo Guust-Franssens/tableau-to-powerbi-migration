@@ -338,7 +338,7 @@ class _Pipeline:
         harvest_outcome: str = "theirs_only",
         primary_degradation: bool = False,
         missing_survey_luid: bool = False,
-        collector_outcome: str = "unavailable",
+        collector_outcome: str | None = "unavailable",
         empty_project_luid: bool = False,
         env_values: dict[str, str] | None = None,
         inconsistent_assessment: bool = False,
@@ -478,6 +478,8 @@ class _Pipeline:
                 (output / "assessment.json").write_text(json.dumps(document), encoding="utf-8")
         elif name == "admin_insights_collector.py" and self.exit_codes.get(name, 0) in {0, 3}:
             outcome = self.collector_outcome
+            if outcome is None:
+                return
             reason = {"unavailable": "datasource_not_found", "cannot_establish": "transport_failure"}.get(outcome)
             result = {
                 "schema": "admin-insights-aggregate/1",
