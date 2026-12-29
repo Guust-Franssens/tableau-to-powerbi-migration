@@ -96,6 +96,7 @@ SCHEMA_GAP_DETAIL = (
 _RANK = {"OK": 0, "ERROR": 1, "INVALID": 2}
 
 _HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)[ \t]+\[([^\]\r\n]*)\]", re.MULTILINE)
+_LOOSE_RE = re.compile(r"^(?:ERROR|WARN(?:ING)?)\b", re.MULTILINE)
 _CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _SUMMARY_RE = re.compile(
     r"^(\d{1,6}) error\(s\), (\d{1,6}) warning\(s\); result=(succeeded|succeededWithWarnings|failed)[ \t]*$",
@@ -158,8 +159,10 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     gap = any(code == SCHEMA_UNREACHABLE for _level, code in headers)
     # One decision for both paths: warnings are accounted for only when the summary count equals the
     # warnings whose code was actually read.
+    # Every unindented ERROR/WARN line must have parsed as a header with a readable code.
     unaccounted = (
         not counts
+        or len(_LOOSE_RE.findall(out)) != len(headers)
         or int(counts[1]) != len([c for lv, c in headers if lv != "ERROR"])
         or any(c == "UNRECOGNISED" for _lv, c in headers)
     )
@@ -179,7 +182,16 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     if not counts:
         return unestablished("validator produced no usable output", exit_code=proc.returncode)
     # A warning the output does not identify cannot be shown to be unrelated to the schema gap.
-    if any([gap, proc.returncode != 0, unaccounted, defects, counts[0] != "0", counts[2] == "failed"]):
+    if any(
+        [
+            gap,
+            unaccounted,
+            defects,
+            proc.returncode != 0,
+            counts[0] != "0",
+            counts[2] != ("succeededWithWarnings" if counts[1] != "0" else "succeeded"),
+        ]
+    ):
         reason = SCHEMA_GAP_DETAIL if gap else "validator exit status and diagnostics disagree"
         return unestablished(reason, exit_code=proc.returncode, schema_unreachable=gap)
     return {"report": str(report), "status": "valid", "exit_code": 0, "codes": [], "errors": 0}

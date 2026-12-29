@@ -84,6 +84,8 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
             "error",
             None,
         ),
+        (0, "0 error(s), 0 warning(s); result=succeededWithWarnings\n", "error", None),  # word contradicts counts
+        (0, "WARNING [PBIR_SCHEMA_UNREACHABLE\n" + PASS_TEXT, "error", None),  # unparsed header is unaccounted
         (0, "0 error(s), 0 warning(s); result=succeeded-not\n", "error", None),
         (0, "1 error(s), 0 warning(s); result=failed\n", "error", None),  # exit 0 contradicting its own summary
         (1, "see https://example.test/x\n", "error", None),  # malformed or empty output
