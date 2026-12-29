@@ -323,10 +323,11 @@ def _validate_inventory(db: dict[str, Any], assessment: dict[str, Any]) -> None:
             raise EvidenceError("assessment_unrecognized")
 
 
-def _resolved_edges(rows: Any) -> set[tuple[str, str]]:
+def _dependency_identities(rows: Any) -> tuple[set[tuple[str, str]], int]:
     if not isinstance(rows, list):
         raise EvidenceError("assessment_unrecognized")
     edges = set()
+    unresolved = 0
     for row in rows:
         if not isinstance(row, dict) or any(
             not isinstance(row.get(key), (str, type(None))) for key in ("workbook_luid", "datasource_luid", "source")
@@ -335,13 +336,15 @@ def _resolved_edges(rows: Any) -> set[tuple[str, str]]:
         workbook, source = row.get("workbook_luid"), row.get("datasource_luid")
         if workbook and source:
             edges.add((workbook, source))
-    return edges
+        else:
+            unresolved += 1
+    return edges, unresolved
 
 
 def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], survey_books: list[dict]) -> None:
     """Compare LUID pairs, never display names or the candidates of unresolved references."""
-    edges = _resolved_edges(db["dependencies"])
-    if "dependencies" in assessment and edges != _resolved_edges(assessment["dependencies"]):
+    edges, unresolved = _dependency_identities(db["dependencies"])
+    if "dependencies" in assessment and (edges, unresolved) != _dependency_identities(assessment["dependencies"]):
         raise EvidenceError("assessment_unrecognized")
     # Historical surveys may omit per-workbook dependencies. An explicit [] is evidence.
     recorded = set()
@@ -360,6 +363,12 @@ def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], surv
                 expected.add((book["luid"], dep["luid"]))
     if expected != {edge for edge in edges if edge[0] in recorded}:
         raise EvidenceError("assessment_unrecognized")
+    if not assessment["degraded_primary"]:
+        confirmed = edges if "dependencies" in assessment else expected
+        workbooks = {row["luid"] for row in db["workbooks"]}
+        sources = {row["luid"] for row in db["datasources"]}
+        if any(workbook not in workbooks or source not in sources for workbook, source in confirmed):
+            raise EvidenceError("assessment_unrecognized")
 
 
 def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many-boolean-expressions
@@ -457,7 +466,14 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         )
         or bool(run.get("degraded_primary")) != degraded
         or bool(run.get("degraded")) != assessment["degraded"]
-        or (not degraded and not set(survey_luids).issubset({row["luid"] for row in db["workbooks"]}))
+        or (not degraded and not set(survey_luids).issubset(database_by_luid))
+        or any(
+            row[field] != database_by_luid[row["luid"]][field]
+            for row in survey_workbooks
+            if row["luid"] in database_by_luid
+            for field in ("project", "project_luid")
+            if row.get(field)
+        )
     ):
         raise EvidenceError("assessment_unrecognized")
     collector = _collector(collector_raw, degraded_primary=degraded)

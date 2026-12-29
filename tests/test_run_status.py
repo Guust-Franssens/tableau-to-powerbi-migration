@@ -417,6 +417,8 @@ def _planning_run(tmp_path: Path) -> Path:
         "UPDATE project SET name=x'ff'",
         "UPDATE assessment_run SET assessed_at=x'ff'",
         "UPDATE dependency SET datasource_luid='ds-2' WHERE datasource_luid='ds-1'",
+        "UPDATE datasource SET luid='ds-3' WHERE luid='ds-1'",
+        "DELETE FROM dependency WHERE datasource_luid=''",
     ],
 )
 def test_workspace_rejects_corrupt_planning_projection(tmp_path: Path, mutation: str) -> None:
@@ -427,6 +429,42 @@ def test_workspace_rejects_corrupt_planning_projection(tmp_path: Path, mutation:
     assert code == 1 and "planning" not in result
     assert result["assessment"]["assessment"] == "unrecognized"
     json.dumps(result, allow_nan=False)
+
+
+def test_workspace_checks_survey_project_when_older_assessment_omits_it(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    root = run / "assessment"
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    survey = json.loads((root / "estate_survey.json").read_text(encoding="utf-8"))
+    for field in ("project", "project_luid"):
+        survey["workbooks"][0][field] = assessment["workbooks"][0].pop(field)
+    _write_json(root / "assessment.json", assessment)
+    _write_json(root / "estate_survey.json", survey)
+    assert rs.build_status(run, workspace=True)[1] == 0
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE workbook SET project_luid='p2'")
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+
+
+def test_degraded_datasource_listing_retains_unresolved_inventory(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    root = run / "assessment"
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    for record in (assessment, assessment["summary"]):
+        record.update(degraded=True, degraded_primary=True)
+    assessment["listing_errors"] = [{"listing": "datasources", "severity": "primary", "status": 503}]
+    _write_json(root / "assessment.json", assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE assessment_run SET degraded=1, degraded_primary=1, listing_errors=1")
+        connection.execute(
+            "INSERT INTO listing_error (listing, severity, status) VALUES ('datasources', 'primary', 503)"
+        )
+        connection.execute("DELETE FROM datasource WHERE luid='ds-1'")
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and result["assessment"]["assessment"] == "degraded_primary"
+    assert result["planning"]["unresolved"] == 2
+    assert result["planning"]["datasources"][0]["consumers"] == []
 
 
 @pytest.mark.parametrize("filename", ["estate_survey.json", "assessment.json"])
