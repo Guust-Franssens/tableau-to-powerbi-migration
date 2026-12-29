@@ -44,9 +44,9 @@ MODEL_CHECK_DISCLAIMER = (
     "Exemptions are accepted limitations, not repairs."
 )
 ALL_CHECK_DISCLAIMER = (
-    "All-layer automated checks: model, report, integration and completion evidence are reported separately. "
-    "A layer PASS is not migration completion. The completion section remains NOT_CHECKED without a "
-    "caller-pinned final receipt, and this t2p command cannot establish Phase-2 COMPLETE."
+    "All-layer automated checks: model, report, integration and completion sections are reported separately. "
+    "Without --receipt-sha256 this is diagnostic only and completion stays NOT_CHECKED. With a caller-held "
+    "receipt, the verdict is the delegated check_unit.py result; a layer PASS alone never implies completion."
 )
 ENVELOPE_SCHEMA = {
     "type": "object",

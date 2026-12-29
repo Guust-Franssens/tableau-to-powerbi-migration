@@ -957,6 +957,7 @@ def test_check_defaults_to_all_and_renders_native_layers(monkeypatch, tmp_path, 
     assert "INTEGRATION SECTION: PASS" in output.out
     assert "COMPLETION SECTION: NOT_CHECKED" in output.out
     assert "All-layer automated checks" in output.out
+    assert "diagnostic only" in output.out
     assert seen[0][seen[0].index("--scope") + 1] == "all"
     assert t2p.main(["check", str(tmp_path / "package"), "--json"]) == 1
     result, captured = _json(capfd)

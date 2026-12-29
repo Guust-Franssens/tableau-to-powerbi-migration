@@ -6055,7 +6055,15 @@ def test_r2_v4_human_approval_is_artifact_bound_and_overlays_only_the_gate(
     """Human acceptance overlays the gate result without changing receipt status."""
     package = _r2_package(tmp_path)
     finding = _r2_v4_finding()
-    token, final, _ = _r2_seal(package, monkeypatch, findings=[finding], schema_version=4)
+    other = _r2_v4_finding(id="F-002")
+    first, _, _ = _r2_seal(package, monkeypatch, findings=[finding, other], schema_version=4)
+    token, final, _ = _r2_seal(
+        package,
+        monkeypatch,
+        findings=[finding, {**other, "status": "resolved"}],
+        previous=first,
+        schema_version=4,
+    )
     record_path = tmp_path / "approval.json"
     record_path.write_text(json.dumps(_r2_approval_record(final, [finding])), encoding="utf-8")
 
@@ -6063,9 +6071,8 @@ def test_r2_v4_human_approval_is_artifact_bound_and_overlays_only_the_gate(
     assert report["exit_code"] == 0, cu.render(report)
     row = _r2_check(report, "iteration-findings")
     assert row["approved_finding_ids"] == ["F-001"]
-    assert row["findings"][0]["status"] == "still_open"
-    assert row["findings"][0]["gate_disposition"] == "accepted"
-    assert final["judgement"]["findings"][0]["status"] == "still_open"
+    assert [item["gate_disposition"] for item in row["findings"]] == ["accepted", "resolved"]
+    assert [item["status"] for item in final["judgement"]["findings"]] == ["still_open", "resolved"]
 
 
 @pytest.mark.parametrize(

@@ -3471,7 +3471,11 @@ def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:
         findings = [
             {
                 **finding,
-                "gate_disposition": ("accepted" if finding["id"] in snapshot.approved_finding_ids else "still_open"),
+                "gate_disposition": (
+                    "accepted"
+                    if finding["id"] in snapshot.approved_finding_ids and finding["status"] == "still_open"
+                    else finding["status"]
+                ),
             }
             for finding in judgement["findings"]
         ]
