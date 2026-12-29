@@ -547,6 +547,7 @@ def test_doctor_child_cannot_create_pycache(monkeypatch, tmp_path, capsys):
         ["start"],
         ["start", "--project", " "],
         ["start", "--proj", "name"],
+        ["start", "--project", "name", "--html"],
         ["start", "--project", "name", "--workbook", "PRIVATE_ARGV_CANARY"],
         ["assess", "--project", "name"],
         ["assess", "--storage-decision", "policy.json"],
@@ -650,6 +651,49 @@ def test_start_owner_parity_and_native_stages(monkeypatch, tmp_path, capsys, nat
     )
 
 
+def test_assess_defaults_to_no_export(monkeypatch, tmp_path, capsys):
+    """The report stage remains visible without a child, native outcome or artifact."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
+    _config(monkeypatch)
+    assert t2p.main(["assess", "--json"]) == 0
+    result, _ = _json(capsys)
+    assert result["stages"][-1] == {
+        "stage": "report",
+        "state": "not_requested",
+        "owner": "assessment_report.py",
+        "native_exit_code": None,
+        "artifact": None,
+    }
+    assert all(row["owner"] != "assessment_report.py" for row in result["artifacts"] + result["evidence"])
+    assert len(pipeline.commands) == 3
+
+
+def test_assessment_status_projects_optional_export(monkeypatch, capsys):
+    """Missing migration directories do not make assessment-only evidence incomplete."""
+    observed = {
+        "run_location": {"state": "intact"},
+        "intent": "assessment",
+        "inventory_scope": "not_requested",
+        "not_requested": {"bundle": "not_requested"},
+        "canonical_subdirs": {"assessment": "present", "deliverables": "missing"},
+        "findings": [],
+        "assessment": {
+            "assessment": "established",
+            "admin_insights": "available",
+            "report": "not_requested",
+            "report_reason": "not_requested",
+        },
+    }
+    monkeypatch.setattr("run_status.build_status", lambda _run: (observed, 0))
+    assert t2p.main(["status", "--run", "selected", "--json"]) == 0
+    result, _ = _json(capsys)
+    assert result["observations"]["assessment"] == observed["assessment"]
+    assert t2p.main(["status", "--run", "selected"]) == 0
+    text = capsys.readouterr().out
+    assert "Migration workspace canvas (t2p-run-overview)" in text
+    assert "Report: not_requested (not_requested)" in text
+
+
 def test_assess_facade_is_additive_and_projects_assessment_status(monkeypatch, tmp_path, capsys):
     import start_migration
 
@@ -675,7 +719,7 @@ def test_assess_facade_is_additive_and_projects_assessment_status(monkeypatch, t
         "admin_insights": "admin_insights_collector.py",
         "report": "assessment_report.py",
     }
-    assert t2p.main(["assess", "--json"]) == 0
+    assert t2p.main(["assess", "--html", "--json"]) == 0
     result, captured = _json(capsys)
     assert result["command"] == "assess"
     assert result["path_report"] is None
@@ -707,6 +751,11 @@ def test_assess_facade_is_additive_and_projects_assessment_status(monkeypatch, t
     assert status["observations"]["assessment"]["report"] == "current"
     assert status["observations"]["not_requested"]["bundle"] == "not_requested"
     assert "assessment_only_not_migration_readiness" in status["limitations"]
+    (Path(run) / "assessment" / "assessment-report.html").unlink()
+    assert t2p.main(["status", "--run", run]) == 1
+    text = capsys.readouterr().out
+    assert "Report: missing (report_missing)" in text
+    assert "inspect unassessable assessment evidence" in text
 
 
 def test_start_preallocation_block_has_no_path(monkeypatch, capsys):
