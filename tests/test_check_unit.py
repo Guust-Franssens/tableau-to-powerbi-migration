@@ -1861,6 +1861,18 @@ def test_native_gate_skipped_is_not_a_pass(tmp_path: Path, monkeypatch: pytest.M
     assert report["exit_code"] == cu.EXIT_NOT_CHECKED
 
 
+def test_unestablished_pbir_validation_propagates_through_the_real_adapter(tmp_path: Path) -> None:
+    """The real checker (no report to validate, so no CLI is needed) exits 2; the adapter must not read a pass."""
+    gate = _gate_by_id("pbir-valid")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    check = cu._run_cli_gate(gate, tmp_path, out)
+
+    assert check["native_status"] == "SKIPPED" and check["native_exit"] == 2
+    assert check["status"] == cu.STATUS_NOT_CHECKED
+
+
 def test_summary_line_counts_findings_and_not_checked_classes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The final line gives reviewers one stable aggregate to compare between runs."""
     _write_spec(tmp_path, ["Executive"])

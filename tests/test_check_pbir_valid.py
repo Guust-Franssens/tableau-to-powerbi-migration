@@ -41,6 +41,9 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
         (1, "", "error", None, None),  # diagnostic-free non-zero exit is a TOOLING fault
         (0, GAP_TEXT, "error", ["PBIR_SCHEMA_UNREACHABLE"], 0),  # schema gap alone is not a pass
         (1, FAIL_TEXT + GAP_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING", "PBIR_SCHEMA_UNREACHABLE"], 1),
+        (0, "", "error", None, None),  # no summary line, no positive evidence
+        (1, "[ERR_MODULE_NOT_FOUND] boom", "error", None, None),
+        (1, GAP_TEXT, "error", None, None),  # a gap is not a known defect, whatever the exit code
     ],
 )
 def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncode, stdout, status, codes, errors):
@@ -50,13 +53,24 @@ def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncod
     assert seen[0][1] == "validate" and str(tmp_path / "X.Report") in seen[0] and "--path" not in seen[0]
     assert entry["status"] == status
     if codes is not None:
-        assert entry["codes"] == codes and entry["errors"] == errors
+        assert entry["codes"] == codes and entry.get("errors", errors) == errors
 
 
-def test_missing_cli_skips_and_never_blocks(monkeypatch, tmp_path) -> None:
-    """A machine without Node must still complete an estate run, and the skip says how to fix it."""
+def test_unreadable_validator_text_is_unestablished_not_a_crash(monkeypatch, tmp_path) -> None:
+    def _run(*_a, **_k):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(subprocess, "run", _run)
+    assert cpv.validate_one(tmp_path / "X.Report", CLI)["status"] == "error"
+
+
+def test_missing_cli_or_report_skips_and_empty_discovery_is_waived_only_when_declared(monkeypatch, tmp_path) -> None:
+    """No CLI or no report is never a pass; only an explicit report-free scope waives empty discovery."""
     monkeypatch.setattr(cpv, "find_cli", lambda _explicit=None: None)
-    report = cpv.scan(tmp_path)
+    assert cpv.scan(tmp_path)["status"] == "SKIPPED"
+    assert cpv.scan(tmp_path, report_free=True)["status"] == "OK"
+    (tmp_path / "pbip" / "W.Report").mkdir(parents=True)
+    report = cpv.scan(tmp_path, report_free=True)
     assert report["status"] == "SKIPPED" and "npm i -g" in report["reason"]
 
 
@@ -66,6 +80,7 @@ def test_missing_cli_skips_and_never_blocks(monkeypatch, tmp_path) -> None:
         (1, "", "ERROR", ["TOOLING fault"]),
         (0, GAP_TEXT, "ERROR", ["schema validation was not established"]),
         (1, FAIL_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "Bind the stub", "do NOT delete the visual"]),
+        (1, FAIL_TEXT + GAP_TEXT, "INVALID", ["PBIR_ROLE_REQUIRED_MISSING", "PBIR_SCHEMA_UNREACHABLE"]),
     ],
 )
 def test_scan_status_and_render(monkeypatch, tmp_path, returncode, stdout, status, needles) -> None:

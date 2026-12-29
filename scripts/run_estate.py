@@ -176,7 +176,7 @@ from check_blank_placeholders import STATUS_REFERENCED as BLANK_PLACEHOLDER_REFE
 from check_blank_placeholders import render as render_blank_placeholders
 from check_blank_placeholders import scan as scan_blank_placeholders
 from check_pbir_valid import REPORT_NAME as PBIR_VALID_REPORT
-from check_pbir_valid import find_reports as find_pbir_reports
+
 from check_pbir_valid import render as render_pbir_valid
 from check_pbir_valid import scan as scan_pbir_validity
 from check_path_ceiling import (
@@ -3718,12 +3718,7 @@ def check_pbir_validity(out_dir: Path, report_free: bool = False) -> dict:
     Only ``report_free`` (the engine explicitly declared the report question inapplicable) waives an
     empty discovery; every discovered report is validated regardless.
     """
-    if report_free and not find_pbir_reports(out_dir):
-        report = {"status": "OK", "reports_scanned": 0, "reports_invalid": 0, "findings": [], "report_free": True}
-    else:
-        report = scan_pbir_validity(out_dir)
-        if not report["reports_scanned"] and report["status"] != "SKIPPED":
-            report = {**report, "status": "SKIPPED", "reason": "no shipping report found to validate"}
+    report = scan_pbir_validity(out_dir, report_free=report_free)
     (out_dir / PBIR_VALID_REPORT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 

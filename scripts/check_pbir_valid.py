@@ -123,75 +123,76 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     problem (timeout, crash) is reported as `error` rather than raised, so one bad report cannot
     abort the sweep over the rest.
     """
+
+    def unestablished(detail: str, **extra) -> dict:
+        return {"report": str(report), "status": "error", "detail": detail[:800], **extra}
+
     try:
         proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
             [cli, "validate", str(report), "--format", "text"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return {"report": str(report), "status": "error", "detail": f"validator exceeded {timeout}s"}
-    except OSError as exc:
-        return {"report": str(report), "status": "error", "detail": f"could not run validator: {exc}"}
+        return unestablished(f"validator exceeded {timeout}s")
+    except (OSError, UnicodeDecodeError) as exc:
+        return unestablished(f"could not run or read validator: {exc}")
 
     out = (proc.stdout or "") + (proc.stderr or "")
     codes = sorted(set(_CODE_RE.findall(out)))
     counts = _SUMMARY_RE.search(out)
+    gap = SCHEMA_UNREACHABLE in codes
+    defects = [c for c in codes if c != SCHEMA_UNREACHABLE]
 
-    # A non-zero exit with NOTHING recognisable in it is the CHECKER failing, not the report. Keep
-    # the two apart: "error" means this gate could not form an opinion (a usage mistake, a missing
-    # subcommand, a crashed CLI); "invalid" means the validator looked and refused. Measured during
-    # development - dropping the `validate` subcommand produced exit 1, empty output, and a
-    # confident "2 of 2 reports FAIL", which is a gate that always says no and so trains its reader
-    # to ignore it. Strictly worse than having no gate at all.
-    if proc.returncode != 0 and not codes and not counts:
-        return {
-            "report": str(report),
-            "status": "error",
-            "exit_code": proc.returncode,
-            "detail": (out.strip() or "validator exited non-zero with no diagnostic output")[:800],
-        }
+    # One reading of the validator: only its own summary line is positive evidence. Without it (empty,
+    # garbage or a crashed CLI) this gate has no opinion, whatever the exit code says. Measured: dropping
+    # the `validate` subcommand gave exit 1, empty output and a confident "FAIL", which trains readers
+    # to ignore the gate.
+    if not counts:
+        return unestablished(out.strip() or "validator produced no usable output", exit_code=proc.returncode)
+    # A schema gap alone is a coverage hole, never a pass; a known defect still outranks it.
+    if proc.returncode != 0 and not defects:
+        return unestablished(SCHEMA_GAP_DETAIL if gap else out.strip(), exit_code=proc.returncode)
+    if proc.returncode == 0 and gap:
+        return unestablished(SCHEMA_GAP_DETAIL, exit_code=0, codes=codes, schema_unreachable=True)
 
     entry = {
         "report": str(report),
         "status": "invalid" if proc.returncode != 0 else "valid",
         "exit_code": proc.returncode,
         "codes": codes,
-        "errors": int(counts.group(1)) if counts else None,
-        "warnings": int(counts.group(2)) if counts else None,
+        "errors": int(counts.group(1)),
+        "warnings": int(counts.group(2)),
     }
     if proc.returncode != 0:
-        # Keep the validator's own words - a paraphrase of a schema error is a liability.
-        entry["detail"] = "; ".join(ln.strip() for ln in out.splitlines() if "ERROR" in ln)[:800]
-    if SCHEMA_UNREACHABLE in codes:
-        # Exit 0 with this code means the schema layer was skipped, so nothing was fully checked. A
-        # real defect (exit != 0) keeps `invalid`; the gap is disclosed beside it, never instead of it.
-        entry["schema_unreachable"] = True
-        if proc.returncode == 0:
-            entry["status"] = "error"
-            entry["detail"] = SCHEMA_GAP_DETAIL
-        else:
-            entry["detail"] = f"{entry['detail']}; {SCHEMA_GAP_DETAIL}" if entry["detail"] else SCHEMA_GAP_DETAIL
+        # Keep the validator's own words - a paraphrase of a schema error is a liability. The gap is
+        # disclosed beside the defect, never instead of it.
+        detail = "; ".join(ln.strip() for ln in out.splitlines() if "ERROR" in ln)[:800]
+        entry["detail"] = f"{detail}; {SCHEMA_GAP_DETAIL}" if gap else detail
+        entry["schema_unreachable"] = gap
     return entry
 
 
-def scan(root: Path, cli_path: str | None = None) -> dict:
+def scan(root: Path, cli_path: str | None = None, report_free: bool = False) -> dict:
     """Validate every shipping report under `root`.
 
-    `SKIPPED` (never `INVALID`) when the CLI is absent: validation was not established.
+    `SKIPPED` (never `INVALID`) when the CLI is absent or no report was found: validation was not
+    established. Empty discovery is waived only when the caller established report-free scope.
     """
     cli = find_cli(cli_path)
     reports = find_reports(root)
-    if cli is None:
-        return {
-            "status": "SKIPPED",
-            "reason": f"{CLI} not found on PATH (npm i -g {CLI_PKG})",
-            "reports_scanned": 0,
-            "reports_invalid": 0,
-            "findings": [],
-        }
+    if not reports and report_free:
+        return {"status": "OK", "reports_scanned": 0, "reports_invalid": 0, "findings": [], "report_free": True}
+    reason = None
+    if not reports:
+        reason = "no shipping report found to validate"
+    elif cli is None:
+        reason = f"{CLI} not found on PATH (npm i -g {CLI_PKG})"
+    if reason:
+        return {"status": "SKIPPED", "reason": reason, "reports_scanned": 0, "reports_invalid": 0, "findings": []}
     findings = [validate_one(r, cli) for r in reports]
     invalid = [f for f in findings if f["status"] == "invalid"]
     errored = [f for f in findings if f["status"] == "error"]
