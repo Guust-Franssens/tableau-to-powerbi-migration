@@ -264,7 +264,7 @@ On pull requests `.github/workflows/checks.yml` runs the Linux suite as `-n auto
 `uv run pytest -q`.
 
 Measured on the hosted runners (issue #926, identical source, three runs): the pull-request `checks` job took 6:43, 9:42 and 6:12, against 14:56, 19:36 and 16:15 for the serial
-suite. The per-test outcome sets were identical (9,419 node ids, 182 skips in both). The only
+suite. The per-test outcome sets were identical (9,624 node ids, 182 skips in both). The only
 difference was a browser test failing in the uninstrumented serial baseline job.
 
 Gates that make this safe:
