@@ -3101,8 +3101,12 @@ class _PinnedSnapshot:
     target_tuple: tuple[str, ...]
     handoff: roles.CurrentWorkingSourceDataHandoff
     policy: roles.BriefPolicy
-    approved_finding_ids: frozenset[str]
-    approval: tuple[Path, str] | None = None
+    approval: tuple[Path, str, frozenset[str]] | None = None
+
+    @property
+    def approved_finding_ids(self) -> frozenset[str]:
+        """Finding ids named by the pinned approval record, if any."""
+        return self.approval[2] if self.approval else frozenset()
 
 
 def _completion_row(check_id: str, stage: str, code: str, status: str = STATUS_NOT_CHECKED) -> dict[str, Any]:
@@ -3396,8 +3400,9 @@ def _completion_inputs(  # pylint: disable=too-many-return-statements,too-many-l
         target_tuple,
         handoff,
         policy,
-        approved_finding_ids,
-        (approval_path, json.dumps(record, sort_keys=True)) if approval_path is not None else None,
+        (approval_path, json.dumps(record, sort_keys=True), approved_finding_ids)
+        if approval_path is not None
+        else None,
     )
     checks = [_completion_row("iteration-history", "HISTORY", f"current_final_v{version}", STATUS_PASS)]
     check = _current_source_data(snapshot, target, _data_observations(chain[-1].payload["generated"])["status"])
@@ -3555,16 +3560,6 @@ def _same_snapshot(snapshot: _PinnedSnapshot, target: Path) -> dict[str, Any]:
     for checked in (_working_namespace(snapshot, target), _import_model_class(target, snapshot.handoff.model_path)):
         if checked["status"] != STATUS_PASS:
             return _completion_row("current-snapshot", checked["stage"], checked["code"])
-    if snapshot.approval is not None:
-        try:
-            unchanged = (
-                json.dumps(iteration_receipt.read_strict_json(snapshot.approval[0]), sort_keys=True)
-                == (snapshot.approval[1])
-            )
-        except (OSError, RuntimeError, ValueError, iteration_receipt.ReceiptError):
-            unchanged = False
-        if not unchanged:
-            return _completion_row("current-snapshot", "APPROVAL", "approval_record_changed")
     return _completion_row("current-snapshot", "SNAPSHOT", "same_caller_pinned_snapshot", STATUS_PASS)
 
 
@@ -3896,6 +3891,19 @@ def run_all(  # pylint: disable=too-many-branches,too-many-arguments,too-many-po
     return _finalize(target, checks, exemptions, scope=scope, discovery=snapshot is None)
 
 
+def _approval_unchanged(snapshot: _PinnedSnapshot, current: dict[str, Any]) -> dict[str, Any]:
+    """Last terminal reread: a revoked or altered approval record turns a passing snapshot into a refusal."""
+    if current["status"] != STATUS_PASS or snapshot.approval is None:
+        return current
+    try:
+        record = iteration_receipt.read_strict_json(snapshot.approval[0])
+        if json.dumps(record, sort_keys=True) == snapshot.approval[1]:
+            return current
+    except (OSError, RuntimeError, ValueError, iteration_receipt.ReceiptError):
+        pass
+    return _completion_row("current-snapshot", "APPROVAL", "approval_record_changed")
+
+
 def _finish_completion(target: Path, snapshot: _PinnedSnapshot | None, checks: list[dict[str, Any]]) -> None:
     """Finish the one public fold only after all ordinary gates and the same-snapshot rereads."""
     if snapshot is None:
@@ -3905,7 +3913,7 @@ def _finish_completion(target: Path, snapshot: _PinnedSnapshot | None, checks: l
         )
         return
     checks.extend(_receipt_obligations(snapshot))
-    current = _same_snapshot(snapshot, target)
+    current = _approval_unchanged(snapshot, _same_snapshot(snapshot, target))
     checks.append(current)
     numeric = _numeric_check(
         snapshot.policy, None if current["status"] == STATUS_PASS else "current_numeric_authority_unestablished"
