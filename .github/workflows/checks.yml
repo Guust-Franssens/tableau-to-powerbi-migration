@@ -210,24 +210,3 @@ jobs:
 
       - name: Tests (package descriptor transactions and data-access generations)
         run: uv run pytest -q tests\test_package_transactions.py tests\test_package_data_access_swap.py --basetemp _package_tx_tests
-
-  # TEMPORARY hosted experiment for #926 (removed before merge): parallel vs serial evidence.
-  exp-parallel:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '9.0.x'
-      - run: uv sync --all-extras
-      - run: uv run playwright install --with-deps chromium
-      - name: Parallel (4 workers)
-        run: |
-          T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q -n auto --dist loadfile > par.txt 2>&1 || echo "EXIT=$?"
-          grep -n -B2 -A12 -E "UNEXPECTED|MISMATCH|ENGINE-DEP|^FAILED|^ERROR" par.txt | head -n 80; tail -n 3 par.txt
-        shell: bash
-      - name: Timing controls (serial)
-        run: T2P_REQUIRE_BROWSER_TESTS=1 T2P_ENGINE_TESTS_NOT_CHECKED_REASON=covered-by-pinned-engine-integration-job uv run pytest -q -m timing
