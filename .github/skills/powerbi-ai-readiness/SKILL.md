@@ -238,8 +238,8 @@ from pathlib import Path
 def replace_exact(path, old, new):
     p = Path(path)
     text = p.read_bytes().decode("utf-8")
-    if text.count(old) != 1:
-        raise SystemExit(f"{p}: expected exactly one match, found {text.count(old)}; nothing written")
+    if (first := text.find(old)) < 0 or first != text.rfind(old):
+        raise SystemExit(f"{p}: expected exactly one match; nothing written")
     p.write_bytes(text.replace(old, new).encode("utf-8"))
 
 
