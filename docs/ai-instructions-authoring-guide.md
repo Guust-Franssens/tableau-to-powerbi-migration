@@ -19,6 +19,5 @@ The skill covers:
 3. The cache-first, no-refresh descriptions workflow and the commands (`set_ai_instructions.py`,
    `check_ai_readiness.py`).
 4. **How to write them:** principles, the section template, patterns that work, anti-patterns, sources.
-5. Evidence and limits — ✅ survives publish byte-for-byte, ⚠️ "Copilot obeys it" unproven, ❌ gated by
-   `qnaEnabled` plus a post-deploy refresh.
+5. Evidence and limits: "Copilot obeys it" unproven, gated by `qnaEnabled` plus a post-deploy refresh.
 6. Migration-produced idioms an agent will mishandle, with a per-source-tool row.

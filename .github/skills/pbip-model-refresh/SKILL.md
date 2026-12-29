@@ -312,7 +312,9 @@ Desktop **discards `cache.abf` when the model definition is newer than the cache
 `definition/*.tmdl` opened `NO_DATA` with a cache present). So:
 
 > make **all** TMDL edits, **load them into Desktop** (reload a clean Desktop, or close it by PID and
-> reopen), then refresh, then save.
+> reopen), then refresh, then save. A metadata-only description pass
+> ([`powerbi-ai-readiness`](../powerbi-ai-readiness/SKILL.md#descriptions-cache-first-no-refresh)) is
+> the exception: it does not by itself require or trigger a refresh or save.
 
 For an operator, [one step](#one-step-open-refresh-save-close-863) does the reopen, refresh and save
 in one command. It opens a fresh Desktop on the current disk definition, so finish all edits first.

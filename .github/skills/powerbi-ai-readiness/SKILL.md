@@ -29,15 +29,18 @@ it clears the ownership evidence.
 
 - **Ownership.** A non-empty value without a valid marker is unowned: **refuse**. Only an operator's
   explicit `--adopt-existing <sha256>` may adopt text equal to the stripped markdown and the pin; an
-  agent never adopts or replaces unowned text. The marker is the SHA-256 of the exact decoded string;
-  missing, duplicate, malformed or mismatching markers refuse, as does a marker with no
-  `CustomInstructions` member. Empty text is never an AI-ready stamp.
+  agent never adopts or replaces unowned text. The marker is the SHA-256 of the exact decoded string.
+  An absent or empty value can be stamped first time; a non-empty value with a missing, duplicate,
+  malformed or mismatching marker refuses, as does a marker with no `CustomInstructions` member.
+  Empty text is never an AI-ready stamp.
 - **Preservation.** Every byte outside the instruction value, marker, needed `ref cultureInfo` and qna
   member is kept (key order, escaping, whitespace, LF/CRLF, `///`). BOMs, invalid UTF-8, malformed JSON
   and duplicate keys refuse. Markdown is normalized to LF and stripped; nothing else is.
 - **Write safety.** All targets are validated first, staged, atomically replaced (culture, model
   reference, pbism) and restored on a caught failure. This is **not** a transaction: power loss,
-  concurrent writers and persistent rollback failures are not covered. One writer, closed Desktop.
+  concurrent writers and persistent rollback failures are not covered; a rollback failure is a hard
+  refusal needing recovery. One writer, closed Desktop. Missing/unreadable pbism or model,
+  translations-only culture and unsafe culture ids refuse before writes.
 - **Hard gates.** Non-empty, at most 10,000 decoded chars, no unresolved explicitly marked
   table/field references (qualified pairs must resolve), valid JSON, `qnaEnabled` true. Style and the
   4,000-char lint are advisory. This checks explicit names, not whether the prose is right.
@@ -84,7 +87,8 @@ work: **stop**.
    (`EVALUATE VALUES('Table'[Col])`) and draft descriptions: business meaning, then unit/grain, then the
    enum domain, e.g. `Latest recorded Body Mass Index (kg/m²), as of the most recent date.` Never invent
    a domain. Close only a clean Desktop you own.
-2. **Author offline.** `connection_operations` **ConnectFolder** on the `definition` folder loads the
+2. **Author offline.** Capture the exact context (the object's current `///`/declaration lines in the
+   working file) first. `connection_operations` **ConnectFolder** on the `definition` folder loads the
    model with no Desktop. Set each table, column or measure `description` with the matching `Update`
    in one pass. This changes **memory only** (Modeling MCP 1.0.0: a reconnect returned the original).
    `ExportToTmdlFolder` to a **fresh private staging folder**, never the working definition: it
@@ -94,7 +98,7 @@ work: **stop**.
    bytes; refuse if the target context changed. No blanket copy, no fallback. On a bundle, replay via
    the wrapper above with `--targets` the edited tables.
 4. **Verify without refreshing.** Reopen, check metadata and cached rows, run `check_ai_readiness.py`.
-   No automatic Save or Refresh to repair missing rows or stale evidence, and no change to recorded
+   Never Save or Refresh during verification, and no automatic one to repair missing rows or stale evidence, and no change to recorded
    source evidence: a read is not fresh-data proof, and the refresh/persistence gates elsewhere stand.
 
 Limits: current on-disk input, one writer, no interception of an agent's raw MCP calls. Local metadata
@@ -103,7 +107,7 @@ work, separate from service-side post-deployment requirements.
 ## 4. Writing good AI instructions
 
 A writing task, not engineering: ground every line in the real model (TMDL, extracted data, verified
-totals). Aim for ~1-3 KB (warn above 4,000 chars, fail at 10,000) and say nothing the schema already
+totals). Aim for ~1-3 KB (warn above 4,000 chars, fail above 10,000) and say nothing the schema already
 shows. Resolve ambiguity: map fuzzy terms to specific measures, state the default table/filter/period,
 tell the agent to prefer the model's measures over implicit `SUM`/`AVERAGE`. Add a "For Copilot"
 section for style (data agents use only the DAX guidance). Instructions are the only free-text lever
