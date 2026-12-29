@@ -71,5 +71,6 @@ Give V the limitations the human approved, in the brief or later. That is the on
 - Hold the caller's exact 64-hex H unchanged. V signs off the same H and shipped bytes.
 - Only `python scripts\check_unit.py <package> --scope all --receipt-sha256 <H>` establishes COMPLETE.
 - `numeric_obligation` other than an independently verified `none` and missing Power BI plus Tableau numbers: report `CANNOT_ESTABLISH(NUMERIC): Phase-2 COMPLETE was not established.`
+- When open findings were human-accepted, pass the human's external approval record to both `check_unit.py` and `promote_unit.py` as `--approval-record` (contract: `scripts/README.md`); without it no open finding is approved.
 - Promote with `scripts\promote_unit.py` and the identical H. A forced promotion reads `PROMOTED unchecked; Phase-2 COMPLETE was not established.`
 - Return counts, page scores, findings, proposed limitations awaiting the human, current limitations, unverified scope and combined cost (multi-unit runs: one combined cost). End with a verdict and the next owner.
