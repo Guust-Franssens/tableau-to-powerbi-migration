@@ -337,9 +337,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point. Exit 0 RESOLVED, 1 ABSENT, 2 AMBIGUOUS."""
+    """CLI entry point. Exit 0 RESOLVED, 1 ABSENT, 2 AMBIGUOUS, 3 structure evidence missing, refused."""
     args = _build_parser().parse_args(argv)
     raw = load_raw(args.raw)
+    if not isinstance((raw["structure"] or {}).get("workbooks"), list):
+        print("REFUSED: no embedded-datasource structure (catalogue-only or failed GraphQL); run the full assessment.")
+        return 3
     resolution = resolve(raw, args.name, args.cls)
     print(_render(resolution))
     if args.json:

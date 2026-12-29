@@ -193,7 +193,11 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
     for command, help_text in (
         ("doctor", "Read-only plain preflight and configuration presence; no login or run."),
-        ("start", "Attempt one exact live Tableau project; assessment remains site-wide."),
+        (
+            "start",
+            "Attempt one exact live Tableau project; assessment is catalogue-only "
+            "(identities and dependencies; usage, IAM and scoring unmeasured, not zero).",
+        ),
         ("assess", "Assess one Tableau site and write offline HTML; no harvest, capture, or conversion."),
         ("status", "Read-only inventory for one absolute run: units, path budget and the owner's next command."),
         ("units", "Read-only unit-ID lookup across one runs root; no allocation, rename or refresh."),
