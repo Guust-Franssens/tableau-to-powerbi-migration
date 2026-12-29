@@ -1470,7 +1470,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--approval-record requires --receipt-sha256")
     if args.approval_record is not None:
         args.approval_record = args.approval_record.expanduser().absolute()
-        out = args.json_path
+        out = args.json_path and args.json_path.resolve()
         if out and out.exists() and args.approval_record.exists() and out.samefile(args.approval_record):
             parser.error("--json must not overwrite the --approval-record input")
     # Copy planning uses resolved paths; the public checker must still classify the original

@@ -4403,8 +4403,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.scope != SCOPE_ALL and (args.receipt_sha256 is not None or args.approval_record is not None):
         parser.error("completion authority options require --scope all")
     # An existing approval record is never an output target; any spelling of its path is caught by samefile.
-    record = args.approval_record and args.approval_record.expanduser()
-    if record and args.json and record.exists() and args.json.exists() and args.json.samefile(record):
+    record = args.approval_record and args.approval_record.expanduser().resolve()
+    if (
+        record
+        and args.json
+        and record.exists()
+        and args.json.resolve().exists()
+        and args.json.resolve().samefile(record)
+    ):
         parser.error("--json must not overwrite the --approval-record input")
 
     # ⚠️ Classification precedes the directory pre-check, which FOLLOWS: `is_dir()` dereferences a
