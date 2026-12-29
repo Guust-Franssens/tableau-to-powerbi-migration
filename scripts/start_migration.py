@@ -932,7 +932,7 @@ def main(
 
             import assessment_report  # pylint: disable=import-outside-toplevel
 
-            state = assessment_report.evidence_state(assessment)
+            state = assessment_report.evidence_state(assessment, html_requested=False)
             assessment_observation.update(
                 admin_insights=state["admin_insights"],
                 admin_insights_reason=state["admin_insights_reason"],
@@ -985,7 +985,7 @@ def main(
                     finish(result, 4, "FAILED")
                     return finalize_assessment(1, "report_publication_failed")
             try:
-                final_state = assessment_report.evidence_state(assessment)
+                final_state = assessment_report.evidence_state(assessment, html_requested=args.html)
                 assessment_observation.update(
                     admin_insights=final_state["admin_insights"],
                     admin_insights_reason=final_state["admin_insights_reason"],

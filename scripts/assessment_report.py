@@ -1,5 +1,5 @@
 """
-purpose: validate assessment evidence and publish one deterministic offline HTML inventory.
+purpose: validate assessment evidence for the workspace and optional offline HTML inventory.
 usage:   python -B scripts/assessment_report.py --run <assessment-run>
 """
 
@@ -11,6 +11,7 @@ import html
 from html.parser import HTMLParser
 import logging
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -206,12 +207,12 @@ def _collector(raw: bytes | None, *, degraded_primary: bool) -> dict[str, Any]: 
     }:
         raise EvidenceError("admin_insights_unrecognized")
     outcome, reason = value.get("outcome"), value.get("reason")
-    if outcome not in {"available", "unavailable", "cannot_establish"}:
+    if not isinstance(outcome, str) or outcome not in {"available", "unavailable", "cannot_establish"}:
         raise EvidenceError("admin_insights_unrecognized")
     if outcome == "available":
         if reason is not None:
             raise EvidenceError("admin_insights_unrecognized")
-    elif reason not in COLLECTOR_REASONS or COLLECTOR_OUTCOMES.get(reason) != outcome:
+    elif not isinstance(reason, str) or reason not in COLLECTOR_REASONS or COLLECTOR_OUTCOMES.get(reason) != outcome:
         raise EvidenceError("admin_insights_unrecognized")
     if value.get("schema") != "admin-insights-aggregate/1" or not isinstance(value.get("rows"), list):
         raise EvidenceError("admin_insights_unrecognized")
@@ -301,6 +302,10 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         or assessment["degraded"] != summary["degraded"]
         or not isinstance(assessment.get("listing_errors"), list)
         or not isinstance(assessment.get("iam_hard_cases"), list)
+        or any(
+            not isinstance(row, dict) or not isinstance(row.get("case") or row.get("kind") or "", str)
+            for row in assessment["iam_hard_cases"]
+        )
         or not isinstance(assessment.get("datasource_hazards"), dict)
     ):
         raise EvidenceError("assessment_unrecognized")
@@ -309,17 +314,21 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         raise EvidenceError("assessment_unrecognized")
     if any(
         not isinstance(row["luid"], str)
+        or not row["luid"]
         or not isinstance(row["name"], str)
         or not isinstance(row["rank"], int)
         or isinstance(row["rank"], bool)
         or not isinstance(row["cumulative_share"], (int, float))
         or isinstance(row["cumulative_share"], bool)
+        or not 0 <= row["cumulative_share"] <= 1
         or not isinstance(row["tier"], str)
         or not isinstance(row["tier_reason"], str)
         or not isinstance(row["complexity"], (int, float))
         or isinstance(row["complexity"], bool)
+        or not 0 <= row["complexity"] < math.inf
         or not isinstance(row["views_lifetime"], int)
         or isinstance(row["views_lifetime"], bool)
+        or row["views_lifetime"] < 0
         for row in workbooks
     ):
         raise EvidenceError("assessment_unrecognized")
@@ -363,7 +372,7 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
     }
 
 
-def evidence_state(directory: Path | str) -> dict[str, Any]:
+def evidence_state(directory: Path | str, *, workspace: bool = False, html_requested: bool = True) -> dict[str, Any]:
     """Shared fixed-vocabulary assessment/admin/report state used by front door and status."""
     root = Path(directory)
     try:
@@ -380,7 +389,25 @@ def evidence_state(directory: Path | str) -> dict[str, Any]:
             "report_reason": "not_judged",
         }
     collector = evidence["collector"]
-    report_path = root / "assessment-report.html"
+    report, report_reason = (
+        _report_state(root / "assessment-report.html", evidence["evidence_sha256"])
+        if html_requested
+        else ("not_requested", "not_requested")
+    )
+    assessment_reason = "lineage_incomplete" if evidence["survey_data"].get("unresolved_dependencies") else None
+    return {
+        "assessment": "degraded_primary" if evidence["degraded_primary"] else "established",
+        "assessment_reason": "degraded_primary" if evidence["degraded_primary"] else assessment_reason,
+        "admin_insights": collector["outcome"],
+        "admin_insights_reason": collector["reason"],
+        "report": report,
+        "report_reason": report_reason,
+        "evidence_sha256": evidence["evidence_sha256"],
+        **({"planning": _planning(evidence)} if workspace else {}),
+    }
+
+
+def _report_state(report_path: Path, digest: str) -> tuple[str, str | None]:
     try:
         report_bytes = report_path.read_bytes()
     except FileNotFoundError:
@@ -395,22 +422,9 @@ def evidence_state(directory: Path | str) -> dict[str, Any]:
             parser.feed(report_bytes.decode("utf-8"))
         except (UnicodeError, ValueError):
             parser.digest = None
-        report = "current" if parser.digest == evidence["evidence_sha256"] else "stale"
+        report = "current" if parser.digest == digest else "stale"
         report_reason = None if report == "current" else "report_stale"
-    if collector["outcome"] == "not_collected":
-        admin_state = "not_collected"
-    else:
-        admin_state = collector["outcome"]
-    assessment_reason = "lineage_incomplete" if evidence["survey_data"].get("unresolved_dependencies") else None
-    return {
-        "assessment": "degraded_primary" if evidence["degraded_primary"] else "established",
-        "assessment_reason": "degraded_primary" if evidence["degraded_primary"] else assessment_reason,
-        "admin_insights": admin_state,
-        "admin_insights_reason": collector["reason"],
-        "report": report,
-        "report_reason": report_reason,
-        "evidence_sha256": evidence["evidence_sha256"],
-    }
+    return report, report_reason
 
 
 def _esc(value: Any) -> str:
@@ -482,8 +496,8 @@ def _pareto_svg(rows: list[dict[str, Any]]) -> str:
     )
 
 
-def _permission_metric(db: dict[str, Any]) -> str:
-    """Render only an aggregate and fixed completeness state, never grant identities."""
+def _permissions(db: dict[str, Any]) -> tuple[str | int, str, str]:
+    """Only an aggregate and fixed completeness state, never grant identities."""
     permission_denied_listings = db.get("permission_denied_listings")
     permission_errors = any(
         row.get("severity") == "secondary"
@@ -498,6 +512,11 @@ def _permission_metric(db: dict[str, Any]) -> str:
         value, label, state = f"{db['permission_count']} observed", "permission entries (partial)", "partial"
     else:
         value, label, state = db["permission_count"], "permission entries", "ok"
+    return value, label, state
+
+
+def _permission_metric(db: dict[str, Any]) -> str:
+    value, label, state = _permissions(db)
     return (
         f'<div class="metric" data-metric="permission entries" data-completeness="{state}">'
         f"<b>{_esc(value)}</b><span>{_esc(label)}</span></div>"
@@ -527,7 +546,72 @@ def _table(headers: tuple[str, ...], rows: list[tuple[Any, ...]], *, table_id: s
     return f"<table{ident}><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
+    """Local display fields only. Never project whole source rows, account identities or URLs."""
+    db = evidence["database"]
+    collector = evidence["collector"]
+    books = db["workbooks"]  # Ordered by rank and LUID in the reader.
+    ids = {book["luid"] for book in books}
+    consumers: dict[str, set[str]] = {row["luid"]: set() for row in db["datasources"] if row["luid"]}
+    unresolved = 0
+    for row in db["dependencies"]:
+        workbook, source = row["workbook_luid"], row["datasource_luid"]
+        if workbook in ids and source in consumers:
+            consumers[source].add(workbook)
+        else:
+            unresolved += 1
+    available = collector["outcome"] == "available"
+    fields = (
+        "luid",
+        "name",
+        "project",
+        "project_luid",
+        "rank",
+        "views_lifetime",
+        "cumulative_share",
+        "tier",
+        "tier_reason",
+        "complexity",
+        "complexity_understated",
+        "sheets",
+        "dashboards",
+        "calcs",
+        "lods",
+        "table_calcs",
+        "subscriptions",
+        "alerts",
+        "custom_views",
+    )
+    return {
+        "assessed_at": db["run"]["assessed_at"],
+        "degraded": bool(db["run"]["degraded"]),
+        "projects": len(db["projects"]),
+        "published_views": len(db["views"]),
+        "workbooks": [{key: row[key] for key in fields} for row in books],
+        "coverage": {
+            str(target): next((row["rank"] for row in books if row["cumulative_share"] >= target / 100), None)
+            for target in (80, 99)
+        },
+        "sparse": sum(row["views_lifetime"] for row in books) < max(10, len(books)),
+        "datasources": [
+            {"luid": row["luid"], "name": row["name"], "consumers": sorted(consumers.get(row["luid"], ()))}
+            for row in db["datasources"]
+        ],
+        "unresolved": unresolved,
+        "events": sum(row["events"] for row in collector["rows"]) if available else None,
+        "window": collector["window"],
+        "unmapped": collector["unmapped_events"] if available else None,
+        "permissions": _permissions(db),
+        "locked_projects": [p["name"] for p in db["projects"] if p["content_permissions"] == "Locked"],
+        "iam_cases": [
+            row.get("case") or row.get("kind") or "recorded IAM decision"
+            for row in evidence["assessment"]["iam_hard_cases"]
+        ],
+    }
+
+
 def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-locals,too-many-statements
+    planning = _planning(evidence)
     assessment = evidence["assessment"]
     db = evidence["database"]
     collector = evidence["collector"]
@@ -535,7 +619,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
     status = "partial" if degraded else "ok"
     reason = "degraded_primary" if degraded else None
     survey = evidence["survey"]
-    workbooks = sorted(db["workbooks"], key=lambda row: (row["rank"] is None, row["rank"] or 0, row["luid"] or ""))
+    workbooks = planning["workbooks"]
     views = db["views"]
     sources = db["datasources"]
     projects = db["projects"]
@@ -562,9 +646,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         )
     elif assessment["degraded"]:
         section1 += "<p>Secondary listing degradation was recorded; primary inventory is established.</p>"
-    ranks = [(int(row["rank"]), float(row["cumulative_share"])) for row in workbooks]
-    cut80 = next((rank for rank, share in ranks if share >= 0.8), None)
-    cut99 = next((rank for rank, share in ranks if share >= 0.99), None)
+    cut80, cut99 = planning["coverage"]["80"], planning["coverage"]["99"]
     tiers: dict[str, int] = {}
     for row in workbooks:
         tiers[str(row.get("tier") or "unknown")] = tiers.get(str(row.get("tier") or "unknown"), 0) + 1
@@ -594,7 +676,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
     )
     admin_state = collector["outcome"]
     admin_reason = collector["reason"]
-    event_total = sum(row["events"] for row in collector["rows"])
+    event_total = planning["events"]
     section3_state = {
         "available": "ok",
         "unavailable": "unavailable",
@@ -636,17 +718,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
     else:
         section3 += f"</div><p>Admin Insights {_esc(admin_state)}: {_esc(admin_reason)}.</p>"
 
-    wb_ids = {row["luid"] for row in workbooks}
-    ds_ids = {row["luid"] for row in sources}
-    edges = {
-        (row["workbook_luid"], row["datasource_luid"])
-        for row in db["dependencies"]
-        if row.get("workbook_luid") and row.get("datasource_luid")
-    }
-    edges = {(wb, ds) for wb, ds in edges if wb in wb_ids and ds in ds_ids}
-    consumers: dict[str, set[str]] = {ds: set() for ds in ds_ids}
-    for workbook_luid, datasource_luid in edges:
-        consumers[datasource_luid].add(workbook_luid)
+    consumers = {row["luid"]: row["consumers"] for row in planning["datasources"]}
 
     # Admin Insights, Samples and External Assets Default Project are platform content only when
     # they are in the top-level project tree. An ordinary "default" project is not filtered.
@@ -681,11 +753,11 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
     )
     section4 = (
         '<div class="metrics">'
-        + _metric("dependency-edges", len(edges), "resolved workbook-datasource edges")
+        + _metric("dependency-edges", sum(map(len, consumers.values())), "resolved workbook-datasource edges")
         + _metric("datasource-denominator", len(sources), "published datasources")
         + _metric(
             "unresolved-identities",
-            sum(not row.get("workbook_luid") or not row.get("datasource_luid") for row in db["dependencies"]),
+            planning["unresolved"],
             "dependency rows with an unresolved identity",
         )
         + _metric(
@@ -746,11 +818,8 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         + _table(("Workbook", "Lifetime views", "Complexity", "Understated"), scatter)
     )
     section6 = "<p>Proposed migration waves are not delivered. No grouping or wave rules are inferred.</p>"
-    locked = [p.get("name") for p in projects if p.get("content_permissions") == "Locked"]
-    hard_cases = [
-        str(row.get("case") or row.get("kind") or "recorded IAM decision")
-        for row in assessment.get("iam_hard_cases", [])
-    ]
+    locked = planning["locked_projects"]
+    hard_cases = planning["iam_cases"]
     section7 = (
         "<p>Observed decision categories only; no permission mapping is provided.</p>"
         + _table(("IAM hard case",), [(value,) for value in sorted(hard_cases)])

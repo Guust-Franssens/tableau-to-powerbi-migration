@@ -1124,6 +1124,10 @@ Select the actual existing local run; there is no latest-run search or allocatio
 of the read-only entrypoint**, not an optional optimization: without Python's startup flag, imports
 may create `.pyc` files outside the selected run before script-level controls can take effect.
 
+The [Migration workspace](../.github/extensions/t2p-run-overview/README.md) adds `--workspace` to
+`--json` for private planning fields or recorded review summaries on associated packages. Keep
+this output local. A stored review is not a fresh sign-off, even when artifact bytes still match.
+
 The reader rejects UNC/device/network spellings lexically before filesystem access, checks local
 ancestors and entries without following reparse points (including Windows junctions), and never
 reads below a rejected boundary. It reuses `work_dirs.check_run_location` and

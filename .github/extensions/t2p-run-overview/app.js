@@ -1,10 +1,15 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
+import { recordedCost, selectBooks } from "./workspace.mjs";
+
 const key = new URLSearchParams(location.search).get("k") ?? "";
 const root = document.getElementById("root");
 const runInput = document.getElementById("run");
 const picker = document.getElementById("picker");
 const STAGES = ["not_started", "reported", "converted", "packaged"];
 const filters = { q: "", stage: "", kind: "" };
+const emptyPlan = { q: "", project: "", source: "", min: "", max: "", tier: "", coverage: "" };
+const planFilters = { ...emptyPlan };
+let cost = null;
 let current = null;
 let selected = null;
 let showProblems = false;
@@ -45,6 +50,12 @@ function scopeText(env) {
 
 function statusStrip(snap) {
     const env = snap.envelope;
+    if (snap.mode === "assessment") {
+        const a = env.assessment;
+        return h("div", { class: "strip" }, chip(`Assessment: ${label(a.assessment)}`),
+            chip(`Admin Insights: ${label(a.admin_insights)}`), chip(`HTML: ${label(a.report)}`),
+            h("span", { class: "muted" }, env.planning?.assessed_at ?? ""));
+    }
     return h("div", { class: "strip" },
         chip(`Recorded: ${label(env.run_recorded_status)}`),
         chip(scopeText(env)),
@@ -69,7 +80,142 @@ function stageBar(units) {
 function nextAction(env) {
     const na = env.next_action;
     if (!na?.headline) return null;
-    return h("div", { class: "next" }, h("span", { class: "tag" }, "Next"), h("span", {}, na.headline), na.gate ? chip(`gate: ${na.gate}`) : null);
+    return h("div", { class: "next" }, h("span", { class: "tag" }, "Next"), h("span", {}, na.headline),
+        na.gate ? chip(label(na.gate)) : null, na.owner ? chip(na.owner) : null,
+        na.affected_units?.length ? h("details", {}, h("summary", {}, `Affected units (${na.affected_units.length})`),
+            na.affected_units.join(", ")) : null);
+}
+
+function assessmentView(env) {
+    const plan = env.planning;
+    if (!plan) return banner("warn", "Assessment inventory unavailable.", label(env.assessment.assessment_reason));
+    const books = plan.workbooks;
+    const incomplete = env.assessment.assessment === "degraded_primary";
+    const sources = plan.datasources.filter(s => s.consumers.length).sort((a, b) => b.consumers.length - a.consumers.length);
+    const projects = new Map(books.filter(b => b.project_luid).map(b => [b.project_luid, b.project]));
+    const tiers = new Map();
+    for (const b of books) if (b.tier) tiers.set(b.tier, (tiers.get(b.tier) ?? 0) + 1);
+    const cards = [["Workbooks", books.length], ["Published views", plan.published_views],
+        ["Data sources", plan.datasources.length], ["Projects", plan.projects]];
+    const controls = h("div", { class: "filters" });
+    const list = h("div", { class: "books" });
+    const count = h("p", { class: "muted" });
+    const buttons = [];
+    const maxViews = books.reduce((max, b) => Math.max(max, b.views_lifetime), 1);
+    const providers = new Map();
+    for (const s of sources) for (const id of s.consumers) {
+        if (!providers.has(id)) providers.set(id, []);
+        providers.get(id).push(s.name);
+    }
+    function bookRow(b) {
+        const complexity = incomplete && b.complexity === 0 ? "unknown" : show(b.complexity);
+        return h("details", { class: "book" },
+            h("summary", {}, h("span", { class: "book-name" }, show(b.name), h("small", {}, b.project || "Project unknown")),
+                h("span", { class: "volume" }, `${b.views_lifetime.toLocaleString()} views`,
+                    h("meter", { min: 0, max: maxViews, value: b.views_lifetime, "aria-label": "Lifetime views" })),
+                h("span", {}, `Score ${complexity}${b.complexity_understated ? " *" : ""}`), chip(label(b.tier))),
+            h("p", {}, b.tier_reason),
+            b.complexity_understated ? banner("warn", "Complexity may be understated.", "Check published sources.") : null,
+            h("dl", {}, [
+                ["Workbook ID", b.luid], ["Sources", providers.get(b.luid)?.join(", ") || "No confirmed links"],
+                ["Cumulative usage", `${(100 * b.cumulative_share).toFixed(1)}% at rank ${b.rank}`],
+                ["Sheets / dashboards", `${show(b.sheets)} / ${show(b.dashboards)}`],
+                ["Calculations", `${show(b.calcs)} total · ${show(b.lods)} LOD · ${show(b.table_calcs)} table`],
+                ["Other signals", `${show(b.subscriptions)} subscriptions · ${show(b.alerts)} alerts · ${show(b.custom_views)} custom views`],
+            ].flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+    }
+    function redraw() {
+        for (const [button, field, value] of buttons) button.setAttribute("aria-pressed", String(planFilters[field] === value));
+        const { min, max } = planFilters;
+        const invalid = (min !== "" && max !== "" && Number(min) > Number(max)) || controls.querySelector(":invalid");
+        const shown = invalid ? [] : selectBooks(plan, planFilters);
+        count.textContent = invalid ? "Enter a valid complexity range." : `${shown.length} of ${books.length} observed workbooks · ranked by lifetime views`;
+        list.replaceChildren(...shown.map(bookRow));
+    }
+    function toggle(field, value, text, share = 0) {
+        const button = h("button", { type: "button", class: "slice", onclick: () => {
+            planFilters[field] = planFilters[field] === value ? "" : value;
+            redraw();
+        } }, text, share ? h("span", { class: "portion", style: `width:${100 * share}%` }) : null);
+        buttons.push([button, field, value]);
+        return button;
+    }
+    function control(field, title, options) {
+        const el = options ? h("select", {}, h("option", { value: "" }, title),
+            options.map(([value, text]) => h("option", { value }, text))) :
+            h("input", { type: field === "q" ? "search" : "number", placeholder: title, min: "0", step: "any" });
+        el.setAttribute("aria-label", title);
+        el.value = planFilters[field];
+        planFilters[field] = el.value;
+        el.addEventListener("input", () => { planFilters[field] = el.value; redraw(); });
+        return el;
+    }
+    if (!tiers.has(planFilters.tier)) planFilters.tier = "";
+    if (plan.sparse || incomplete || !plan.coverage[planFilters.coverage]) planFilters.coverage = "";
+    controls.append(control("q", "Search workbook, project or ID"),
+        control("project", "All projects", [...projects].map(([id, name]) => [id, `${name || "Unknown"} · ${id}`])),
+        control("source", "All data sources", sources.map(s => [s.luid, `${s.name} (${s.consumers.length}) · ${s.luid}`])),
+        control("min", "Min score"), control("max", "Max score"),
+        h("button", { type: "button", onclick: () => { Object.assign(planFilters, emptyPlan); render(); } }, "Reset"));
+    const usage = plan.sparse || incomplete ? banner("warn", "Usage is sparse or incomplete.", "Treat tiers as unproven; choose scope manually.") :
+        h("div", { class: "chips" }, h("strong", {}, "Lifetime usage"),
+            Object.entries(plan.coverage).map(([target, rank]) => rank == null ? null :
+                toggle("coverage", target, `Top ${rank} reach ${target}%`)));
+    const tierBar = h("div", { class: "chips" }, h("strong", {}, "Proposed tiers"),
+        [...tiers].map(([tier, n]) => toggle("tier", tier, `${label(tier)} · ${n}`, n / books.length)));
+    redraw();
+    return h("section", { class: "assessment" },
+        h("div", { class: "metrics" }, cards.map(([title, value]) =>
+            h("div", {}, h("strong", {}, value.toLocaleString()), title))),
+        plan.degraded ? banner("warn", "Partial listings.", "Counts reflect observations only. Missing data is not zero.") : null,
+        usage, tierBar, controls, count, list,
+        h("details", { class: "context" }, h("summary", {}, "Dependencies, activity & access"),
+            h("p", {}, `Partial lineage · ${plan.unresolved} unresolved records. Only confirmed IDs link workbooks. Missing links do not prove no use.`),
+            sources.map(s => h("p", {}, `${s.name} · ${s.consumers.length} linked · ${s.luid}`)),
+            h("p", {}, plan.events == null ? `Admin Insights: ${label(env.assessment.admin_insights_reason)}` :
+                `${plan.events} Admin Insights events · ${plan.window.first_day ?? "unknown"} to ${plan.window.last_day ?? "unknown"} · ${plan.unmapped} unmapped. Events are not people; collector not live-qualified.`),
+            h("p", {}, `${plan.permissions[0]} ${plan.permissions[1]}. No permission mapping.`),
+            h("p", {}, `Locked projects: ${plan.locked_projects.join(", ") || "none recorded"}. Access issues: ${plan.iam_cases.map(label).join(", ") || "none recorded"}.`)),
+        h("p", { class: "muted" }, "Estate totals stay fixed. Filters narrow the list only. * Score may be understated. A zero counter is not proof of disuse. Tiers do not approve retirement or migration."));
+}
+
+function reviewPanel(review) {
+    if (!review) return null;
+    if (review.state === "unassessable") return banner("warn", "Review evidence unavailable.", "Inspect the recorded receipt.");
+    return h("section", {}, h("h2", {}, `Recorded ${label(review.mode)} · ${review.iteration}`),
+        banner(review.revision === "matches" ? "" : "warn", `${label(review.state)} · revision ${label(review.revision)}`,
+            `${label(review.scope)}. Historical evidence, not current sign-off.`),
+        review.open_findings != null ? h("p", {}, `Open findings: ${review.open_findings}`) : null,
+        review.pages.map(page => h("details", {},
+            h("summary", {}, `Page ${page.ordinal} · ${label(page.whole_page_status)} · numeric: ${label(page.numeric_status)}`),
+            page.fidelity_score == null ? null : `Fidelity ${page.fidelity_score}/5 · `,
+            Object.entries(page.visual_counts).map(([k, n]) => `${label(k)}: ${n}`).join(" · "))));
+}
+
+function costPanel(runPath) {
+    const input = h("input", { type: "file", accept: ".json", "aria-label": "Local cost report JSON" });
+    const result = h("div", { role: "status" });
+    const display = () => {
+        result.textContent = !cost ? "No report selected." : cost.warning ||
+            `Run total (${cost.attribution}): ${cost.aiu} AIU · ${cost.calls} calls · ${cost.modelSeconds}s model time · ${cost.spanSeconds}s between first and last call.`;
+    };
+    input.addEventListener("change", async () => {
+        const file = input.files[0];
+        if (!file) return;
+        let next;
+        try {
+            next = recordedCost(JSON.parse(await file.text()), runPath);
+        } catch {
+            next = { warning: "Cannot read this JSON report." };
+        }
+        if (!input.isConnected || file !== input.files[0]) return;
+        cost = next;
+        display();
+    });
+    display();
+    return h("details", { class: "context" }, h("summary", {}, "Recorded cost & effort"),
+        h("p", {}, "Select a local migration_cost_report.py JSON export. Only this run is shown; nothing is uploaded."), input, result,
+        h("p", { class: "muted" }, "Snapshot, not live billing. Partial attribution omits descendants. Call span is not total migration time."));
 }
 
 function problemsPanel(env, p) {
@@ -88,7 +234,8 @@ function detail(env, u) {
     const pkg = u.package;
     const related = (env.findings ?? []).filter((f) => f.unit === u.unit || f.unit === u.name);
     const facts = [["Kind", label(u.kind)], ["Scope", label(u.scope)], ["Working copy", show(u.generated_working_copy)], ["Handover", show(u.handover)], ["Package", pkg ? "associated (inventory only)" : "none recorded"]];
-    if (pkg) facts.push(["Integrity", label(pkg.integrity_status)], ["Binding", label(pkg.binding_state)], ["Reference", label(pkg.reference?.status)]);
+    if (pkg) facts.push(["Integrity", label(pkg.integrity_status)], ["Binding", label(pkg.binding_state)], ["Reference", label(pkg.reference?.status)],
+        ["Model / report readiness", "Not established by packaging"], ["Current certification", show(u.current_certification)]);
     const na = env.next_action;
     const nextForUnit = na?.headline && (na.affected_units ?? []).some((a) => a === u.unit || a === u.name);
     return h("aside", { class: "drawer", "aria-label": "Unit details" },
@@ -98,9 +245,10 @@ function detail(env, u) {
         nextForUnit ? h("div", { class: "next" }, h("span", { class: "tag" }, "Next"), na.headline) : null,
         related.length ? h("ul", { class: "plain warnlist" }, related.map((f) => h("li", {}, `⚠ ${label(f.code)}: ${show(f.reason)}`))) : null,
         h("dl", {}, facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+        reviewPanel(env.reviews?.[pkg?.relative_path]),
         h("details", {}, h("summary", {}, "Evidence & sources"),
             h("ul", { class: "plain" }, (u.occurrences ?? []).map((o) => h("li", {}, `${show(o.source)}: ${label(o.status)}`)),
-                (pkg?.stored_readiness ?? []).map((r) => h("li", {}, `readiness (stored): ${typeof r === "string" ? r : JSON.stringify(r)}`)),
+                (pkg?.stored_readiness ?? []).map(r => h("li", {}, `${label(r.source)} (stored): ${label(r.last_observed?.status)} · ${r.last_observed?.checked_at ?? r.last_observed?.recorded_at ?? "time unknown"}`)),
                 pkg ? h("li", {}, h("code", {}, show(pkg.relative_path))) : null)));
 }
 
@@ -119,10 +267,10 @@ function unitList(env, units) {
             ? `${shown.length} of ${units.length} observed units · inventory total unknown`
             : `${shown.length} of ${units.length} units`;
         list.replaceChildren(...shown.map((u) => h("li", {}, h("button", { type: "button", class: "unit", "aria-pressed": String(selected === u), onclick: () => { selected = u; render(); } },
-            h("span", { class: "name" }, show(u.name ?? u.unit)), chip(label(u.kind)), chip(label(u.stage), `st-${STAGES.indexOf(u.stage)}`), u.package ? chip("package") : null))));
+            h("span", { class: "name" }, show(u.name ?? u.unit)), chip(label(u.kind)), chip(label(u.stage), `st-${STAGES.indexOf(u.stage)}`),
+            env.reviews?.[u.package?.relative_path] ? chip(`Review: ${label(env.reviews[u.package.relative_path].state)}`) : null))));
         if (!shown.length) list.append(h("li", { class: "muted" }, "No units match these filters."));
     };
-    filters.q = filters.q;
     redraw();
     return h("section", { class: "units-pane" }, h("div", { class: "row" }, search), h("div", { class: "chips" }, kinds.length > 1 ? kinds.map(kindBtn) : null), count, list);
 }
@@ -141,9 +289,16 @@ function render() {
     const out = [];
     if (view.notice) out.push(banner("warn", view.notice));
     if (snap.state === "partial") out.push(banner("warn", `⚠ Partial (exit ${snap.exitCode}).`, "Showing only what run_status could record."));
-    out.push(statusStrip(snap));
+    const p = problemList(env);
+    out.push(statusStrip(snap), nextAction(env));
+    if (p.count) {
+        out.push(h("button", { type: "button", class: "chip btn problems has", "aria-expanded": String(showProblems),
+            onclick: () => { showProblems = !showProblems; render(); } },
+            `⚠ ${p.count} recorded problem${p.count > 1 ? "s" : ""} · ${showProblems ? "Hide" : "Inspect"}`),
+            problemsPanel(env, p));
+    }
     if (snap.mode === "assessment") {
-        out.push(h("section", {}, h("h2", {}, "Assessment evidence"), h("ul", { class: "plain" }, Object.entries(env.assessment ?? {}).map(([k, v]) => h("li", {}, `${label(k)}: ${typeof v === "string" ? label(v) : JSON.stringify(v)}`)))));
+        out.push(assessmentView(env));
     } else if (snap.mode === "refused") {
         out.push(banner("warn", "No units available.", "run_status refused or could not assess this path."));
     } else if (!snap.counts.total) {
@@ -151,14 +306,11 @@ function render() {
             ? banner("warn", "No units observed.", "Inventory scope could not be established (unknown, not empty).")
             : banner("", "Inventory is empty.", "No units recorded (this is not the same as unknown)."));
     } else {
-        out.push(stageBar(env.units));
+        out.push(stageBar(env.units), h("div", {class: "muted"}, "Recorded artifacts only. Packaged does not mean validated or signed off."));
     }
-    const p = problemList(env);
-    out.push(h("button", { type: "button", class: `chip btn problems ${p.count ? "has" : ""}`, "aria-expanded": String(showProblems), onclick: () => { showProblems = !showProblems; render(); } }, p.count ? `⚠ ${p.count} recorded problem${p.count > 1 ? "s" : ""}` : "No recorded problems (not proof of health)"));
-    out.push(problemsPanel(env, p), nextAction(env));
     if (snap.mode === "migration" && snap.counts.total) {
         const body = h("div", { class: `split ${selected ? "has-detail" : ""}` }, unitList(env, env.units), selected ? detail(env, selected) : null);
-        out.push(body);
+        out.push(body, costPanel(view.run));
     }
     root.replaceChildren(...out.filter(Boolean));
 }
@@ -193,6 +345,9 @@ async function run(call) {
 document.getElementById("select").addEventListener("submit", (e) => {
     e.preventDefault();
     filters.q = filters.stage = filters.kind = "";
+    Object.assign(planFilters, emptyPlan);
+    showProblems = false;
+    cost = null;
     selected = null;
     current = { run: runInput.value, busy: true, snapshot: null };
     render();

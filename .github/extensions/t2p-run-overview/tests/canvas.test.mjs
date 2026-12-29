@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPanel } from "../server.mjs";
 import { readRun, summarize } from "../status.mjs";
+import { recordedCost, selectBooks } from "../workspace.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "t2p-canvas-")));
@@ -30,6 +31,45 @@ test("real CLI round trip on a synthetic run", async () => {
     assert.equal(snap.counts.total, 3);
     assert.ok(snap.state === "ok" || snap.state === "partial");
     assert.equal(snap.envelope.current_certification, "NOT_CHECKED");
+});
+
+test("assessment without HTML: reconciled planning data stays local and separate from migration counts", async () => {
+    const root = mkdtempSync(path.join(tmp, "plan-"));
+    const run = execFileSync(python, ["-B", path.join(here, "make_synthetic_run.py"), root, "--assessment"], { encoding: "utf8" }).trim();
+    const snap = summarize(await readRun(run));
+    assert.equal(snap.state, "ok");
+    assert.equal(snap.mode, "assessment");
+    assert.equal(snap.counts, null);
+    const plan = snap.envelope.planning;
+    assert.equal(snap.envelope.assessment.report, "not_requested");
+    assert.deepEqual(plan.coverage, {80: 2, 99: 5});
+    assert.deepEqual([plan.events, plan.unmapped, plan.published_views, plan.projects, plan.permissions[0]], [9, 1, 7, 2, 3]);
+    assert.deepEqual(plan.locked_projects, ["Customers"]);
+    assert.deepEqual(plan.datasources.filter(s => s.consumers.length).map(s => [s.name, s.consumers]), [["Shared", ["wb-1", "wb-2"]]]);
+    assert.equal(plan.unresolved, 1);
+    assert.equal(plan.workbooks[0].complexity_understated, 1);
+    assert.doesNotMatch(JSON.stringify(plan), /OWNER-MUST-NOT-RENDER|url-|item_luid/);
+    const filters = {q: "Customers", tier: "High", source: "ds-shared", min: "3", max: "", coverage: "80"};
+    assert.deepEqual(selectBooks(plan, filters).map(b => b.luid), ["wb-2"]);
+    assert.deepEqual(selectBooks(plan, {...filters, source: "unknown"}), []);
+    assert.deepEqual(selectBooks(plan, {...filters, tier: "Medium"}), []);
+    assert.deepEqual(selectBooks(plan, {...filters, project: "wrong"}), []);
+});
+
+test("only one exact, attributable exported run may supply combined cost", () => {
+    const run = "C:\\private\\001-estate";
+    const row = {
+        run_json: `${run}\\run.json`, polluted: false, shared_anchors: [], attribution_status: "partial",
+        incurred: {event_count: 3, total_nano_aiu: 1200000000, duration_ms: 9000, wall_span_ms: 16000},
+    };
+    const other = {...row, run_json: "C:\\other\\001-estate\\run.json"};
+    assert.deepEqual(recordedCost({units: [row, other]}, run), {
+        attribution: "partial", aiu: 1.2, calls: 3, modelSeconds: 9, spanSeconds: 16,
+    });
+    for (const units of [[other], [row, row], [{...row, polluted: true}], [{...row, shared_anchors: ["shared"]}],
+        [{...row, incurred: {...row.incurred, event_count: 0}}], [{...row, attribution_status: "unattributed"}]]) {
+        assert.ok(recordedCost({units}, run).warning);
+    }
 });
 
 for (const [name, code, out, expected] of [

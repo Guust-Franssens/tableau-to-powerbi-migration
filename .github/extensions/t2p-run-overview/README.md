@@ -1,6 +1,6 @@
-# Migration run overview
+# Migration workspace
 
-A read-only Copilot canvas that shows **one migration run you pick** at a glance: stage counts, recorded problems, the next action, and a searchable unit list with details.
+A read-only Copilot canvas for **one local run**. Open an assessment to choose scope or a migration to see blockers and recorded work. No mode switch or extra intake.
 
 <img src="docs/preview-wide.png" alt="Wide layout with synthetic data" width="520"> <img src="docs/preview-narrow.png" alt="Narrow layout with synthetic data" width="200">
 
@@ -9,9 +9,11 @@ A read-only Copilot canvas that shows **one migration run you pick** at a glance
 ## Quick start
 
 1. Ask Copilot, pasting your own absolute run folder:
-   > Open Migration run overview for `C:\path\to\_runs\001-estate`
+   > Open Migration workspace for `C:\path\to\_runs\001-estate`
 2. Or ask it to open the overview with no run, then use **Change run** in the header.
-3. Click a stage count or kind chip to filter, search by name, select a unit for details. **Refresh** re-reads the run.
+3. **Assessment:** click a usage cutoff or tier, filter by project, confirmed source or complexity, and expand a workbook. **Migration:** filter by stage or kind and select a unit. **Refresh** re-reads the run.
+
+`t2p assess` gathers private evidence without generating HTML. Use `t2p assess --html` for an offline handover. Existing runs retain their original report checks.
 
 <details>
 <summary>Technical details</summary>
@@ -22,7 +24,9 @@ Canvas id `t2p-run-overview` (project extension; reload extensions after pulling
 
 ## What you see (and don't)
 
-- Data comes only from `scripts/run_status.py --run <run> --json` (schema v2). Nothing else is read.
+- The panel requests `scripts/run_status.py --run <run> --json --workspace` (v2). The local projection includes private planning data. Agent refresh returns only summary metadata.
+- **Review** shows recorded page outcomes where available, not screenshots or live certification. A package is not a sign-off.
+- **Recorded cost & effort** accepts a local `migration_cost_report.py --json` export. It matches the exact `run.json` path, never scans sessions, and does not upload the file.
 - It is an **inventory** of recorded state. It is not validation, session liveness or deployment.
 - **Unknown is not zero**: a missing scope or count is shown as unknown.
 - A non-zero `run_status` exit with output is shown as **partial**, with a warning.
@@ -44,4 +48,4 @@ Canvas id `t2p-run-overview` (project extension; reload extensions after pulling
 node --test .github/extensions/t2p-run-overview/tests/
 ```
 
-Tests generate a synthetic run (`tests/make_synthetic_run.py`); no customer data is used.
+Tests generate synthetic runs (`tests/make_synthetic_run.py <empty-dir> [--assessment]`); no customer data is used.

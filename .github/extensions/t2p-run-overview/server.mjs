@@ -1,4 +1,4 @@
-// One loopback, read-only panel per canvas instance. Serves three static files and a small keyed API;
+// One loopback, read-only panel per canvas instance. Serves fixed static files and a small keyed API;
 // it never maps request paths to the filesystem and never exposes anything but the run_status envelope.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { readRun as defaultReadRun, summarize } from "./status.mjs";
 const STATIC = {
     "/": ["index.html", "text/html; charset=utf-8"],
     "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+    "/workspace.mjs": ["workspace.mjs", "text/javascript; charset=utf-8"],
     "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 const MAX_BODY = 4096;

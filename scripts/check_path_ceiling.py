@@ -201,6 +201,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -371,7 +372,7 @@ def _safe_repr(value: str) -> str:
     return value.encode("utf-8", "backslashreplace").decode("ascii", "replace")
 
 
-def collect(root: Path) -> tuple[list[dict], list[dict]]:
+def collect(root: Path, *, allow_directory: Callable[[Path], bool] | None = None) -> tuple[list[dict], list[dict]]:
     """Walk `root`, returning (measured, unknown).
 
     `measured` carries one record per file and per directory. `unknown` carries every entry the walk
@@ -395,6 +396,13 @@ def collect(root: Path) -> tuple[list[dict], list[dict]]:
         )
 
     for dirpath, dirnames, filenames in os.walk(root_str, onerror=on_error):
+        # os.walk(followlinks=False) still descends into Windows junctions.
+        if allow_directory is not None:
+            for name in dirnames.copy():
+                full = os.path.join(dirpath, name)
+                if not allow_directory(Path(full)):
+                    dirnames.remove(name)
+                    unknown.append({"path": _safe_repr(full), "reason": "directory boundary not established"})
         for name, kind in [(d, KIND_DIR) for d in dirnames] + [(f, KIND_FILE) for f in filenames]:
             full = os.path.join(dirpath, name)
             try:

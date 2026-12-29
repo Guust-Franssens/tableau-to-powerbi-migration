@@ -28,7 +28,7 @@ function execStatus(run, script) {
     return new Promise((resolve) => {
         execFile(
             python,
-            ["-B", script, "--run", run, "--json"],
+            ["-B", script, "--run", run, "--json", "--workspace"],
             { env: childEnv(), timeout: TIMEOUT_MS, maxBuffer: MAX_STDOUT, windowsHide: true, encoding: "utf8" },
             (err, stdout) => {
                 if (!err) return resolve({ exitCode: 0, stdout });

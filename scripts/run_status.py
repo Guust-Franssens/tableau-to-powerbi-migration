@@ -903,7 +903,7 @@ def _path_budget(run: Path, states: dict[str, str]) -> dict[str, Any]:
     for name in ("bundle", "packages"):
         if states.get(name) != "present":
             continue
-        measured, missing = ceiling.collect(run / name)
+        measured, missing = ceiling.collect(run / name, allow_directory=lambda child: _dir_state(child) == "present")
         unknown += len(missing)
         for record in measured:
             best = longest.get(record["kind"])
@@ -1074,6 +1074,9 @@ def _assessment_observations(
     run: Path,
     states: dict[str, str],
     findings: list[Finding],
+    *,
+    html_requested: bool,
+    workspace: bool,
 ) -> tuple[dict[str, Any], list[Location]]:
     """Project the assessment reader's fixed vocabulary without reading its evidence here."""
     assessment_dir = run / "assessment"
@@ -1091,8 +1094,7 @@ def _assessment_observations(
         "assessment.json",
         "estate.db",
         "admin_insights.json",
-        "assessment-report.html",
-    )
+    ) + (("assessment-report.html",) if html_requested else ())
     unsafe = states.get("assessment") not in {"present", "missing"}
     if states.get("assessment") == "present":
         for name in evidence_names:
@@ -1112,7 +1114,7 @@ def _assessment_observations(
     else:
         import assessment_report  # pylint: disable=import-outside-toplevel
 
-        evidence = assessment_report.evidence_state(assessment_dir)
+        evidence = assessment_report.evidence_state(assessment_dir, workspace=workspace, html_requested=html_requested)
 
     if evidence["assessment"] == "degraded_primary":
         _problem(findings, "assessment/assessment.json", "assessment_degraded_primary")
@@ -1155,6 +1157,7 @@ def _assessment_observations(
         "intent": "assessment",
         "not_requested": not_requested,
         "assessment": status_evidence,
+        **({"planning": evidence["planning"]} if "planning" in evidence else {}),
         "inventory_scope": "not_requested",
         "child_evidence": {
             name: "not_requested"
@@ -1165,7 +1168,7 @@ def _assessment_observations(
         "findings": [asdict(finding) for finding in findings],
         "next_action": (
             {
-                "headline": "Inspect unassessable assessment evidence; preserve the report before deciding next steps.",
+                "headline": "Inspect incomplete assessment evidence before choosing scope.",
                 "affected_units": [],
                 "details": [asdict(finding) for finding in findings if finding.unassessable],
                 "kind": "human",
@@ -1175,7 +1178,11 @@ def _assessment_observations(
             }
             if findings
             else {
-                "headline": "Review the HTML assessment and choose scope; this does not establish migration readiness.",
+                "headline": (
+                    "Review the HTML assessment and choose scope; this does not establish migration readiness."
+                    if html_requested and not workspace
+                    else "Choose scope in Migration workspace. Assessment does not establish migration readiness."
+                ),
                 "affected_units": [],
                 "details": [],
                 "kind": "human",
@@ -1187,7 +1194,20 @@ def _assessment_observations(
     }, locations
 
 
-def build_status(run: Path | str) -> tuple[dict[str, Any], int]:  # pylint: disable=too-many-statements
+def _workspace_reviews(discovered: list[tuple[Path, PackageObservation]]) -> dict[str, Any]:
+    """Use the same admitted paths and unambiguous associations as the status inventory."""
+    from iteration_receipt import recorded_review  # pylint: disable=import-outside-toplevel
+
+    reviews = {}
+    for path, package in discovered:
+        if package.scope == "associated" and package.integrity_status != "unassessable":
+            review = recorded_review(path)
+            if review is not None:
+                reviews[package.relative_path] = review
+    return reviews
+
+
+def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str, Any], int]:  # pylint: disable=too-many-statements
     raw = str(run)
     findings: list[Finding] = []
     status: dict[str, Any] = {
@@ -1245,7 +1265,14 @@ def build_status(run: Path | str) -> tuple[dict[str, Any], int]:  # pylint: disa
         status["intent"] = intent
     states = {name: _directory(path / name, path, findings) for name in CANONICAL_SUBDIRS}
     if intent == "assessment":
-        status.update(_assessment_observations(path, states, findings)[0])
+        html_requested = manifest.get("assessment_html", True)
+        if not isinstance(html_requested, bool):
+            _problem(findings, "run.json", "invalid_assessment_html")
+        status.update(
+            _assessment_observations(
+                path, states, findings, html_requested=html_requested is not False, workspace=workspace
+            )[0]
+        )
         status["findings"] = [asdict(finding) for finding in findings]
         return status, int(any(finding.unassessable for finding in findings))
     report_scope, reported, working, handovers, records = "unestablished", [], [], {}, []
@@ -1271,6 +1298,8 @@ def build_status(run: Path | str) -> tuple[dict[str, Any], int]:  # pylint: disa
     failures = [record for record in records if record["failed"]]
     denominator = _scope_bridge(path / "bundle", units, findings) if states["bundle"] == "present" else None
     _unit_columns(path, units, findings)
+    if workspace and discovered:
+        status["reviews"] = _workspace_reviews(discovered)
     budget = _path_budget(path, states)
     over = any((budget[kind]["remaining"] or 0) < 0 for kind in (ceiling.KIND_FILE, ceiling.KIND_DIR))
     path_failed = any(record.get("phase") == "path_ceiling" for record in failures)
@@ -1348,13 +1377,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--run", required=True, help="absolute local run directory; UNC, devices and reparse aliases refused"
     )
     parser.add_argument("--json", action="store_true", help="print the same normalized observations as JSON")
-    return parser.parse_args(argv)
+    parser.add_argument("--workspace", action="store_true", help="include private local planning and review details")
+    args = parser.parse_args(argv)
+    if args.workspace and not args.json:
+        parser.error("--workspace requires --json")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    status, exit_code = build_status(args.run)
-    print(json.dumps(status, indent=2, sort_keys=True, ensure_ascii=True) if args.json else render_human(status))
+    status, exit_code = build_status(args.run, workspace=args.workspace)
+    print(
+        json.dumps(status, indent=None if args.workspace else 2, sort_keys=True) if args.json else render_human(status)
+    )
     return exit_code
 
 

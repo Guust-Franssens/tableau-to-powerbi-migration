@@ -258,6 +258,27 @@ def test_assessable_mixed_inventory_and_real_cli_are_read_only(tmp_path: Path) -
     assert payload["next_action"]["affected_units"] == ["Book", "PbipOnly", "Recovered", "SharedData"]
 
 
+def test_workspace_only_reads_reviews_for_uniquely_associated_packages(tmp_path: Path, monkeypatch) -> None:
+    import iteration_receipt  # pylint: disable=import-outside-toplevel
+
+    run = _run(tmp_path)
+    _report(run)
+    _package(run / "packages" / "Book")
+    _package(run / "packages" / "Recovered", "Recovered")
+    seen = []
+
+    def review(package: Path) -> dict:
+        seen.append(package)
+        return {"state": "pending"}
+
+    monkeypatch.setattr(iteration_receipt, "recorded_review", review)
+    assert "reviews" not in rs.build_status(run)[0]
+    result, _ = rs.build_status(run, workspace=True)
+    assert seen == [run / "packages" / "Book"]
+    assert result["reviews"] == {"packages/Book": {"state": "pending"}}
+    assert result["units"][0]["current_certification"] == "NOT_CHECKED"
+
+
 def test_assessment_intent_reports_not_requested_and_unavailable_disclosure(tmp_path: Path) -> None:
     run = _assessment_run(tmp_path, outcome="unavailable")
 
@@ -305,6 +326,42 @@ def test_assessment_cannot_establish_missing_collector_and_degradation_findings(
     assert code == 1
     assert status["assessment"]["assessment"] == "degraded_primary"
     assert [row["reason"] for row in status["findings"]] == ["assessment_degraded_primary"]
+
+
+@pytest.mark.parametrize("requested,expected", [(False, 0), (True, 1), ("false", 1)])
+def test_assessment_export_is_optional_only_when_explicitly_disabled(tmp_path: Path, requested, expected) -> None:
+    run = _assessment_run(tmp_path)
+    manifest = run / "run.json"
+    _write_json(manifest, {**json.loads(manifest.read_text(encoding="utf-8")), "assessment_html": requested})
+    (run / "assessment" / "assessment-report.html").unlink()
+    before = _hash_tree(run)
+    status, code = rs.build_status(run, workspace=True)
+    assert code == expected
+    assert status["assessment"]["report"] == ("missing" if expected else "not_requested")
+    assert status["planning"]["workbooks"][0]["luid"] == "workbook-1"
+    assert status["planning"]["sparse"] and status["planning"]["events"] is None
+    assert "planning" not in rs.build_status(run)[0]
+    assert _hash_tree(run) == before
+    (run / "assessment" / "estate.db").unlink()
+    status, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in status
+
+
+@pytest.mark.parametrize(
+    "filename,mutation",
+    [
+        ("assessment.json", {"iam_hard_cases": [None]}),
+        ("admin_insights.json", {"outcome": []}),
+        ("admin_insights.json", {"reason": {}}),
+    ],
+)
+def test_workspace_refuses_invalid_planning_data(tmp_path: Path, filename: str, mutation: dict) -> None:
+    run = _assessment_run(tmp_path)
+    path = run / "assessment" / filename
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), **mutation})
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
 
 
 @pytest.mark.parametrize("report_state", ["missing", "stale"])
