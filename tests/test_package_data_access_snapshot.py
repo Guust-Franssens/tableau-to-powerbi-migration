@@ -1,5 +1,7 @@
 """Producer/binder snapshot controls and the canonical published-source/data-access conjunction."""
 
+# These controls deliberately exercise private producer/binder seams and shared fixtures.
+# pylint: disable=protected-access,missing-function-docstring
 from __future__ import annotations
 
 import copy
@@ -19,13 +21,12 @@ import test_data_access_contract as authority
 import test_package_role_identity as s2
 import test_package_unit_reproductions as producer
 from migration_bundle import engine_artifact_records
-from test_data_access_contract import _root_fixture  # noqa: F401  # shared pytest fixture
+from test_data_access_contract import _root_fixture  # noqa: F401  # pylint: disable=unused-import
 from test_package_unit_gates import (
     DS_LUID,
     UNIT,
     _binding_cli,
     _binding_package,
-    _brief,
     _bundle,
     _stamp_resolved_published_pair,
     _write_input_manifest,
@@ -137,7 +138,7 @@ def test_binding_mutations_reach_their_intended_authority(
 
 
 @pytest.mark.parametrize("mode", ["inspect", "bind", "sanitize"])
-def test_binder_only_folder_decision_bypass_fails_the_exact_identity_or_bytes(
+def test_binder_only_folder_decision_bypass_fails_the_exact_identity_or_bytes(  # pylint: disable=too-many-locals
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     """Replacement for the removed checkout callback mutation; the shared interpreter stays real."""
@@ -311,7 +312,7 @@ def test_binding_provider_cohort_is_explicit_ordered_read_only_and_independently
     )
 
 
-@pytest.mark.parametrize("fault", ["duplicate", "wrong", "dirty", "blocked", "nested", "stale"])
+@pytest.mark.parametrize("fault", ["duplicate", "wrong", "dirty", "blocked", "nested", "stale", "retired-inherited"])
 @pytest.mark.parametrize("sanitize", [True])
 def test_binding_provider_refusals_do_not_recurse_or_modify_any_package(
     tmp_path: Path, fault: str, sanitize: bool
@@ -333,6 +334,10 @@ def test_binding_provider_refusals_do_not_recurse_or_modify_any_package(
         provider.rename(moved)
         providers = [moved]
         assert pkg.pri.verify_s1(moved).integrity.is_clean
+    elif fault == "retired-inherited":
+        payload = json.loads((consumer / "data-access.json").read_bytes())
+        payload.update(provider_state="live_data_ok", source_keys=[authority.KEY])
+        producer._projection_fixture(consumer, payload)
     else:
         payload = json.loads((provider / "data-access.json").read_bytes())
         if fault == "blocked":
@@ -361,6 +366,7 @@ def test_binding_provider_refusals_do_not_recurse_or_modify_any_package(
         "blocked": (1, "binding_data_access_refused"),
         "nested": (3, "binding_provider_unresolved"),
         "stale": (1, "binding_provider_not_bound"),
+        "retired-inherited": (3, "binding_projection_invalid"),
     }
     assert (result["exit_code"], result["codes"]) == (expected[fault][0], [expected[fault][1]])
     assert result["inspection"] == {}, "an invalid cohort cannot issue even NOT_APPLICABLE authority"
@@ -446,10 +452,13 @@ def test_binding_provider_recheck_is_against_the_fixed_held_cohort(
     assert _files(consumer) == before
 
 
-@pytest.mark.parametrize("state", ["missing", "malformed", "blocked", "cannot_establish", "authorized_model_only"])
+@pytest.mark.parametrize(
+    "state", ["missing", "malformed", "blocked", "cannot_establish", "authorized_model_only", "live_data_ok"]
+)
 def test_binding_existing_data_access_is_required_and_never_upgraded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
+    """Cleanly sealed retired states are refused even when the live source keys agree."""
     root = _binding_package(tmp_path, datasource=True)
     manifest_path = root / "package-manifest.json"
     manifest = json.loads(manifest_path.read_bytes())
@@ -462,7 +471,7 @@ def test_binding_existing_data_access_is_required_and_never_upgraded(
     else:
         payload.update(state=state, validation="not_established", effective_scope=None, max_phase2_claim="none")
         payload["codes"] = ["audit-missing"] if state == "cannot_establish" else ["probe-no-credential"]
-        if state == "authorized_model_only":
+        if state in ("authorized_model_only", "live_data_ok"):
             spec_path = root / "migration-spec.json"
             spec = json.loads(spec_path.read_bytes())
             spec["data_sources"][0]["connection"] = copy.deepcopy(authority.LIVE)
@@ -470,16 +479,15 @@ def test_binding_existing_data_access_is_required_and_never_upgraded(
             payload.update(
                 source_keys=list(pkg.data_access.package_spec_facts(spec).live_source_keys),
                 effective_scope="model_only",
-                validation="unvalidated",
-                max_phase2_claim="structural_only",
-                codes=["brief-model-only", "human-authorize"],
-            )
-            brief = root / "migration-brief.md"
-            brief.write_text(
-                brief.read_text(encoding="utf-8").replace('"stop"', '"model_only_unvalidated"'), encoding="utf-8"
+                validation="unvalidated" if state == "authorized_model_only" else "validated",
+                max_phase2_claim="structural_only" if state == "authorized_model_only" else "data_validated",
+                codes=["brief-model-only", "human-authorize"]
+                if state == "authorized_model_only"
+                else ["probe-cleared", "probe-data-ok"],
             )
         path.write_bytes((json.dumps(payload) + "\n").encode())
-        assert pkg.data_access.read_data_access(path).state == state
+        if state in ("blocked", "cannot_establish"):
+            assert pkg.data_access.read_data_access(path).state == state
     manifest["contents"]["files"] = pkg.package_contents(root)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     before = _files(root)
@@ -490,14 +498,10 @@ def test_binding_existing_data_access_is_required_and_never_upgraded(
     monkeypatch.setattr(pkg.data_access, "assess_data_access", forbidden)
     monkeypatch.setattr(pkg, "_assemble_unit", forbidden)
     result = _binding_cli(root)
-    if state == "authorized_model_only":
-        assert result["exit_code"] == 0
-        assert result["inspection"]["state"] == "BOUND" and result["inspection"]["validation"] == "UNVALIDATED"
-        assert (root / "data-access.json").read_bytes() == before["data-access.json"]
-        assert pkg.data_access.read_data_access(path).max_phase2_claim == "structural_only"
-    else:
-        assert result["exit_code"] == (1 if state == "blocked" else 3)
-        assert _files(root) == before
+    assert result["exit_code"] == (1 if state == "blocked" else 3)
+    if state in ("authorized_model_only", "live_data_ok"):
+        assert result["codes"] == ["binding_projection_invalid"]
+    assert _files(root) == before
 
 
 def _local_bundle(parent: Path) -> tuple[Path, Path, dict]:
@@ -516,7 +520,6 @@ def _local_bundle(parent: Path) -> tuple[Path, Path, dict]:
         {
             "oracle_dir": oracle,
             "assets_dir": bundle.parent / "assets",
-            "brief": _brief(parent, UNIT),
         },
     )
 
@@ -589,7 +592,6 @@ def test_attributable_hyper_import_only(tmp_path: Path, change: str) -> None:
     bundle, out, options = _local_bundle(tmp_path)
     _hyper_asset(bundle, change)
     table = _hyper_output(bundle, change)
-    options["brief"] = _brief(tmp_path, UNIT, numeric_obligation="none")
     manifest = pkg.package_unit(bundle, UNIT, out, **options)
     root = out / UNIT
     assessment = pkg.data_access.read_data_access(root / "data-access.json")
@@ -812,7 +814,7 @@ def test_final_s2_reselection_or_policy_drift_refuses(tmp_path: Path, change: st
     if change == "verdict":
         altered = replace(old, verdict="BLOCKED", blockers=("fixture-final-S2-refused",))
     elif change == "policy":
-        altered = replace(old, brief_policy=pkg.pri.BriefPolicy("report_only_shared_model", "model_only_unvalidated"))
+        altered = replace(old, brief_policy=replace(old.brief_policy, numeric_obligation="required"))
     else:
         altered = replace(old, dependencies=(replace(old.dependencies[0], provider_ordinal=1),))
         assert altered == old, "ordinal is intentionally absent from ordinary dataclass equality"
@@ -981,13 +983,42 @@ def test_published_only_rows_are_complete_before_any_inheritance(
         assert observed == [result]
 
 
+def _package_shared_pair(bundle: Path, oracle: Path, out: Path) -> tuple[Path, Path]:
+    """Commission numbers on both units, but request shared delivery only on the consumer."""
+    provider = out / producer.DS_UNIT
+    consumer = out / UNIT
+    options = [
+        "--bundle",
+        str(bundle),
+        "--out",
+        str(out),
+        "--oracle",
+        str(oracle),
+        "--assets",
+        str(bundle.parent / "assets"),
+    ]
+    for unit, scope in ((producer.DS_UNIT, "model_only"), (UNIT, "report_only_shared_model")):
+        command = [*options, "--unit", unit, "--require-numeric-comparison", "--quiet"]
+        if unit == UNIT:
+            command.extend(("--provider-package", str(provider)))
+        assert pkg.main(command) == 0
+        generated = (out / unit / "migration-brief.md").read_text(encoding="utf-8")
+        code, policy = pkg.pri.parse_brief_policy(generated, unit, scope)
+        assert code is None and policy.numeric_obligation == "required"
+        manifest = json.loads((out / unit / "package-manifest.json").read_bytes())
+        assert manifest["construction_status"] == "ASSEMBLED"
+        assert manifest["dispatch_readiness"]["status"] == "NOT_EVALUATED"
+        assert manifest["dispatch_readiness"]["availability"] == "UNAVAILABLE"
+        assert pkg.pri.verify_s1(out / unit).integrity.is_clean
+    return provider, consumer
+
+
 @pytest.mark.parametrize("reverse", [True])
-def test_real_parsed_shared_provider_reaches_producer_handoff_and_binder(
+def test_real_parsed_shared_provider_reaches_producer_handoff_and_binder(  # pylint: disable=too-many-locals
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
 ) -> None:
     """Use the unchanged TWB, real parser/producer and explicit cohort; no projection/source override."""
     bundle, oracle = producer._shared_bundle(tmp_path)
-    out = tmp_path / "out"
     reconcile = pkg.data_access.reconcile_package_data_access
     observations = []
     phase = ["producer"]
@@ -998,22 +1029,7 @@ def test_real_parsed_shared_provider_reaches_producer_handoff_and_binder(
         return result
 
     monkeypatch.setattr(pkg.data_access, "reconcile_package_data_access", recorded)
-    provider = out / producer.DS_UNIT
-    consumer = out / UNIT
-    for unit, scope in ((producer.DS_UNIT, "model_only"), (UNIT, "report_only_shared_model")):
-        brief = _brief(tmp_path, unit, scope)
-        brief_bytes = s2.numeric_brief_text(unit, scope, "required").encode("utf-8")
-        brief.write_bytes(brief_bytes)
-        command = producer._package_command(bundle, oracle, out, unit, brief)
-        if unit == UNIT:
-            command.extend(("--provider-package", str(provider)))
-        assert pkg.main(command) == 0
-        assert (out / unit / "migration-brief.md").read_bytes() == brief_bytes
-        manifest = json.loads((out / unit / "package-manifest.json").read_bytes())
-        assert manifest["construction_status"] == "ASSEMBLED"
-        assert manifest["dispatch_readiness"]["status"] == "NOT_EVALUATED"
-        assert manifest["dispatch_readiness"]["availability"] == "UNAVAILABLE"
-        assert pkg.pri.verify_s1(out / unit).integrity.is_clean
+    provider, consumer = _package_shared_pair(bundle, oracle, tmp_path / "out")
     manifest = json.loads((consumer / "package-manifest.json").read_bytes())
     assert (consumer / manifest["artifacts"]["asset"]).read_bytes() == (
         Path(__file__).parent / "fixtures" / "published_datasource.twb"
@@ -1027,7 +1043,10 @@ def test_real_parsed_shared_provider_reaches_producer_handoff_and_binder(
     roles = pkg.pri.verify_phase1_role_identity(roots)
     assert all(role.is_start_ready for role in roles)
     role = roles[roots.index(consumer)]
-    assert role.brief_policy == pkg.pri.BriefPolicy("report_only_shared_model", "stop", "required")
+    assert (role.brief_policy.requested_scope, role.brief_policy.numeric_obligation) == (
+        "report_only_shared_model",
+        "required",
+    )
     assert {dependency.provider_ordinal for dependency in role.dependencies} == {roots.index(provider)}
     handoff = role.data_access_handoff(consumer)
     assert isinstance(handoff, pkg.pri.PackageDataAccessHandoff)
@@ -1133,7 +1152,7 @@ def test_binder_consumes_issued_facts_without_reparsing_or_reclassification(
 
 @pytest.mark.parametrize("change", ["projection-key", "connection-identity", "missing-connection"])
 @pytest.mark.parametrize("reverse", [True])
-def test_selected_provider_cannot_borrow_a_projection_key_from_another_root(
+def test_selected_provider_cannot_borrow_a_projection_key_from_another_root(  # pylint: disable=too-many-locals
     tmp_path: Path, root: Path, change: str, reverse: bool
 ) -> None:
     selected = producer._direct_provider(tmp_path / "selected")
@@ -1164,7 +1183,7 @@ def test_selected_provider_cannot_borrow_a_projection_key_from_another_root(
     handoff = roles[providers.index(selected)].data_access_handoff(selected)
     assert isinstance(handoff, pkg.pri.PackageDataAccessHandoff)
     projection = pkg.data_access.parse_data_access(handoff.data_access.content.decode("utf-8"))
-    assert projection.state == "live_data_ok"
+    assert projection.state == "live_unproven"
     assert projection.source_keys != handoff.facts.live_source_keys
     result = producer._assess_candidate(consumer, root, providers=providers)
     assert (result.state, result.codes, result.source_keys, result.provider_unit) == (
