@@ -177,8 +177,8 @@ refresh routes to evade qualification; any actual Desktop dialog needs a human.
 
 **When verification stops (#859), give one summary:** relay the failed check and its evidence,
 the stages withheld and the decision needed. For these preflight refusals, use the `next` line:
-no Refresh, canaries or Save ran. Stop dependent report work and validation. Only explicitly
-authorized model-only work may proceed, marked **unvalidated**. Get explicit consent before
+no Refresh, canaries or Save ran. Stop dependent work and validation. A model-only delivery
+still needs real-data proof. Get explicit consent before
 changing any connection setting or storage mode.
 
 - **Unresolved argument:** confirm the allowed literal against the trusted emission. A nonliteral

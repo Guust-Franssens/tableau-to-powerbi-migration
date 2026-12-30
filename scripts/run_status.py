@@ -1053,7 +1053,7 @@ def _next_action(  # pylint: disable=too-many-arguments
         headline = "Inspect the engine report before treating inventory scope as established."
         kind, owner, gate = "human", "run_estate.py", "inventory_scope"
     elif any(unit.unit is not None and unit.package is None for unit in units):
-        headline = "Issue each unit's v2 brief, then dispatch @tableau-migrator per unit to package it."
+        headline = "Dispatch @tableau-migrator for each requested unit. Packaging generates the brief."
         affected = sorted(unit.unit for unit in units if unit.unit is not None and unit.package is None)
         kind, owner, gate = "agent", "tableau-migrator", "not_packaged"
     else:

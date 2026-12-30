@@ -161,8 +161,7 @@ Per-unit layout (authoritative list: `package_unit.py`'s module docstring):
 ```
 <out>/<Unit>/
     migration-spec.json          parse_tableau.py; check_unit.py's expected page set (#443)
-    migration-brief.md           the dispatcher's brief, COPIED in (--brief). Bytes only: the
-                                 external path is never recorded (#562 S2)
+    migration-brief.md           generated v3 policy for this unit, covered by the manifest digest
     data-access.json             strict, declared S1-covered projection; blocked/cannot states ship too;
                                  a live source ships as live_unproven (proof owed at COMPLETE)
     report.json                  the engine's own classification, SCOPED to this unit
@@ -196,45 +195,18 @@ or several existing candidates refuse rather than choosing the first, unless the
 staged file, carries a digest and every candidate has identical bytes (the retained original beside
 its staged copy); the digest check then proves the staged bytes.
 
-⚠️ **The brief is COPIED, never referenced.** The dispatcher's `migration-brief.md` lives outside the
-package and is git-ignored, so a stateless agent handed only the package could not read the one
-document saying what the migration is for. Recording its path instead would disclose a host location
-and prove no availability, so `--brief` copies the bytes under a fixed role name. A package written
-without one is blocked by the entry gate.
-One `--brief` requires exactly one selected unit; run packaging once per unit with its own brief.
-Typed unit/scope and the whole brief's host-location/credential containment are checked before
-assembly. Unsafe text is refused, not redacted or echoed, and the copy uses the exact validated bytes.
-The `phase1-start-ready/v1` policy header requires exactly `schema`, `unit`, `scope`,
-`fallback_authorization`, all strings. Its Phase-1 behavior is unchanged; it has **UNKNOWN numeric
-authority**, never an inferred `none`. The `phase1-start-ready/v2` header requires exactly those four
-string keys **plus** `numeric_obligation`, whose only values are `none` and `required`. Both versions
-require exact unit/topology scope and fallback `stop` or `model_only_unvalidated`. Duplicate boundaries
-or keys, malformed TOML, unknown keys/schema/values, wrong types and identity/scope mismatches refuse;
-invalid explicit policy never falls back to prose. Legacy/plain/missing policy still yields
-`brief_policy_not_parsed` and a non-accepted `data-access.json`. No package is automatically upgraded.
+**The packager generates the [migration brief](reference-readiness.md#numeric-obligation-authority).**
+Pass the request and exact run/unit paths before packaging, and the generated brief thereafter.
+Never supply or edit a brief. Numeric comparison defaults to `none`; only on explicit request
+add `--require-numeric-comparison` and warn that COMPLETE is then unavailable.
+Legacy briefs and retired data-access states refuse. Preserve working edits, repackage including
+providers and certify afresh: the old receipts pin different bytes.
 
-✅ **Numeric-scope authority is package-bound, not a reviewer label.**
-`package_role_identity.read_current_brief_policy(root)` uses the existing no-follow working-tree
-walk, strictly reads the current manifest, and requires `artifacts.migration_brief` to declare exactly
-`migration-brief.md`. Its held bytes must match the existing `contents.files` digest and pass the
-same brief parser against the package's current unit/kind and declared spec topology. The reader
-returns a v2 policy or a fixed refusal with no policy; v1/legacy/plain/absent or malformed authority
-cannot become `none`. Its numeric value also participates in S2's existing issued-state comparison,
-so reconstruction or mutation cannot change an issued handoff's scope.
-
-This is **not a fresh whole-package S1 check**: legitimate model/report working edits do not make an
-unchanged brief stale merely because their packaging-time digests changed. Changing the brief alone
-does fail its independent digest check. Consumers must separately bind this current read to their
-checked package snapshot; no receipt, numeric result or COMPLETE predicate is introduced here.
-The unsigned brief/manifest do not authenticate the customer's agreement. Full v1/v2 examples and
-limits: [the brief contract](reference-readiness.md#numeric-obligation-authority).
-
-**Data-access producer (#562):** selected datasource units publish first, then workbooks, sorted
-within each phase; the requested denominator and every outcome bucket are unchanged. Providers are
-only successfully published datasource packages from this invocation or repeatable explicit
-`--provider-package <exact-root>` inputs. There is no output/sibling scan, stale failed-provider
-reuse, recursive inheritance or post-publication cohort rewrite. Separate provider/consumer commands
-each need their own brief; this does not introduce bulk brief support. A live direct source needs no
+**Data-access producer (#562):** each workbook defaults to an owned model and report, even in a
+batch. A published dependency does not commission a provider; owned integration of published
+sources is unsupported (#857). Only for explicitly commissioned shared work, package the provider
+first and pass `--provider-package <exact-root>` when constructing the consumer. No sibling
+discovery or recursive inheritance. A live direct source needs no
 probe or ledger evidence to publish: it projects `live_unproven` (`unvalidated`, ceiling
 `data_validated`), and its real-data proof is the COMPLETE run's `data-evidence` row.
 
@@ -242,17 +214,15 @@ Point `--bundle` at the original bundle, **not** the run parent or package. Omit
 this compatibility override does not establish data access or prove credentials.
 Neither runtime gate/provider paths nor audit contents are shipped. The nine-field projection is
 declared and hashed after final rendering; its accepted state does not imply a new full-PBIP refresh.
-Authorized model-only is limited to a model-only datasource, authentic same-root authorization and
-explicit fallback policy. No owned-workbook scope downgrade or published-plus-direct aggregate is
-invented; a report cannot inherit an authorized-unvalidated model-only provider.
+`model_only` is a datasource delivery scope, never a downgrade. `snapshot_ready` stays
+`unvalidated` with a `structural_only` ceiling for frozen local review.
 
 ✅ **Final Phase-1 START_READY is a separate read-only check.** Packaging exit 0 still means
 construction (`ASSEMBLED`), not dispatch. Bind applicable folder parameters, then run
 `check_reference_readiness.py` on the complete current package/provider cohort. It consumes the
-issued **v2** brief and canonical data result, preserves reference policy, and freshly inspects
+generated **v3** brief and canonical data result, preserves reference policy, and freshly inspects
 binding before returning `START_READY / 0`. Both numeric-obligation values remain metadata here;
-v1's earlier producer/S2 behavior does not establish this final v2 contract. No gate is cleared,
-and `BOUND` remains `UNVALIDATED`. The command does not rewrite stored `NOT_EVALUATED`.
+`BOUND` remains `UNVALIDATED`. The command does not rewrite stored `NOT_EVALUATED`.
 
 ⚠️ **The oracle kind directories are SINGULAR on purpose** — `dashboard/`, `worksheet/`, `unknown/`
 are `object_identity`'s `KIND_*` values *verbatim*, never a pluralised copy. `unknown/` is carried
@@ -276,7 +246,7 @@ packaging; after it, work in the package. See phase 3 below for the promotion me
 
 ```powershell
 python scripts\package_unit.py --bundle _runs\<NNN>-<slug>\bundle `
-    --unit <Unit> --brief <unit-specific-v2-brief> `
+    --unit <Unit> `
     --out _runs\<NNN>-<slug>\packages `
     --json _runs\<NNN>-<slug>\packages\packaging.json
 # After original data proof and construction, bind separately when applicable:
@@ -357,7 +327,7 @@ does not) and that the package carries every role its kind and topology require 
 identities (#562 S2, exit 1 when it does not) — see
 [`docs/reference-readiness.md`](reference-readiness.md). Phase-2 `check_unit.py` instead binds current
 working bytes to caller H and the original W handoff; it never rehashes mutable files against S1.
-The final entry consumer also checks the current v2 brief, package-local source,
+The final entry consumer also checks the generated brief, package-local source,
 canonical data access and fresh binding, without reimplementing those authorities.
 
 ### The two gates
@@ -376,14 +346,14 @@ H is supplied by the caller, exactly lowercase ASCII 64 hex with no prefix — n
 history, environment or a promotion record. An optional v4 approval record is human-owned, outside
 the package, and bound to the exact package revision and unit; it can approve only explicitly listed
 open findings. It is not a receipt edit or a waiver for missing evidence. The initial COMPLETE class
-is one owned/import workbook model/report/PBIP, literal final-v3/v4 all-pages sign-off, current strict v2 brief, exact
+is one owned/import workbook model/report/PBIP, literal final-v3/v4 all-pages sign-off, generated brief, exact
 namespace, canonical data access, positive A1 canaries/cache readback, AI and validation-grade
 whole-page/every-visual passes. **Live data proof is the `data-evidence` row:** a live source packaged
 as `live_unproven` (no probe or ledger proof) earns `current-source-data` PASS only when the same
 completion run's `data-evidence` row is PASS (full refresh, persist, named canaries with rows > 0);
-otherwise it stays `NOT_CHECKED` and the run is never COMPLETE. Stored legacy `live_data_ok` keeps
-its meaning. Unsupported/shared/report-free classes remain non-success.
-Numeric `none` waives **only** comparison; raw missing counts survive. Required/unknown numeric
+otherwise it stays `NOT_CHECKED` and the run is never COMPLETE. Unsupported/shared/report-free
+classes remain non-success. Numeric `none` excludes **only** comparison; raw missing counts survive.
+Disclose `numbers_not_compared`: numbers were not compared with Tableau. Required/unknown numeric
 authority remains `CANNOT_ESTABLISH(NUMERIC)`, never warning-only COMPLETE. The exact
 [disclosures, precedence and limits](../scripts/README.md#phase-2-complete--one-caller-pinned-current-snapshot-check)
 are authoritative: current snapshot only, not original commissioning, producer authentication,
@@ -528,7 +498,7 @@ reason the privacy rules exist. ✅ Measured 2026-09-03 with `git check-ignore -
 | `migrations/workbooks/<slug>/reference/**` | ignored (`.gitignore:82`) |
 | `migrations/workbooks/<slug>/data/**` | ignored (`**/data/`) |
 | `migrations/workbooks/<slug>/source/*.twbx` | ignored (`**/source/*.twbx`) |
-| `migrations/workbooks/<slug>/migration-brief.md` | ignored (`**/migration-brief.md`) |
+| `<package>/migration-brief.md` | ignored (`**/migration-brief.md`) |
 | `migrations/{workbooks,datasources}/<prefix>-<slug>/**` for `customer-`, `workshop-`, `engagement-` | ignored (`.gitignore:46-51`) |
 
 So a customer migration is kept out of this public repo by **prefixing the slug**
@@ -592,5 +562,5 @@ user, so the rename is cheap today and gets more expensive the moment one appear
 - [`docs/reference-readiness.md`](reference-readiness.md) — the entry gate in detail.
 - [`docs/reference-capture.md`](reference-capture.md) — how Tableau reference evidence is captured
   and graded.
-- [`AGENTS.md`](../AGENTS.md) — the dispatcher's intake, the engine-source rule, and the canonical
+- [`AGENTS.md`](../AGENTS.md) — the dispatcher's defaults, the engine-source rule, and the canonical
   work layout this document expands on.

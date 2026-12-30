@@ -425,40 +425,30 @@ DATA_ACCESS_SCHEMA = "phase1-data-access/v1"
 DATA_ACCESS_STATES = (
     "local_import_ready",
     "snapshot_ready",
-    "live_data_ok",
     "live_unproven",
-    "authorized_model_only",
     "provider_inherited",
     "blocked",
     "cannot_establish",
 )
-# `live_data_ok` and the human-authorize pairing are legacy: still parsed, no longer produced.
-DIRECT_ACCEPTED_STATES = ("local_import_ready", "live_data_ok", "live_unproven", "authorized_model_only")
+DIRECT_ACCEPTED_STATES = ("local_import_ready", "live_unproven")
 VALIDATION_STATES = ("validated", "unvalidated", "not_established")
 EFFECTIVE_SCOPES = ("model_and_report", "model_only", "report_only_shared_model")
 DIRECT_SCOPES = ("model_and_report", "model_only")
 CLAIM_CEILINGS = ("data_validated", "structural_only", "none")
-FALLBACK_POLICIES = ("stop", "model_only_unvalidated")
 
 ACCEPTED_CODES = frozenset(
     {
         "all-flat-file",
         "embedded-snapshot",
         "package-self-contained",
-        "probe-data-ok",
-        "probe-cleared",
-        "human-authorize",
-        "brief-model-only",
         "provider-exact",
         "live-unproven",
     }
 )
 BLOCKING_CODES = frozenset(
     {
-        "credential-present-only",
         "marker-only",
         "manual-clear",
-        "stale-clear",
         "unknown-target",
         "local-import-incomplete",
         "probe-operator-required",
@@ -467,9 +457,7 @@ BLOCKING_CODES = frozenset(
         "probe-unreachable",
         "probe-error",
         "probe-bad-table",
-        "live-probe-skipped",
         "authorization-mismatch",
-        "provider-model-only",
     }
 )
 CANNOT_CODES = frozenset(
@@ -477,7 +465,6 @@ CANNOT_CODES = frozenset(
         AUDIT_MISSING,
         AUDIT_MALFORMED,
         AUDIT_FOREIGN_SCOPE,
-        "forced-scope",
         "spec-unreadable",
         "source-key-invalid",
         "source-key-set-changed",
@@ -531,7 +518,8 @@ class DataAccessProjectionError(ValueError):
     code = "projection-invalid"
 
     def __init__(self, reason: str) -> None:
-        super().__init__(f"data-access projection rejected: {reason}")
+        guidance = "; re-package the unit with the current toolkit" if reason == "unknown-value" else ""
+        super().__init__(f"data-access projection rejected: {reason}{guidance}")
         self.reason = reason
 
 
@@ -908,8 +896,6 @@ def _inherit_from_provider(provider: object, requested_scope: str) -> DataAccess
         return _cannot_establish("provider-ambiguous")
     if assessment.state not in DIRECT_ACCEPTED_STATES:
         return _cannot_establish("provider-missing")
-    if assessment.state == "authorized_model_only" and requested_scope != "model_only":
-        return _assessment("blocked", codes=["provider-model-only"])
     return _assessment(
         "provider_inherited",
         codes=["provider-exact"],
@@ -926,14 +912,13 @@ def _assess_direct(
     live_keys: tuple[str, ...],
     has_review: bool,
     package_data_sources: object,
-    policy: tuple[str, str],
+    requested_scope: str,
 ) -> DataAccessAssessment:
-    """Assess direct access from package facts and the brief alone; no audit, ledger or marker is read.
+    """Assess direct access from package facts and scope alone; no audit, ledger or marker is read.
 
     A live source is admitted as `live_unproven`: dispatchable, but never `validated`. Real-data proof
     is owed at sign-off by check_unit's `data-evidence` row, not earned here.
     """
-    fallback_authorization, requested_scope = policy
     local_complete, refusal = _package_local_facts(package_data_sources)
     if refusal:
         return _cannot_establish(refusal)
@@ -950,15 +935,6 @@ def _assess_direct(
             effective_scope=requested_scope,
             max_phase2_claim="data_validated",
         )
-    if fallback_authorization == "model_only_unvalidated" and requested_scope == "model_only":
-        return _assessment(
-            "authorized_model_only",
-            codes=["brief-model-only"],
-            source_keys=live_keys,
-            validation="unvalidated",
-            effective_scope="model_only",
-            max_phase2_claim="structural_only",
-        )
     return _assessment(
         "live_unproven",
         codes=["live-unproven"],
@@ -969,24 +945,21 @@ def _assess_direct(
     )
 
 
-def assess_data_access(  # pylint: disable=too-many-arguments
+def assess_data_access(
     gate_root: Path,
     *,
     package_spec: Mapping,
     package_data_sources: Mapping,
-    fallback_authorization: str,
     requested_scope: str,
     provider: tuple[str, DataAccessAssessment] | list | None = None,
 ) -> DataAccessAssessment:
-    """Read-only authority over supplied package facts, the brief policy or one S2 provider.
+    """Read-only authority over supplied package facts, the requested scope or one S2 provider.
 
-    Invalid policy/scope raises ValueError; malformed evidence returns a typed refusal.
+    Invalid scope raises ValueError; malformed evidence returns a typed refusal.
     No probe, mutation, audit/ledger read or ancestor search. `gate_root` is retained for caller
     compatibility only. Provider pairs carry provider_reference(), not raw names.
     """
     del gate_root
-    if fallback_authorization not in FALLBACK_POLICIES:
-        raise ValueError(f"fallback_authorization must be one of {FALLBACK_POLICIES}")
     if requested_scope not in EFFECTIVE_SCOPES:
         raise ValueError(f"requested_scope must be one of {EFFECTIVE_SCOPES}")
 
@@ -995,7 +968,7 @@ def assess_data_access(  # pylint: disable=too-many-arguments
     live_keys, has_review, spec_refusal = _package_spec_facts(package_spec)
     if spec_refusal:
         return _cannot_establish(spec_refusal)
-    return _assess_direct(live_keys, has_review, package_data_sources, (fallback_authorization, requested_scope))
+    return _assess_direct(live_keys, has_review, package_data_sources, requested_scope)
 
 
 def reconcile_package_data_access(  # pylint: disable=too-many-return-statements,too-many-branches
@@ -1003,7 +976,6 @@ def reconcile_package_data_access(  # pylint: disable=too-many-return-statements
     facts: PackageSpecFacts | _SnapshotFacts,
     *,
     requested_scope: str | None,
-    fallback_authorization: str | None,
     provider: tuple[str, DataAccessAssessment] | None = None,
 ) -> DataAccessAssessment:
     """Conjoin held projection/facts/brief and one already-checked S2 provider, without I/O.
@@ -1015,11 +987,7 @@ def reconcile_package_data_access(  # pylint: disable=too-many-return-statements
         return _cannot_establish("projection-invalid")
     if assessment.state in ("blocked", "cannot_establish"):
         return assessment
-    authorized = (
-        requested_scope in EFFECTIVE_SCOPES
-        and fallback_authorization in FALLBACK_POLICIES
-        and assessment.effective_scope == requested_scope
-    )
+    authorized = requested_scope in EFFECTIVE_SCOPES and assessment.effective_scope == requested_scope
     if isinstance(facts, _SnapshotFacts):
         if (
             assessment != EMBEDDED_SNAPSHOT
@@ -1037,7 +1005,8 @@ def reconcile_package_data_access(  # pylint: disable=too-many-return-statements
             else "projection-invalid"
         )
     if facts.refusal_code is not None:
-        return _cannot_establish(facts.refusal_code)
+        code = facts.refusal_code
+        return _cannot_establish(code if isinstance(code, str) and code in CANNOT_CODES else "projection-invalid")
     if facts.has_review:
         return _assessment("blocked", codes=["unknown-target"], source_keys=facts.live_source_keys)
     if not authorized:
@@ -1051,8 +1020,6 @@ def reconcile_package_data_access(  # pylint: disable=too-many-return-statements
             return _cannot_establish("source-key-set-changed")
         if assessment.state == "local_import_ready" and not facts.all_flat:
             return _cannot_establish("projection-invalid")
-        if assessment.state == "authorized_model_only" and fallback_authorization != "model_only_unvalidated":
-            return _assessment("blocked", codes=["authorization-mismatch"], source_keys=facts.live_source_keys)
         return assessment
     if not facts.published_only or facts.direct_applicable or facts.live_source_keys:
         return _cannot_establish("projection-invalid")
@@ -1067,8 +1034,6 @@ def reconcile_package_data_access(  # pylint: disable=too-many-return-statements
         return _cannot_establish("provider-ambiguous")
     if supplied.state not in DIRECT_ACCEPTED_STATES:
         return _cannot_establish("provider-missing")
-    if supplied.state == "authorized_model_only":
-        return _assessment("blocked", codes=["provider-model-only"])
     if (
         assessment.provider_unit,
         assessment.provider_state,
@@ -1126,7 +1091,7 @@ def _check_enum(value: object, allowed: tuple[str, ...], *, nullable: bool = Fal
     _require(value in allowed, "unknown-value")
 
 
-def _check_state_combination(payload: dict) -> None:  # pylint: disable=too-many-branches
+def _check_state_combination(payload: dict) -> None:
     """Require each state's keys, codes, scope and claim ceiling to agree, not merely type-check."""
     state = payload["state"]
     keys, codes = payload["source_keys"], set(payload["codes"])
@@ -1137,25 +1102,14 @@ def _check_state_combination(payload: dict) -> None:  # pylint: disable=too-many
         _require(isinstance(provider_unit, str) and provider_unit, "illegal-combination")
         _require(provider_state in DIRECT_ACCEPTED_STATES, "illegal-combination")
         _require(codes == {"provider-exact"} and scope in EFFECTIVE_SCOPES, "illegal-combination")
-        if provider_state == "authorized_model_only":
-            _require(
-                keys and validation == "unvalidated" and ceiling == "structural_only" and scope == "model_only",
-                "illegal-combination",
-            )
-        elif provider_state == "live_unproven":
+        if provider_state == "live_unproven":
             _require(keys and validation == "unvalidated" and ceiling == "data_validated", "illegal-combination")
         else:
-            _require(validation == "validated" and ceiling == "data_validated", "illegal-combination")
-            _require(bool(keys) == (provider_state == "live_data_ok"), "illegal-combination")
+            _require(not keys and validation == "validated" and ceiling == "data_validated", "illegal-combination")
         return
 
     _require(provider_unit is None and provider_state is None, "illegal-combination")
-    if state == "live_data_ok":
-        _require(keys and codes == {"probe-data-ok", "probe-cleared"}, "illegal-combination")
-        _require(
-            validation == "validated" and ceiling == "data_validated" and scope in DIRECT_SCOPES, "illegal-combination"
-        )
-    elif state == "live_unproven":
+    if state == "live_unproven":
         _require(keys and codes == {"live-unproven"}, "illegal-combination")
         _require(
             validation == "unvalidated" and ceiling == "data_validated" and scope in DIRECT_SCOPES,
@@ -1167,14 +1121,6 @@ def _check_state_combination(payload: dict) -> None:  # pylint: disable=too-many
         _require(not keys and codes == {"all-flat-file", "package-self-contained"}, "illegal-combination")
         _require(
             validation == "validated" and ceiling == "data_validated" and scope in DIRECT_SCOPES, "illegal-combination"
-        )
-    elif state == "authorized_model_only":
-        _require(
-            keys and codes in ({"brief-model-only"}, {"human-authorize", "brief-model-only"}), "illegal-combination"
-        )
-        _require(
-            validation == "unvalidated" and ceiling == "structural_only" and scope == "model_only",
-            "illegal-combination",
         )
     elif state == "blocked":
         _require(codes and codes <= BLOCKING_CODES, "illegal-combination")

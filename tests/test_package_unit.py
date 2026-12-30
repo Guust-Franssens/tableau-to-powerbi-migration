@@ -357,12 +357,6 @@ def _fresh_reference_package(  # pylint: disable=too-many-arguments,too-many-loc
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     manifest_raw = manifest_path.read_bytes()
     original_reference = _reference_hashes(reference)
-    brief = tmp_path / "brief.md"
-    brief.write_text(
-        '+++\nschema = "phase1-start-ready/v2"\nunit = "Book"\nscope = "model_and_report"\n'
-        'fallback_authorization = "stop"\nnumeric_obligation = "required"\n+++\n',
-        encoding="utf-8",
-    )
     code = pkg.main(
         [
             "--bundle",
@@ -375,8 +369,6 @@ def _fresh_reference_package(  # pylint: disable=too-many-arguments,too-many-loc
             str(bundle.parent / "assets"),
             "--reference",
             str(reference),
-            "--brief",
-            str(brief),
             "--quiet",
             *(["--oracle", str(oracle)] if oracle_views is not None else []),
         ]
@@ -3504,14 +3496,12 @@ def test_an_unknown_unit_is_a_usage_error_not_an_empty_package(tmp_path: Path) -
     ("variant", "reason_code", "expected_requested"),
     [("workbook-datasource-collision", pkg.IDENTITY_ENGINE_KIND_COLLISION, [UNIT, UNIT])],
 )
-@pytest.mark.parametrize("with_brief", [False], ids=["no-brief"])
 def test_ambiguous_unit_identities_block_every_occurrence_before_budget_or_write(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     variant: str,
     reason_code: str,
     expected_requested: list[str],
-    with_brief: bool,
 ) -> None:
     """Exact occurrence ambiguities are known before any native directory needs to be created."""
     bundle, _oracle = _bundle(tmp_path)
@@ -3530,10 +3520,6 @@ def test_ambiguous_unit_identities_block_every_occurrence_before_budget_or_write
     out = _out(tmp_path)
     report = tmp_path / f"{variant}.json"
     command = ["--bundle", str(bundle), "--out", str(out), "--json", str(report), "--quiet"]
-    if with_brief:
-        brief = tmp_path / "migration-brief.md"
-        brief.write_text("identity refusal must precede brief parsing", encoding="utf-8")
-        command.extend(["--brief", str(brief)])
     for unit in selected:
         command.extend(["--unit", unit])
 
@@ -3544,10 +3530,7 @@ def test_ambiguous_unit_identities_block_every_occurrence_before_budget_or_write
     assert [row["reason_code"] for row in payload["failed"]] == [reason_code, reason_code]
     assert [row["unit"] for row in payload["construction"]["blocked"]] == expected_requested
     assert payload["construction"]["totals"] == {"requested": 2, "assembled": 0, "blocked": 2}
-    if with_brief:
-        assert not out.exists()
-    else:
-        assert out.is_dir() and list(out.iterdir()) == []
+    assert out.is_dir() and not list(out.iterdir())
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows-specific path spelling")
@@ -4513,10 +4496,10 @@ def test_post_cleanup_interrupt_preserves_publication_and_stops_later_units(
 
 @pytest.mark.parametrize("cleanup", ["residue"])
 # pylint: disable-next=too-many-locals
-def test_assembled_provider_is_registered_once_despite_cleanup_finding(
+def test_assembled_datasource_stays_separate_despite_cleanup_finding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup: str
 ) -> None:
-    """The completed datasource, not the constructor's return path, supplies the next consumer."""
+    """A selected rebuild is never a previously packaged provider, even after publication."""
     import test_package_unit_reproductions as producer  # pylint: disable=import-outside-toplevel
 
     bundle, oracle = producer._shared_bundle(tmp_path)  # pylint: disable=protected-access
@@ -4563,8 +4546,8 @@ def test_assembled_provider_is_registered_once_despite_cleanup_finding(
     )
     payload = json.loads(report.read_bytes())
 
-    assert observed == [(producer.DS_UNIT, ()), (producer.UNIT, (provider,))], "register the completed provider once"
-    assert diagnoses == ["provider_not_s2_clean"], "a published diagnostic provider is not a missing provider"
+    assert observed == [(producer.DS_UNIT, ()), (producer.UNIT, ())]
+    assert diagnoses == ["provider_missing"]
     assert bool(residues) == (cleanup != "clean"), "the fault must reach cleanup after real retirement"
     expected = [{"unit": producer.DS_UNIT, "reason_code": "retired_cleanup_incomplete_manifest_removed"}]
     assert payload["cleanup_findings"] == (expected if cleanup == "residue" else []), (
@@ -4889,11 +4872,8 @@ def test_a_single_unit_run_is_unchanged_by_the_batch_contract(
     assert pkg.NOT_START_READY_NOTICE in summary
 
 
-@pytest.mark.parametrize("seam", ["completed-slot", "provider-bookkeeping"])
-def test_completed_slots_survive_caller_bookkeeping_interrupts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam: str
-) -> None:
-    """The terminal occurrence lives inside construction, before provider/result bookkeeping."""
+def test_completed_slots_survive_caller_bookkeeping_interrupts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The terminal occurrence lives inside construction, before the caller advances to the next unit."""
     bundle, oracle = _many_unit_bundle(tmp_path, [UNIT, BATCH_LATE])
     write_engine_report(bundle, workbooks=[BATCH_LATE], datasources=[UNIT])
     report = tmp_path / "bookkeeping.json"
@@ -4907,16 +4887,9 @@ def test_completed_slots_survive_caller_bookkeeping_interrupts(
             fired.append(True)
             raise KeyboardInterrupt("after terminal slot transition")
 
-    if seam == "completed-slot":
-        monkeypatch.setattr(pkg._ConstructionSlot, "complete", interrupt_after_slot)  # pylint: disable=protected-access
-        code = _batch_main(tmp_path, bundle, oracle, report)
-        assert fired == [True]
-    else:
-        code = _run_with_line_interrupt(
-            pkg._package_each,  # pylint: disable=protected-access
-            "                providers.append(out_root / unit)",
-            lambda: _batch_main(tmp_path, bundle, oracle, report),
-        )
+    monkeypatch.setattr(pkg._ConstructionSlot, "complete", interrupt_after_slot)  # pylint: disable=protected-access
+    code = _batch_main(tmp_path, bundle, oracle, report)
+    assert fired == [True]
     payload = json.loads(report.read_text(encoding="utf-8"))
     assert code == pkg.EXIT_CANNOT_ASSESS and "stale" not in payload
     assert payload["interruption"]["published"] is True
@@ -4959,94 +4932,6 @@ def test_path_budget_diagnostics_keep_independent_utf16_measurements_without_pat
     assert str(out) not in report.read_text(encoding="utf-8") + captured.out + captured.err
 
 
-@pytest.mark.parametrize("variant", ["unreadable"])
-@pytest.mark.parametrize("report_mode", ["none"])
-def test_supplied_brief_refusal_is_reported_before_output_creation(  # pylint: disable=too-many-branches,too-many-locals,too-many-statements
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    variant: str,
-    report_mode: str,
-) -> None:
-    """An established cohort is counted without package writes, even when no brief bytes can be read."""
-    bundle = tmp_path / "bundle"
-    requested = [UNIT, "Other"] if variant == "multi-unit" else [UNIT]
-    write_engine_report(bundle, workbooks=requested)
-    brief = tmp_path / "customer-sql01-password-SuperSecret.md"
-    raw = b"cardinality refusal must precede content parsing"
-    if variant == "directory":
-        brief.mkdir()
-    elif variant in ("multi-unit", "unreadable"):
-        brief.write_bytes(raw)
-    out = tmp_path / "packages"
-    report = out / "reports" / "status.json" if report_mode == "under-output" else tmp_path / "status.json"
-    if report_mode == "external":
-        report.write_bytes(b'{"stale_success": true}\n')
-    original_read = Path.read_bytes
-
-    def denied(path: Path) -> bytes:
-        if path == brief:
-            raise PermissionError(errno.EACCES, "PRIVATE_ERROR_CANARY https://private.invalid/?token=secret", str(path))
-        return original_read(path)
-
-    def must_not_write(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("brief refusal must precede output preparation and package assembly")
-
-    if variant == "unreadable":
-        monkeypatch.setattr(Path, "read_bytes", denied)
-    monkeypatch.setattr(pkg, "_prepare_out", must_not_write)
-    monkeypatch.setattr(pkg, "_assemble_unit", must_not_write)
-    command = ["--bundle", str(bundle), "--out", str(out), "--brief", str(brief)]
-    if report_mode != "none":
-        command.extend(["--json", str(report)])
-    assert pkg.main(command) == 5
-    captured = capsys.readouterr()
-    exposed = captured.out + captured.err
-    reason = "brief_requires_one_unit" if variant == "multi-unit" else "brief_unreadable"
-    assert "NOT START_READY" in captured.out
-    assert reason in exposed
-    if report_mode != "none":
-        payload = json.loads(report.read_bytes())
-        exposed += report.read_text(encoding="utf-8")
-        assert "stale_success" not in payload
-        assert payload["requested"] == requested
-        assert payload["units"] == payload["refused"] == payload["unaccounted"] == []
-        assert [row["unit"] for row in payload["failed"]] == requested
-        assert [row["reason_code"] for row in payload["failed"]] == [reason] * len(requested)
-        assert [row["unit"] for row in payload["construction"]["blocked"]] == requested
-        assert all(row["status"] == "BLOCKED" for row in payload["construction"]["blocked"])
-        assert payload["construction"]["totals"] == {
-            "requested": len(requested),
-            "assembled": 0,
-            "blocked": len(requested),
-        }
-        assert payload["totals"] == {
-            "requested": len(requested),
-            "units": 0,
-            "failed": len(requested),
-            "refused": 0,
-            "unaccounted": 0,
-            "assembled": 0,
-            "blocked": len(requested),
-        }
-        assert payload["dispatch_readiness"] == EXPECTED_DISPATCH_READINESS
-        if variant != "multi-unit":
-            assert payload["failed"][0]["details"] == {"inputs": [{"role": "brief", "basename": "<withheld>"}]}
-    else:
-        assert not report.exists()
-    assert all(canary not in exposed for canary in (str(brief), brief.name, "PRIVATE_ERROR_CANARY", "private.invalid"))
-    if variant in ("multi-unit", "unreadable"):
-        assert original_read(brief) == raw
-    elif variant == "directory":
-        assert brief.is_dir() and not list(brief.iterdir())
-    else:
-        assert not brief.exists()
-    if report_mode == "under-output":
-        assert {path.relative_to(out).as_posix() for path in out.rglob("*")} == {"reports", "reports/status.json"}
-    else:
-        assert not out.exists()
-
-
 @pytest.mark.parametrize(
     "destination",
     ["reporting-marker"],
@@ -5061,9 +4946,7 @@ def test_json_destination_reserved_namespace_is_rejected(  # pylint: disable=too
 ) -> None:
     """A refused report cannot create a marker or scratch namespace and poison subsequent reporting."""
     bundle, out = tmp_path / "bundle", tmp_path / "packages"
-    write_engine_report(bundle, workbooks=[UNIT, "Other"])
-    brief = tmp_path / "customer-sql01-password-SuperSecret.md"
-    brief.write_bytes(b"invalid supplied brief bytes must remain intact")
+    write_engine_report(bundle, workbooks=[UNIT, "Other"], datasources=[UNIT])
     digest = hashlib.sha256(b"Other").hexdigest()[:8]
     report = {
         "reporting-marker": out / "reporting" / "package-manifest.json",
@@ -5087,8 +4970,6 @@ def test_json_destination_reserved_namespace_is_rejected(  # pylint: disable=too
         str(out),
         "--unit",
         UNIT,
-        "--brief",
-        str(brief),
         "--json",
         str(report),
     ]
@@ -5103,7 +4984,7 @@ def test_json_destination_reserved_namespace_is_rejected(  # pylint: disable=too
     assert refused.value.code == 2
     captured = capsys.readouterr()
     assert "--json destination is unsafe or unassessable" in captured.err
-    assert all(value not in captured.err for value in (str(report), str(brief), brief.name))
+    assert str(report) not in captured.err
     assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_dir()} == before_dirs
     if not existing:
@@ -5120,11 +5001,9 @@ def test_json_destination_reserved_namespace_is_rejected(  # pylint: disable=too
     ("unassessable", "fault"),
     [
         pytest.param("report", "stat-denied", id="stat-denied-report"),
-        pytest.param("brief", "stat-denied", id="stat-denied-brief"),
         pytest.param("output", "stat-denied", id="stat-denied-output"),
         pytest.param("package-member", "stat-denied", id="stat-denied-package-member"),
         pytest.param("report", "identity-unavailable", id="identity-unavailable-report"),
-        pytest.param("brief", "identity-unavailable", id="identity-unavailable-brief"),
         pytest.param("output", "identity-unavailable", id="identity-unavailable-output"),
     ],
 )
@@ -5138,15 +5017,14 @@ def test_json_destination_unassessable_identity_refuses_before_writes(  # pylint
     """Unreadable metadata or an unusable native ID cannot turn into a non-alias verdict."""
     bundle, out = tmp_path / "bundle", tmp_path / "packages"
     write_engine_report(bundle, workbooks=[UNIT, "Other"])
-    brief, report = tmp_path / "private-brief.md", tmp_path / "private-status.json"
-    brief.write_bytes(b"PRIVATE_BRIEF_CANARY")
+    report = tmp_path / "private-status.json"
     report.write_bytes(b'{"stale": true}\n')
     package = out / "Existing"
     package.mkdir(parents=True)
     (package / "package-manifest.json").write_bytes(b'{"existing_package": true}\n')
     member = package / "held.txt"
     member.write_bytes(b"existing artifact bytes")
-    target = {"report": report, "brief": brief, "output": out, "package-member": member}[unassessable]
+    target = {"report": report, "output": out, "package-member": member}[unassessable]
     before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     original = Path.lstat
 
@@ -5170,7 +5048,7 @@ def test_json_destination_unassessable_identity_refuses_before_writes(  # pylint
 
         monkeypatch.setattr(pkg, "_windows_directory", unavailable)
     with pytest.raises(SystemExit) as refused:
-        pkg.main(["--bundle", str(bundle), "--out", str(out), "--brief", str(brief), "--json", str(report)])
+        pkg.main(["--bundle", str(bundle), "--out", str(out), "--json", str(report)])
     assert refused.value.code == 2
     captured = capsys.readouterr()
     assert "--json destination is unsafe or unassessable" in captured.err
@@ -5178,15 +5056,43 @@ def test_json_destination_unassessable_identity_refuses_before_writes(  # pylint
     assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
 
 
+def test_external_brief_cannot_override_scope_or_replace_a_package(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Even an otherwise valid policy file is refused before any output can be replaced."""
+    bundle, oracle = _bundle(tmp_path)
+    _package(tmp_path, bundle, oracle)
+    brief = _out(tmp_path) / UNIT / "migration-brief.md"
+    original = brief.read_bytes()
+    external = tmp_path / "PRIVATE_CANARY.md"
+    external.write_bytes(original.replace(b'"none"', b'"required"'))
+    with pytest.raises(SystemExit) as refused:
+        pkg.main(
+            [
+                "--bundle",
+                str(bundle),
+                "--out",
+                str(_out(tmp_path)),
+                "--brief",
+                str(external),
+                "--discard-package-edits",
+            ]
+        )
+    assert refused.value.code == 2
+    error = capsys.readouterr().err
+    assert "Re-package without it" in error and external.name not in error
+    assert brief.read_bytes() == original
+
+
 @pytest.mark.parametrize("variant", ["unknown-switch", "invalid-bundle"])
-def test_brief_reporting_does_not_reclassify_ordinary_usage_errors(tmp_path: Path, variant: str) -> None:
+def test_reporting_does_not_reclassify_ordinary_usage_errors(tmp_path: Path, variant: str) -> None:
     """No valid selected cohort exists in these cases, so argparse and the prior report remain unchanged."""
     bundle = tmp_path / "bundle"
     write_engine_report(bundle, workbooks=[UNIT])
     out, report = tmp_path / "packages", tmp_path / "status.json"
     stale = b'{"prior": "usage errors do not replace reports"}\n'
     report.write_bytes(stale)
-    command = ["--brief", str(tmp_path / "absent.md"), "--json", str(report)]
+    command = ["--json", str(report)]
     if variant != "missing-bundle":
         command.extend(["--bundle", str(bundle if variant != "invalid-bundle" else tmp_path / "absent-bundle")])
     if variant != "missing-out":
@@ -5215,64 +5121,3 @@ def test_typed_input_diagnostics_withhold_unsafe_basenames(basename: str) -> Non
     row = pkg._failure_row(failure)  # pylint: disable=protected-access
     assert row["details"] == {"inputs": [{"role": "handover", "basename": "<withheld>"}]}
     assert "PRIVATE_" not in json.dumps(row)
-
-
-_BRIEF_BASENAME_CANARIES = (
-    "customer-sql01-password-SuperSecret.md",
-    "customersql01internalcontoso.md",
-    "BearerTokenA17Z9X8SuperSecret7.md",
-)
-
-
-@pytest.mark.parametrize(
-    ("basename", "fault"),
-    [
-        *(
-            pytest.param(basename, "invalid-utf8", id=f"invalid-utf8-{name}")
-            for basename, name in zip(_BRIEF_BASENAME_CANARIES, ("credential", "hostname", "token"), strict=True)
-        ),
-        *(
-            pytest.param(_BRIEF_BASENAME_CANARIES[0], fault, id=f"{fault}-credential")
-            for fault in ("wrong-unit", "wrong-scope", "unsafe-text")
-        ),
-    ],
-)
-def test_cli_brief_diagnostics_withhold_caller_basenames(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], basename: str, fault: str
-) -> None:
-    """Both brief read/parse failures withhold alphanumeric identifiers in JSON and rendered output."""
-    bundle, oracle = _bundle(tmp_path)
-    brief = tmp_path / basename
-    raw = (
-        '+++\nschema = "phase1-start-ready/v1"\n'
-        f'unit = "{("OtherUnit" if fault == "wrong-unit" else UNIT)}"\n'
-        f'scope = "{("model_only" if fault == "wrong-scope" else "model_and_report")}"\n'
-        'fallback_authorization = "stop"\n+++\n'
-    ).encode("utf-8")
-    if fault == "invalid-utf8":
-        raw = b"\xff"
-    elif fault == "unsafe-text":
-        raw += b"\nX-Tableau-Auth: PRIVATE_HEADER_CANARY\n"
-    expected_code = {
-        "invalid-utf8": "brief_unreadable",
-        "wrong-unit": "brief_unit_mismatch",
-        "wrong-scope": "brief_scope_mismatch",
-        "unsafe-text": "brief_contains_unsafe_text",
-    }[fault]
-    brief.write_bytes(raw)
-    report = tmp_path / "brief-diagnostics.json"
-    code = _batch_main(
-        tmp_path, bundle, oracle, report, "--assets", str(bundle.parent / "assets"), "--brief", str(brief)
-    )
-    payload = json.loads(report.read_bytes())
-    captured = capsys.readouterr()
-
-    assert code == pkg.EXIT_UNIT_FAILED and len(payload["failed"]) == 1
-    failure = payload["failed"][0]
-    assert failure["reason_code"] == expected_code
-    assert failure["details"] == {"inputs": [{"role": "brief", "basename": "<withheld>"}]}
-    assert failure["reason"] == "construction failed; input_role=brief basename=<withheld>"
-    assert failure["reason"] in captured.err and failure["reason"] in captured.out
-    exposed = report.read_text(encoding="utf-8") + captured.err + captured.out
-    assert basename not in exposed and str(brief) not in exposed and "PRIVATE_HEADER_CANARY" not in exposed
-    assert brief.read_bytes() == raw and not _out(tmp_path).exists()

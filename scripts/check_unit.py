@@ -75,10 +75,7 @@ COMPLETE_DISCLAIMER = (
     "under the documented Phase-2 evidence contract. This checker does not authenticate the token's producer "
     "or establish that this is the latest snapshot ever produced."
 )
-NUMERIC_WAIVER = (
-    "Exact Tableau-versus-Power-BI numeric comparison was not performed because the commissioned brief "
-    "explicitly waived it."
-)
+NUMERIC_DISCLOSURE = "Numbers were not compared with Tableau."
 NOT_COMPLETE = "Phase-2 COMPLETE was not established."
 _TARGET_FIELDS = ("unit", "kind", "report_path", "model_path", "pbip_path")
 _IMPORT_CATEGORIES = frozenset({"file_ok", "remote_import", "inline"})
@@ -3111,26 +3108,34 @@ class _PinnedSnapshot:
 
 def _completion_row(check_id: str, stage: str, code: str, status: str = STATUS_NOT_CHECKED) -> dict[str, Any]:
     verdict = "FINDINGS" if status == STATUS_FINDINGS else "CANNOT_ESTABLISH"
+    detail = code if status == STATUS_PASS else f"{verdict}({stage}): {code}. {NOT_COMPLETE}"
+    if code.startswith("brief_") or code == "projection-invalid":
+        detail += f" {roles.REPACKAGE_GUIDANCE}"
     return {
         "id": check_id,
         "status": status,
         "stage": stage,
         "code": code,
-        "detail": code if status == STATUS_PASS else f"{verdict}({stage}): {code}. {NOT_COMPLETE}",
+        "detail": detail,
     }
 
 
-def _numeric_check(policy: roles.BriefPolicy | None, code: str | None = None) -> dict[str, Any]:
+def _numeric_check(
+    policy: roles.BriefPolicy | None, code: str | None = None, *, current: bool = False
+) -> dict[str, Any]:
     if code is None and policy is not None and policy.numeric_obligation == "none":
-        return {
-            "id": "numeric-obligation",
-            "status": STATUS_PASS,
-            "numeric_obligation": "none",
-            "numeric_evidence": "unestablished",
-            "detail": NUMERIC_WAIVER,
-        }
+        row = _completion_row(
+            "numeric-obligation", "NUMERIC", "numbers_not_compared", STATUS_PASS if current else STATUS_NOT_CHECKED
+        )
+        row["detail"] += f": {NUMERIC_DISCLOSURE}" if current else f" {NUMERIC_DISCLOSURE}"
+    else:
+        row = _completion_row(
+            "numeric-obligation",
+            "NUMERIC",
+            code or ("numeric_required_unsupported" if policy else "numeric_authority_unestablished"),
+        )
     return {
-        **_completion_row("numeric-obligation", "NUMERIC", code or "numeric_required_unsupported"),
+        **row,
         "numeric_obligation": policy.numeric_obligation if policy else None,
         "numeric_evidence": "unestablished",
     }
@@ -3265,7 +3270,6 @@ def _current_source_data(snapshot: _PinnedSnapshot, target: Path, data_evidence_
         snapshot.handoff.stored_data_access,
         snapshot.handoff.facts,
         requested_scope=snapshot.policy.requested_scope,
-        fallback_authorization=snapshot.policy.fallback_authorization,
         provider=None,
     )
     direct = (
@@ -3273,9 +3277,7 @@ def _current_source_data(snapshot: _PinnedSnapshot, target: Path, data_evidence_
         and assessment.max_phase2_claim == "data_validated"
         and assessment.provider_unit is None
     )
-    validated = (
-        direct and assessment.state in ("local_import_ready", "live_data_ok") and assessment.validation == "validated"
-    )
+    validated = direct and assessment.state == "local_import_ready" and assessment.validation == "validated"
     proved = (
         direct
         and assessment.state == "live_unproven"
@@ -3405,12 +3407,15 @@ def _completion_inputs(  # pylint: disable=too-many-return-statements,too-many-l
         else None,
     )
     checks = [_completion_row("iteration-history", "HISTORY", f"current_final_v{version}", STATUS_PASS)]
-    check = _current_source_data(snapshot, target, _data_observations(chain[-1].payload["generated"])["status"])
+    observations = _data_observations(chain[-1].payload["generated"])
+    check = _current_source_data(snapshot, target, observations["status"])
     checks.append(check)
     if check["status"] != STATUS_PASS:
+        if observations["status"] != STATUS_PASS:
+            checks.append(observations)
         return None, [
             *checks,
-            _numeric_check(policy, None if policy.numeric_obligation == "required" else "numeric_waiver_not_applied"),
+            _numeric_check(policy),
             _completion_row("finalized", "SOURCE_DATA", check["code"]),
         ]
     for check_func in (
@@ -3422,9 +3427,7 @@ def _completion_inputs(  # pylint: disable=too-many-return-statements,too-many-l
         if check["status"] != STATUS_PASS:
             return None, [
                 *checks,
-                _numeric_check(
-                    policy, None if policy.numeric_obligation == "required" else "numeric_waiver_not_applied"
-                ),
+                _numeric_check(policy),
                 _completion_row("finalized", check["stage"], check["code"]),
             ]
     return snapshot, checks
@@ -3836,12 +3839,7 @@ def run_all(  # pylint: disable=too-many-branches,too-many-arguments,too-many-po
                 discovery=False,
             )
         if reference_dir is not None or oracle_dir is not None:
-            checks.append(
-                _numeric_check(
-                    snapshot.policy,
-                    None if snapshot.policy.numeric_obligation == "required" else "numeric_waiver_not_applied",
-                )
-            )
+            checks.append(_numeric_check(snapshot.policy))
             checks.append(_completion_row("finalized", "REFERENCE", "external_evidence_override_not_supported"))
             return _finalize(target, checks, {"path": None, "entries": [], "invalid": []}, scope, discovery=False)
     exemptions = load_exemptions(target)
@@ -3860,14 +3858,7 @@ def run_all(  # pylint: disable=too-many-branches,too-many-arguments,too-many-po
         checks.append(page)
         if page["status"] == STATUS_PRECONDITION_FAILED:
             if scope == SCOPE_ALL:
-                checks.append(
-                    _numeric_check(
-                        snapshot.policy if snapshot else None,
-                        "numeric_waiver_not_applied"
-                        if snapshot and snapshot.policy.numeric_obligation == "none"
-                        else None,
-                    )
-                )
+                checks.append(_numeric_check(snapshot.policy if snapshot else None))
                 checks.append(_completion_row("finalized", "PRECONDITION", "page_parity_failed"))
             return _finalize(
                 target, checks, exemptions, scope=scope, stopped_after="page-parity", discovery=snapshot is None
@@ -3916,15 +3907,16 @@ def _finish_completion(target: Path, snapshot: _PinnedSnapshot | None, checks: l
     current = _approval_unchanged(snapshot, _same_snapshot(snapshot, target))
     checks.append(current)
     numeric = _numeric_check(
-        snapshot.policy, None if current["status"] == STATUS_PASS else "current_numeric_authority_unestablished"
+        snapshot.policy,
+        None if current["status"] == STATUS_PASS else "current_numeric_authority_unestablished",
+        current=True,
     )
     checks.append(numeric)
     if numeric["status"] == STATUS_PASS:
-        # Preserve the original facts verbatim; only numeric coverage is waived by current v2 none.
+        # Preserve the measured facts; only numeric coverage is out of scope under current v3 none.
         for check in checks:
             if check["id"] == "oracle-coverage" and "visual_missing" in check:
                 check["numeric_obligation"] = "none"
-                check["numeric_waiver"] = NUMERIC_WAIVER
                 # An empty or unknown denominator is not a measured numeric-only shortfall.
                 pages, visual_present = check.get("pages"), check.get("visual_present")
                 if type(pages) is not int or type(visual_present) is not int:  # pylint: disable=unidiomatic-typecheck
@@ -4198,7 +4190,7 @@ def _render_check_headline(check: dict[str, Any]) -> list[str]:  # pylint: disab
 
     Extracted from ``render`` because the per-gate special cases are a growing if/elif chain: adding
     the path-ceiling row pushed ``render`` to 13 branches against pylint's limit of 12 (R0912). This
-    keeps each gate's bespoke headline in one named place instead of buying a waiver.
+    keeps each gate's bespoke headline in one named place.
     """
     check_id = check["id"]
     status = check["status"]

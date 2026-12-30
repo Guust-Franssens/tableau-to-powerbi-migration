@@ -234,9 +234,8 @@ missing credentials nor source reachability.
    local shipped-artifact evidence or independent fidelity validation.
 5. **Completion:** START_READY may admit `live_unproven`, not certify data access. COMPLETE still
    needs a same-run PASS `data-evidence` row: full refresh, persist and positive named canaries,
-   plus independent shipped-artifact fidelity sign-off. Only a brief with
-   `fallback_authorization: model_only_unvalidated` permits model-only fallback; that result remains
-   **UNVALIDATED**, never `DATA_OK` or validated report data.
+   plus independent shipped-artifact fidelity sign-off. Never downgrade a live source to model-only.
+   A requested datasource model is a delivery scope, not a substitute for real-data proof.
 
 ## Notes / gotchas
 
