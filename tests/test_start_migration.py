@@ -859,6 +859,7 @@ def test_site_run_streams_children_allocates_under_toolkit_and_has_honest_handof
     assert "[1/5] survey - running elapsed=16s" in pipeline.before_exit[0].out
     assert all(entry["stdout"] is None and entry["stderr"] is None for entry in pipeline.options)
     assert all(command[1:3] == ["-u", "-B"] for command in pipeline.commands)
+    assert "--tableau-live-lookup" in pipeline.commands[-1]
     assert all(entry["env"]["PYTHONUNBUFFERED"] == "1" for entry in pipeline.options)
     assert pipeline.preflight[0][0] == [
         "powershell",

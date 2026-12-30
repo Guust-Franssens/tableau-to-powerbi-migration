@@ -1115,6 +1115,7 @@ def main(
             str(bundle),
             "--scope-survey",
             str(survey_path),
+            "--tableau-live-lookup",
         ]
         if args.storage_decision:
             bundle_command.extend(["--storage-decision", str(args.storage_decision)])

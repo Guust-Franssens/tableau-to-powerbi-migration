@@ -979,7 +979,9 @@ def _scope_main(case: ScopeCase, monkeypatch, *extra: str) -> int:
     engine = _versioned_engine(case.source.parent / "engine", "2.368.0")
     monkeypatch.setattr(run_estate, "preflight_estate_path_ceiling", lambda *_: (True, "fixture path budget"))
     monkeypatch.setattr(
-        run_estate, "stamp_inputs", lambda *_: run_estate.ProvenanceStampResult(True, "local_only", "fixture")
+        run_estate,
+        "stamp_inputs",
+        lambda *_, live_lookup: run_estate.ProvenanceStampResult(True, "local_only", "fixture"),
     )
     return run_estate.main(_landing_argv(engine, case.source, case.bundle, *extra))
 
@@ -2099,7 +2101,7 @@ def test_slice_only_with_input_skips_the_pre_conversion_projection(tmp_path: Pat
     monkeypatch.setattr(
         run_estate,
         "stamp_inputs",
-        lambda _input, out_dir, *_timeout: (
+        lambda _input, out_dir, *_timeout, live_lookup: (
             stamped.append(out_dir) or run_estate.ProvenanceStampResult(True, "local_only", "fixture")
         ),
     )
@@ -2762,7 +2764,9 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
 
 
 def _prepare_id_run_gates(monkeypatch) -> None:
-    monkeypatch.setattr(run_estate, "stamp_inputs", lambda *_args: run_estate.ProvenanceStampResult(True, "ok", "ok"))
+    monkeypatch.setattr(
+        run_estate, "stamp_inputs", lambda *_args, live_lookup: run_estate.ProvenanceStampResult(True, "ok", "ok")
+    )
     monkeypatch.setattr(run_estate, "check_definition_of_done", lambda _report: (True, "pass"))
     monkeypatch.setattr(run_estate, "find_approval_collisions", lambda _report: {})
     monkeypatch.setattr(run_estate, "check_blank_placeholders", lambda _path: {"status": "OK"})
@@ -4029,7 +4033,7 @@ def _emitted_run(
     monkeypatch.setattr(
         run_estate,
         "stamp_inputs",
-        lambda _input, out_dir, *_timeout: (
+        lambda _input, out_dir, *_timeout, live_lookup: (
             stamped.append(out_dir)
             or run_estate.ProvenanceStampResult(True, "local_only", "fixture provenance published")
         ),
@@ -5214,8 +5218,8 @@ def _supervise(
     supervise = run_estate.collect_provenance
     seen: list[run_estate.ProvenanceOutcome] = []
 
-    def collect(input_dir, timeout=timeout_sec, **_kwargs):
-        outcome = supervise(input_dir, timeout, entry=entry)
+    def collect(input_dir, timeout=timeout_sec, *, live_lookup):
+        outcome = supervise(input_dir, timeout, entry=entry, live_lookup=live_lookup)
         seen.append(outcome)
         return outcome
 
@@ -5230,7 +5234,7 @@ def _supervise(
     monkeypatch.setattr(run_estate, "write_source_provenance", write)
 
     started = time.monotonic()
-    stamped = run_estate.stamp_inputs(tmp_path, out, timeout_sec)
+    stamped = run_estate.stamp_inputs(tmp_path, out, timeout_sec, live_lookup=entry is not provenance_workers.succeeds)
     elapsed = time.monotonic() - started
     assert len(published) == 1, "PUBLISH_COUNT: the parent must attempt publication exactly once"
     assert elapsed < ELAPSED_BOUND_SEC - WORKER_TIMEOUT_SEC + timeout_sec, (
@@ -5640,7 +5644,7 @@ def test_the_real_worker_speaks_exactly_the_protocol_the_parent_accepts(tmp_path
     assert "unit.twb" in json.dumps(state.terminal), "the terminal result is the one that names files"
 
 
-def _protocol_main(tmp_path: Path, monkeypatch, messages: list[dict]) -> tuple[int, dict, Path]:
+def _protocol_main(tmp_path: Path, monkeypatch, messages: list[dict], *, live: bool = True) -> tuple[int, dict, Path]:
     """Replay a spawned worker through the actual coordinator and its one publication attempt."""
     engine = _versioned_engine(tmp_path / "engine", "2.339.0")
     src, out = tmp_path / "src", tmp_path / "bundle"
@@ -5650,8 +5654,13 @@ def _protocol_main(tmp_path: Path, monkeypatch, messages: list[dict]) -> tuple[i
     collect, publish = run_estate.collect_provenance, run_estate.write_source_provenance
     outcomes, publications = [], []
 
-    def replay(input_dir: Path, timeout_sec: float) -> run_estate.ProvenanceOutcome:
-        outcome = collect(input_dir, timeout_sec, entry=functools.partial(provenance_workers.sends_messages, messages))
+    def replay(input_dir: Path, timeout_sec: float, *, live_lookup: bool) -> run_estate.ProvenanceOutcome:
+        outcome = collect(
+            input_dir,
+            timeout_sec,
+            entry=functools.partial(provenance_workers.sends_messages, messages),
+            live_lookup=live_lookup,
+        )
         outcomes.append(outcome)
         return outcome
 
@@ -5661,7 +5670,10 @@ def _protocol_main(tmp_path: Path, monkeypatch, messages: list[dict]) -> tuple[i
 
     monkeypatch.setattr(run_estate, "collect_provenance", replay)
     monkeypatch.setattr(run_estate, "write_source_provenance", write)
-    code = run_estate.main([*_landing_argv(engine, src, out), "--provenance-timeout-sec", str(WORKER_TIMEOUT_SEC)])
+    argv = [*_landing_argv(engine, src, out), "--provenance-timeout-sec", str(WORKER_TIMEOUT_SEC)]
+    if live:
+        argv.append("--tableau-live-lookup")
+    code = run_estate.main(argv)
     assert len(publications) == 1, "PUBLISH_COUNT: protocol outcomes must publish exactly once"
     assert len(outcomes) == 1 and outcomes[0].worker_pid is not None, "the control never spawned its worker"
     assert not outcomes[0].expired and outcomes[0].worker_alive is False, "not a protocol verdict"
@@ -5727,11 +5739,11 @@ def test_real_inventory_result_publishes_once_and_binds_later_phases(
             document["workbooks"]["workbook"][0]["name"] = "unit"
     site = fixtures._install(monkeypatch, fixtures.RecordingSite(fixtures.LIVE_ENV, inventory_document=document))
     reporter = fixtures.RecordingReporter()
-    result = fixtures.prov.build(source, fixtures.LIVE_ENV if row_count is not None else {}, reporter)
+    result = fixtures.prov.build(source, fixtures.LIVE_ENV, reporter, live_lookup=row_count is not None)
     reporter.terminal(result)
     messages = json.loads(json.dumps(reporter.messages, allow_nan=False))
 
-    code, artifact, out = _protocol_main(tmp_path, monkeypatch, messages)
+    code, artifact, out = _protocol_main(tmp_path, monkeypatch, messages, live=row_count is not None)
 
     assert artifact == result, "PAGINATION_PROTOCOL_RESULT: the typed result was replaced or lost"
     assert artifact["phase"]["status"] == status
@@ -5870,7 +5882,9 @@ def test_spawned_inventory_sequences_are_bound_to_the_supervised_protocol(
                 "errors": [{"code": "inventory-failed", "operation": "inventory", "exception_class": "ValueError"}],
             }
     total = 2 if scenario == "partial-duplicate-luid-attempts" else 1
-    _assert_protocol_refused(_protocol_main(tmp_path, monkeypatch, messages), total)
+    _assert_protocol_refused(
+        _protocol_main(tmp_path, monkeypatch, messages, live=not scenario.startswith("offline")), total
+    )
 
 
 @pytest.mark.parametrize("status", ["partial", "failed"])
@@ -6014,7 +6028,9 @@ def test_real_worker_known_pagination_survives_later_interruption_in_parent(
         if message.get("operation") == "content" and interruption == "cancel":
             flag.value = 1
 
-    fixtures.prov.provenance_worker(SimpleNamespace(send=send, close=lambda: None), flag, {"input": str(source)})
+    fixtures.prov.provenance_worker(
+        SimpleNamespace(send=send, close=lambda: None), flag, {"input": str(source), "live_lookup": True}
+    )
     error_code = "cancelled" if interruption == "cancel" else "live-lookup-failed"
     for message in messages:
         if "result" in message:
@@ -6101,7 +6117,7 @@ def test_spawned_local_only_cannot_carry_live_result_semantics(tmp_path: Path, m
     messages = provenance_workers.protocol_messages(live=False)
     origin = provenance_workers.protocol_messages()[-1]["result"]["inputs"][0]["origin"]
     messages[-1]["result"]["inputs"][0]["origin"] = origin
-    _assert_protocol_refused(_protocol_main(tmp_path, monkeypatch, messages), 1)
+    _assert_protocol_refused(_protocol_main(tmp_path, monkeypatch, messages, live=False), 1)
 
 
 @pytest.mark.parametrize(
@@ -6150,9 +6166,21 @@ def test_spawned_full_live_success_is_accepted(tmp_path: Path, monkeypatch, matc
 def test_spawned_true_local_only_is_accepted(tmp_path: Path, monkeypatch) -> None:
     """Positive control: no live intent, no live operations and a genuinely local result."""
     messages = provenance_workers.protocol_messages(live=False)
-    code, artifact, _out = _protocol_main(tmp_path, monkeypatch, messages)
+    code, artifact, _out = _protocol_main(tmp_path, monkeypatch, messages, live=False)
     assert artifact == messages[-1]["result"], "TRUE_LOCAL_ONLY: an independently local run was refused"
     assert code == 0
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_worker_cannot_change_launch_permission(tmp_path: Path, monkeypatch, live: bool) -> None:
+    messages = provenance_workers.protocol_messages(live=not live)
+    _assert_protocol_refused(_protocol_main(tmp_path, monkeypatch, messages, live=live), 1)
+
+
+def test_live_lookup_requires_input_even_for_slice_only(tmp_path: Path) -> None:
+    assert (
+        run_estate.main(["--slice-only", "--output", str(tmp_path), "--tableau-live-lookup"]) == run_estate.EXIT_USAGE
+    )
 
 
 @pytest.mark.parametrize("basename", ["Sales:Q3.twb", r"Sales\Q3.twb"])

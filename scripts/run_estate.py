@@ -4,7 +4,7 @@ purpose: run the deterministic tier over an ESTATE and turn its output into some
          handover slices, and a phase-timing record.
 usage:   python scripts/run_estate.py --input <folder-of-.twb/.twbx/.tds/.tdsx> --output <bundle-dir>
                                       [--approved-dax <file.json>] [--storage-decision <file.json>] [--dry-run]
-                                      [--scope-survey <estate_survey.json>]
+                                      [--scope-survey <estate_survey.json>] [--tableau-live-lookup]
                                       [--accept-bundle-rewrite] [--accept-engine-version-change]
          python scripts/run_estate.py --slice-only --output <existing-bundle-dir>
 
@@ -2125,6 +2125,7 @@ class _ProvenanceState:  # pylint: disable=too-many-instance-attributes
         *,
         input_dir: Path | None = None,
         launch_inputs: tuple[Path, ...] | None = None,
+        expected_live: bool | None = None,
     ) -> None:
         self._emit = emit
         self.input_dir = input_dir
@@ -2136,6 +2137,7 @@ class _ProvenanceState:  # pylint: disable=too-many-instance-attributes
         self.snapshot: dict | None = None
         self.terminal: dict | None = None
         self.live_requested: bool | None = None
+        self.expected_live = expected_live
         self.inventory: prov.InventoryCompleteness | None = None
         self.inventory_failed = False
         self.matched_count = 0
@@ -2164,6 +2166,7 @@ class _ProvenanceState:  # pylint: disable=too-many-instance-attributes
         elif kind == prov.MSG_PUBLISHED_EVIDENCE:
             candidate.prepare_published_evidence(message)
         elif kind == prov.MSG_LOOKUP_INTENT:
+            _require(self.expected_live is None or message["requested"] is self.expected_live)
             _require(self.live_requested is None and self.total is not None and self.total > 0)
             _require(self.operation == prov.OP_FINGERPRINT and len(self.checkpoints) == self.total)
             _require(self.counters.get(prov.OP_COLLECT_INPUTS) == 1)
@@ -2647,7 +2650,7 @@ def _worker_document(state: _ProvenanceState, code: str | None, stopped: _Worker
 
 
 # Keep the process and both endpoint lifetimes explicit through setup failure and bounded cleanup.
-# pylint: disable-next=too-many-locals
+# pylint: disable-next=too-many-locals,too-many-arguments
 def collect_provenance(
     input_dir: Path,
     timeout_sec: float = PROVENANCE_TIMEOUT_DEFAULT_SEC,
@@ -2655,6 +2658,7 @@ def collect_provenance(
     env_path: Path | None = None,
     *,
     launch_inputs: tuple[Path, ...] | None = None,
+    live_lookup: bool = False,
 ) -> ProvenanceOutcome:
     """Run the whole provenance computation in one leaf worker under one absolute deadline.
 
@@ -2670,6 +2674,7 @@ def collect_provenance(
     state = _ProvenanceState(
         input_dir=input_dir if entry is None or entry is prov.provenance_worker else None,
         launch_inputs=launch_inputs,
+        expected_live=live_lookup,
     )
     process = receiver = recv = send = cancel = None
     worker_pid = None
@@ -2685,7 +2690,11 @@ def collect_provenance(
         cancel = context.RawValue("b", 0)
         process = context.Process(
             target=entry or prov.provenance_worker,
-            args=(send, cancel, {"input": str(input_dir), "env": str(env_path or Path(".env"))}),
+            args=(
+                send,
+                cancel,
+                {"input": str(input_dir), "env": str(env_path or Path(".env")), "live_lookup": live_lookup},
+            ),
             daemon=True,
         )
         # Reject an unpicklable injected entry BEFORE Windows creates a bootstrap child.
@@ -2735,13 +2744,12 @@ def collect_provenance(
 
 
 def stamp_inputs(
-    input_dir: Path, out_dir: Path, timeout_sec: float = PROVENANCE_TIMEOUT_DEFAULT_SEC
+    input_dir: Path, out_dir: Path, timeout_sec: float = PROVENANCE_TIMEOUT_DEFAULT_SEC, *, live_lookup: bool = False
 ) -> ProvenanceStampResult:
     """Record where each input workbook came from, into ``<out>/source-provenance.json``.
 
-    Every structured result is published, including empty, partial, timed-out and failed ones. Remote
-    lookup may honestly degrade to local-only evidence, but unassessable evidence or failed
-    publication blocks later phases.
+    Every structured result is published, including empty, partial, timed-out and failed ones.
+    A failed requested lookup or failed publication blocks later phases.
 
     A result is NORMALISED before it is published: a result that contradicts itself (a success or
     local_only status carrying no inputs, a count that is not a whole number, a count that disagrees
@@ -2755,7 +2763,7 @@ def stamp_inputs(
     """
     emit_provenance_phase_start(timeout_sec)
     try:
-        outcome = collect_provenance(input_dir, timeout_sec)
+        outcome = collect_provenance(input_dir, timeout_sec, live_lookup=live_lookup)
         result = prov.normalize_result(outcome.result)
     except Exception:  # pylint: disable=broad-exception-caught
         result = prov.phase_result(
@@ -3756,6 +3764,7 @@ def build_parser() -> argparse.ArgumentParser:
         "the engine migrates datasources before workbooks and feeds the result through ds_catalog",
     )
     parser.add_argument("--output", type=Path, required=True, help="bundle output folder")
+    prov.add_lookup_argument(parser)
     parser.add_argument(
         "--engine",
         type=Path,
@@ -3821,8 +3830,8 @@ def valid_provenance_timeout(timeout_sec: object) -> bool:
 
     ``0`` is not "no timeout" and not "local only", and neither is a negative, ``NaN`` or infinite
     value: each of them would either publish nothing or reinstate the unbounded stall this budget
-    exists to end. There is deliberately no disable sentinel - local-only operation comes from having
-    no live credentials, and stays deadline-bound because local reads and hashes block too.
+    exists to end. There is deliberately no disable sentinel - local reads and hashes block too,
+    so the default local-only operation stays deadline-bound.
     """
     return (
         isinstance(timeout_sec, (int, float))
@@ -4212,15 +4221,15 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         print("ERROR: --provenance-timeout-sec must be a finite number greater than zero", file=sys.stderr)
         return EXIT_USAGE
 
-    if not args.slice_only and not args.input:
-        print("ERROR: --input is required unless --slice-only is given", file=sys.stderr)
+    if not args.input and (not args.slice_only or args.live_lookup):
+        print("ERROR: --input is required unless --slice-only is given without --tableau-live-lookup", file=sys.stderr)
         return EXIT_USAGE
 
-    storage_error = validate_storage_decision(args.storage_decision, args.slice_only)
-    if storage_error:
+    if storage_error := validate_storage_decision(args.storage_decision, args.slice_only):
         print(f"ERROR: {storage_error}", file=sys.stderr)
         return EXIT_USAGE
 
+    prov.announce_lookup(args.live_lookup)
     engine, engine_code = resolve_run_engine(args)
     if engine_code != EXIT_OK:
         return engine_code
@@ -4258,10 +4267,9 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     # version. Measured cost of that gap: filing three upstream defects required reconstructing all
     # of it by hand, and it mattered - Tableau's samples differ between releases, so figures cited
     # against "Superstore" do not reproduce against a different build and the reader cannot tell.
-    # Best-effort and never fatal: a migration must not fail because a site was unreachable.
     if args.input:
         started = time.monotonic()
-        stamped = stamp_inputs(args.input, args.output, args.provenance_timeout_sec)
+        stamped = stamp_inputs(args.input, args.output, args.provenance_timeout_sec, live_lookup=args.live_lookup)
         phases.append(
             {
                 "phase": "provenance",

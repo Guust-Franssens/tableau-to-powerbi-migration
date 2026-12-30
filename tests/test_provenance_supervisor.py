@@ -748,7 +748,7 @@ def test_publisher_count_has_an_independent_positive_control(monkeypatch, tmp_pa
     """Removing or duplicating the publisher call must fail specifically on call multiplicity."""
     result = _result()
     outcome = estate.ProvenanceOutcome(result, 1, 1, None, False, 0, False)
-    monkeypatch.setattr(estate, "collect_provenance", lambda *_args: outcome)
+    monkeypatch.setattr(estate, "collect_provenance", lambda *_args, live_lookup: outcome)
     out = tmp_path / "bundle"
     published = _publication_spy(monkeypatch, out)
     stamped = estate.stamp_inputs(tmp_path, out)
@@ -1425,7 +1425,9 @@ def test_published_catalog_and_detail_remain_inside_existing_absolute_deadline(t
     root.mkdir()
     source = root / f"{P_WORKBOOK}_Consumer.twb"
     source.write_bytes(_published_xml())
-    outcome = estate.collect_provenance(root, timeout_sec=3.0, entry=_hanging_published_worker, launch_inputs=(source,))
+    outcome = estate.collect_provenance(
+        root, timeout_sec=3.0, entry=_hanging_published_worker, launch_inputs=(source,), live_lookup=True
+    )
     assert outcome.expired and outcome.worker_alive is False
     assert outcome.result["phase"]["status"] == "partial"
     assert outcome.result["phase"]["errors"][-1] == {"code": "deadline-expired", "operation": "content"}

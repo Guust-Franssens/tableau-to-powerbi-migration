@@ -3086,7 +3086,7 @@ def published_provenance_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     tree.write(source, encoding="utf-8")
     site = published_fixture.PublishedSite(source.read_bytes())
     published_fixture._install(monkeypatch, site)
-    payload = published_fixture.prov.build(source, published_fixture.LIVE_ENV)
+    payload = published_fixture.prov.build(source, published_fixture.LIVE_ENV, live_lookup=True)
     row = {
         "source_ordinal": 1,
         "published_key": "site/salesfeed",
