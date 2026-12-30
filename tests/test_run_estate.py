@@ -2790,9 +2790,6 @@ def test_local_file_start(tmp_path: Path, monkeypatch, capsys, suffix: str, publ
     original = tableau.twbx_bytes(sibling) if suffix == ".twbx" else _published_xml() if published else b"<workbook/>"
     source.write_bytes(original)
     engine = _id_staging_engine(tmp_path / "engine")
-    stamp = run_estate.stamp_inputs
-    _prepare_id_run_gates(monkeypatch)
-    monkeypatch.setattr(run_estate, "stamp_inputs", stamp)
     monkeypatch.setattr(run_estate, "run_engine", _id_bundle_engine([], consolidated=False))
     monkeypatch.setattr(start_migration, "_preflight", lambda _env: 0)
 
@@ -5703,12 +5700,8 @@ def _protocol_main(tmp_path: Path, monkeypatch, messages: list[dict], *, live: b
     outcomes, publications = [], []
 
     def replay(input_dir: Path, timeout_sec: float, *, live_lookup: bool) -> run_estate.ProvenanceOutcome:
-        outcome = collect(
-            input_dir,
-            timeout_sec,
-            entry=functools.partial(provenance_workers.sends_messages, messages),
-            live_lookup=live_lookup,
-        )
+        entry = functools.partial(provenance_workers.sends_messages, messages)
+        outcome = collect(input_dir, timeout_sec, entry=entry, live_lookup=live_lookup)
         outcomes.append(outcome)
         return outcome
 
@@ -5718,7 +5711,7 @@ def _protocol_main(tmp_path: Path, monkeypatch, messages: list[dict], *, live: b
 
     monkeypatch.setattr(run_estate, "collect_provenance", replay)
     monkeypatch.setattr(run_estate, "write_source_provenance", write)
-    argv = [*_landing_argv(engine, src, out), "--provenance-timeout-sec", str(WORKER_TIMEOUT_SEC)]
+    argv = _landing_argv(engine, src, out, "--provenance-timeout-sec", str(WORKER_TIMEOUT_SEC))
     if live:
         argv.append("--tableau-live-lookup")
     code = run_estate.main(argv)
@@ -5856,7 +5849,8 @@ def test_spawned_inventory_sequences_are_bound_to_the_supervised_protocol(
     facts_at = next(index for index, message in enumerate(messages) if message["kind"] == "inventory-facts")
     facts = messages[facts_at]
     results = [message["result"] for message in messages if "result" in message]
-    if scenario.startswith("offline"):
+    offline = scenario.startswith("offline")
+    if offline:
         messages = provenance_workers.protocol_messages(live=False)
         if scenario == "offline-facts":
             messages.insert(-1, facts)
@@ -5930,9 +5924,7 @@ def test_spawned_inventory_sequences_are_bound_to_the_supervised_protocol(
                 "errors": [{"code": "inventory-failed", "operation": "inventory", "exception_class": "ValueError"}],
             }
     total = 2 if scenario == "partial-duplicate-luid-attempts" else 1
-    _assert_protocol_refused(
-        _protocol_main(tmp_path, monkeypatch, messages, live=not scenario.startswith("offline")), total
-    )
+    _assert_protocol_refused(_protocol_main(tmp_path, monkeypatch, messages, live=not offline), total)
 
 
 @pytest.mark.parametrize("status", ["partial", "failed"])
