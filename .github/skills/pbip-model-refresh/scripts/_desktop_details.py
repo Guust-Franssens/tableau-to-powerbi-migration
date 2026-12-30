@@ -31,6 +31,7 @@ DETAILS_HELPER = Path(__file__)
 ERROR_CODE_LABEL = re.compile(r"(?:InnerException\d+\.)?PowerBINonFatalError_ErrorCode:")
 LOAD_ERROR = re.compile(
     r"[1-9][\d., ]* of the loaded queries contained errors\.|[\d., ]+ rows? loaded\. [1-9][\d., ]* errors?\."
+    r"|(?:[1-9][\d., ]* queries are|1 query is) blocked by the following errors?:"
 )
 IE_CLASS = "Internet Explorer_Server"
 COPY_CLASS = "js-copyDetails"
