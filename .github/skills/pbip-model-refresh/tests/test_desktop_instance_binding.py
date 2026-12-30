@@ -670,6 +670,7 @@ def test_unrequested_persistence_never_attributes_external_cache_changes(
         "cache  : persistence not requested (--verify-only; no refresh or save was run)"
     ]
     assert [line for line in out.splitlines() if line.startswith("REFRESH:")] == ["REFRESH: DATA_OK"]
+    assert "  data   : 42 row(s) in 'Orders'" in out
     assert "PERSISTED" not in out and "byte-identical" not in out
 
 
