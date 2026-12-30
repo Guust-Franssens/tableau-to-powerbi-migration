@@ -17,7 +17,7 @@ Open a local assessment to explore a Tableau site, or a migration to see blocker
 
 **Pin assessment** remembers one assessment per site in this Copilot session. Open a migration with **Change run**, then use **View assessment** and **Back to migration**. Refresh reads local evidence, not Tableau. Unpin from the original assessment. Runs without a known site or hosts without session storage can still be opened directly.
 
-Select a usage cutoff or a linked source to narrow the workbook list. **Complexity** follows that selection. Other charts describe the whole estate. **Reset** clears filters.
+In **Usage**, each row shows a target (80% or 99%), the first rank to reach it and the actual share of views. Select a row to filter the list, or select it again to clear. **Complexity** follows the filtered list. Other charts describe the whole assessment. **Reset** clears filters.
 
 **Lineage** distinguishes confirmed published source → workbook links from ambiguous references. Check the flagged references before choosing migration order. Candidate projects are not confirmed links; upstream tables are not inferred.
 
