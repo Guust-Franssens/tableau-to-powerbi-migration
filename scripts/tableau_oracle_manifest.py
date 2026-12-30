@@ -379,6 +379,7 @@ def read_recovery_sources(paths: list[Path]) -> list[RecoverySource]:  # pylint:
 # fact is a DIAGNOSTIC -- an otherwise-clean run still exits 0 -- exactly as `render_unestablished`
 # is a diagnostic rather than a failure.
 FLAG_DATA_EMPTY = "data_empty"
+FLAG_DATA_NOT_REQUESTED = "data_not_requested"
 
 # ...and WHY it is empty, as far as the capture can honestly tell. Two values, because there are
 # three real causes and the payload can only separate one of them:
@@ -909,7 +910,10 @@ def _partition(
     def statuses_for(record: dict[str, Any]) -> tuple[str | None, ...]:
         if selected is not None:
             return tuple((record.get(leg) or {}).get("status") for leg in selected.get(record.get("view_luid"), ()))
-        return (record.get("data", {}).get("status"), *_render_statuses(record, requested))
+        renders = _render_statuses(record, requested)
+        if requested and "data" not in record and FLAG_DATA_NOT_REQUESTED in (record.get("flags") or []):
+            return renders
+        return (record.get("data", {}).get("status"), *renders)
 
     statuses = {id(record): statuses_for(record) for record in records}
     ok = [r for r in records if r.get("data", {}).get("status") == "ok"]
@@ -1027,7 +1031,7 @@ def write_manifest(  # pylint: disable=too-many-locals
 ) -> int:
     """Write the manifest and return the process exit code.
 
-    Codes: 0 all selected views captured with assessable numeric evidence, 1 partial non-credential
+    Codes: 0 all selected legs captured with assessable numeric evidence when requested, 1 partial non-credential
     failure or unassessable numeric evidence, 2 credential-blocked, 3 total non-credential failure or
     unassessable numeric evidence, 4 no views selected, **5 a reference render was required but none
     was obtained**.
@@ -1195,9 +1199,7 @@ def write_manifest(  # pylint: disable=too-many-locals
     if reference_missing:
         LOG.error(
             "\nA reference render was REQUIRED (--reference-best) but NONE was captured across %d "
-            "view(s). The capability probe did not settle on a tier, so nothing was requested. This "
-            "run has data only and must not be treated as a complete capture; re-run once the probe "
-            "can reach a renderable view, or name a tier explicitly with --images/--svg/--pdf.",
+            "view(s). Check the capability probe and requested render statuses before re-running.",
             len(records),
         )
     elif run.reference_required and credential_only:

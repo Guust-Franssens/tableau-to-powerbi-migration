@@ -28,6 +28,7 @@ fidelity bug is **structurally unfalsifiable**, not merely unverified.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -144,6 +145,65 @@ def _view() -> dict:
 
 def _capture(session, tmp_path, wants=frozenset({"png"})) -> dict:
     return oracle.capture_view(session, _view(), tmp_path, wants, None)
+
+
+@pytest.mark.parametrize(
+    ("flags", "image", "exit_code"),
+    [
+        (["--images-only"], (200, PNG, {}), 0),
+        (["--images"], (200, PNG, {}), 3),
+        (["--images-only"], (400, FEDERATED_CREDENTIAL, {}), 2),
+        (["--images-only"], (400, "ExportViewException", {}), 3),
+        (["--images-only", "--reference-best"], (200, PNG, {}), 0),
+        (["--images-only", "--reference-best"], (400, "ExportViewException", {}), 3),
+    ],
+)
+def test_cli_only_exports_requested_legs(
+    monkeypatch, tmp_path: Path, flags: list[str], image: tuple, exit_code: int
+) -> None:
+    """A successful SVG cannot excuse a missing PNG, nor a PNG a requested CSV timeout."""
+    session = FakeSession(
+        {
+            "/data": [(0, TIMEOUT_BODY, {})],
+            "/image?resolution=high": [image],
+            "/image?format=svg": [(200, SVG, {"Content-Type": "image/svg+xml"})],
+            "/auth/signout": [(204, b"", {})],
+        },
+        retry=oracle.RetryPolicy(max_attempts=1),
+    )
+    creds = _creds()
+    env = {
+        "TABLEAU_SERVER_URL": creds.base,
+        "TABLEAU_SITE": creds.site,
+        "TABLEAU_PAT_NAME": creds.pat_name,
+        "TABLEAU_PAT_SECRET": creds.pat_secret,
+        "TABLEAU_REST_API_VERSION": creds.version,
+    }
+    monkeypatch.setattr(oracle, "resolve_env", lambda _path: env)
+    monkeypatch.setattr(oracle, "TableauSession", lambda *_args, **_kwargs: session)
+    monkeypatch.setattr(oracle, "select_views", lambda *_args: ([_view()], {"wb-1": "Workbook"}))
+    monkeypatch.setattr(oracle.tableau_view_types, "resolve_and_stamp", lambda *_args: None)
+    monkeypatch.setattr(oracle.capability, "server_info", lambda *_args, **_kwargs: {"rest_api_version": "3.29"})
+    monkeypatch.setattr(sys, "argv", ["capture_tableau_oracle.py", "--out", str(tmp_path), *flags])
+
+    assert oracle.main() == exit_code
+    manifest = json.loads((tmp_path / "oracle-manifest.json").read_text(encoding="utf-8"))
+    view = manifest["views"][0]
+    assert session.count("/image?resolution=high") == 1
+    assert manifest["captured_complete"] == int(exit_code == 0)
+    assert manifest["data_ok"] == 0 and "recovery" not in manifest
+    assert manifest["credential_blocked"] == int(exit_code == 2)
+    assert manifest["render_unestablished"] == int(image[0] != 200 and "--reference-best" not in flags)
+    if "--images-only" in flags:
+        assert session.count("/data") == 0 and "data" not in view
+        assert "data_not_requested" in view["flags"]
+        assert not (tmp_path / "data").exists()
+    else:
+        assert session.count("/data") == 1 and view["data"]["status"] == "transient"
+    if image[0] == 200:
+        assert (tmp_path / view["image"]["path"]).read_bytes() == PNG
+    if "--reference-best" in flags:
+        assert (tmp_path / view["svg"]["path"]).read_bytes() == SVG
 
 
 # ------------------------------------------------------- the defect: a skipped render, not a failed one
