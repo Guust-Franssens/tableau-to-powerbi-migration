@@ -30,6 +30,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import run_estate  # noqa: E402  # pylint: disable=wrong-import-position
+import start_migration  # noqa: E402  # pylint: disable=wrong-import-position
 import engine_input_staging  # noqa: E402  # pylint: disable=wrong-import-position
 import check_migration_progress  # noqa: E402  # pylint: disable=wrong-import-position
 import unit_ids  # noqa: E402  # pylint: disable=wrong-import-position
@@ -2775,6 +2776,53 @@ def _prepare_id_run_gates(monkeypatch) -> None:
     monkeypatch.setattr(run_estate, "print_summary", lambda *_args: None)
     monkeypatch.setattr(run_estate, "render_empty_model", lambda _report: "")
     monkeypatch.setattr(run_estate, "render_blank_placeholders", lambda _report: "")
+
+
+@pytest.mark.parametrize("suffix,published", [(".twb", False), (".twbx", False), (".twb", True)])
+@pytest.mark.usefixtures("pbir_gate_ok")
+def test_local_file_start(tmp_path: Path, monkeypatch, capsys, suffix: str, published: bool) -> None:
+    """An adjacent workbook and configured site are both outside the selected file."""
+    from mocks import tableau  # pylint: disable=import-outside-toplevel
+    from test_stamp_tableau_provenance import _published_xml  # pylint: disable=import-outside-toplevel
+
+    source = tmp_path / f"11111111-2222-3333-4444-555555555555_Sales{suffix}"
+    sibling = _write(tmp_path / "Sibling.twb", "<workbook/>")
+    original = tableau.twbx_bytes(sibling) if suffix == ".twbx" else _published_xml() if published else b"<workbook/>"
+    source.write_bytes(original)
+    engine = _id_staging_engine(tmp_path / "engine")
+    stamp = run_estate.stamp_inputs
+    _prepare_id_run_gates(monkeypatch)
+    monkeypatch.setattr(run_estate, "stamp_inputs", stamp)
+    monkeypatch.setattr(run_estate, "run_engine", _id_bundle_engine([], consolidated=False))
+    monkeypatch.setattr(start_migration, "_preflight", lambda _env: 0)
+
+    def convert(name, _index, command, _env, output, **_kwargs):
+        assert name == "bundle" and "--scope-survey" not in command and "--tableau-live-lookup" not in command
+        code = run_estate.main([*command[4:], "--engine", str(engine), "--allow-noncanonical-engine"])
+        return start_migration.StageResult(name, code, output)
+
+    monkeypatch.setattr(start_migration, "_run_child", convert)
+    monkeypatch.chdir(tmp_path)
+    site = tableau.TableauSite()
+    with tableau.serve(site) as base:
+        for key, value in tableau.env_for(site, base).items():
+            monkeypatch.setenv(key, value)
+        exit_code = start_migration.main(["--file", str(source), "--runs-parent", str(tmp_path)], diagnostic_env=True)
+        assert exit_code == (1 if published else 0)
+        assert not site.requests
+    (run,) = (tmp_path / "_runs").glob("*/run.json")
+    scope = json.loads(run.read_text(encoding="utf-8"))["scope"]
+    assert scope["kind"] == "file" and "server" not in scope and "site" not in scope
+    assert scope["selection"] == {"file": f"assets/{source.name}", "sha256": hashlib.sha256(original).hexdigest()}
+    (retained,) = (run.parent / "assets").iterdir()
+    assert retained.read_bytes() == source.read_bytes() == original and not retained.samefile(source)
+    (staged,) = (run.parent / "engine-input").iterdir()
+    assert staged.name == f"u0001{suffix}" and staged.samefile(retained)
+    if published:
+        errors = _provenance_artifact(run.parent / "bundle")["phase"]["errors"]
+        assert [error["code"] for error in errors] == ["published-authority-unavailable"]
+    else:
+        assert "References pending; fidelity NOT VERIFIED" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -6172,9 +6220,13 @@ def test_spawned_true_local_only_is_accepted(tmp_path: Path, monkeypatch) -> Non
 
 
 @pytest.mark.parametrize("live", [False, True])
-def test_worker_cannot_change_launch_permission(tmp_path: Path, monkeypatch, live: bool) -> None:
+def test_worker_cannot_change_launch_permission(tmp_path: Path, live: bool) -> None:
+    """A complete, otherwise legal history cannot change its parent's access decision."""
     messages = provenance_workers.protocol_messages(live=not live)
-    _assert_protocol_refused(_protocol_main(tmp_path, monkeypatch, messages, live=live), 1)
+    entry = functools.partial(provenance_workers.sends_messages, messages)
+    outcome = run_estate.collect_provenance(tmp_path, entry=entry, live_lookup=live)
+    assert outcome.result["phase"]["errors"][-1]["code"] == run_estate.PROVENANCE_PROTOCOL_CODE
+    assert outcome.result["inputs"][0]["input"]["sha256"] == provenance_workers.CHECKPOINT_SHA
 
 
 def test_live_lookup_requires_input_even_for_slice_only(tmp_path: Path) -> None:

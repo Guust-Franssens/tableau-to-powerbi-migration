@@ -540,7 +540,8 @@ def _owning_run_dir(args: argparse.Namespace) -> tuple[Path | None, str]:
         return None, "output_not_run_bundle"
     if work_dirs.check_run_location(manifest, run_dir).state != work_dirs.RUN_LOCATION_INTACT:
         return None, "output_not_run_bundle"
-    return run_dir, "run_bundle"
+    scope = manifest.get("scope")
+    return run_dir, "local_file" if isinstance(scope, dict) and scope.get("kind") == "file" else "run_bundle"
 
 
 def _unit_layout(args: argparse.Namespace) -> tuple[str, str, Path | None, list[dict[str, Any]] | None]:
@@ -552,11 +553,11 @@ def _unit_layout(args: argparse.Namespace) -> tuple[str, str, Path | None, list[
         entries = unit_ids.read_unit_index(run_dir)
     except unit_ids.UnitIndexInvalid as exc:
         return "refuse", f"invalid unit index ({exc.reason})", run_dir, None
-    if entries is not None:
-        return "workbook-ids", "unit_index_present", run_dir, entries
-    if _looks_like_bundle(run_dir / "bundle"):
+    if entries is None and _looks_like_bundle(run_dir / "bundle"):
         return "legacy", "legacy_output_present", run_dir, None
-    return "workbook-ids", "fresh_run_bundle", run_dir, []
+    if reason != "local_file":
+        reason = "unit_index_present" if entries is not None else "fresh_run_bundle"
+    return "workbook-ids", reason, run_dir, entries or []
 
 
 def _provisional_unit_names(
@@ -2792,6 +2793,8 @@ def stamp_inputs(
             and record["origin"].get("match") == "sha256"
         )
         count = result.get("input_count", 0)
+        if any(error.get("code") == "published-authority-unavailable" for error in result["phase"].get("errors", [])):
+            log.error("Published datasource authority unavailable. Supply the missing .tds/.tdsx definition.")
         stamped = ProvenanceStampResult(
             prov.is_success(result),
             status,
@@ -3949,7 +3952,13 @@ def _unit_id_selection(
     records = None
     if layout == "workbook-ids" and run_dir is not None and entries is not None:
         records = _engine_unit_records(engine, args.input)
-        if records is None and entries:
+        if reason == "local_file":
+            if not records or len(records) != 1 or records[0]["kind"] != "workbook":
+                layout, reason = "refuse", "expected exactly one local workbook"
+            else:
+                # A transfer-style filename is not a Server identity for a supplied file.
+                records[0]["luid"] = None
+        elif records is None and entries:
             layout, reason = "refuse", "cannot establish the engine's input selection"
         elif records is None or not any(record["kind"] == "workbook" for record in records):
             layout, reason, records = "legacy", "no_selected_workbooks", None

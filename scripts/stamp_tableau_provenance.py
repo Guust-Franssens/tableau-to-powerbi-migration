@@ -578,23 +578,29 @@ class _PublishedSource(NamedTuple):
     dependencies: list[dict] | None
 
 
+def workbook_root(path: Path, raw: bytes, *, single: bool = False) -> etree._Element:
+    """Parse a workbook snapshot without extracting files or resolving external entities."""
+    if path.suffix.lower() not in WORKBOOK_SUFFIXES:
+        raise ValueError("expected .twb or .twbx")
+    if path.suffix.lower() == ".twbx":
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            members = [name for name in archive.namelist() if name.lower().endswith(".twb")]
+            if not members or (single and len(members) != 1):
+                raise ValueError("expected one workbook in the archive")
+            # Estate parsing follows load_twb_root's first member in archive order.
+            raw = archive.read(members[0])
+    root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
+    if root.tag != "workbook" or root.getroottree().docinfo.doctype:
+        raise ValueError("expected workbook XML without a document type")
+    return root
+
+
 def _published_source(path: Path, raw: bytes | None) -> _PublishedSource:
     """Assess the SAME immutable bytes as fingerprinting; None is unassessable, [] is proven empty."""
     if raw is None:
         return _PublishedSource(path, None)
     try:
-        if path.suffix.lower() not in WORKBOOK_SUFFIXES:
-            return _PublishedSource(path, None)
-        if path.suffix.lower() == ".twbx":
-            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                members = [name for name in archive.namelist() if name.lower().endswith(".twb")]
-                if not members:
-                    return _PublishedSource(path, None)
-                # load_twb_root selects the first member in archive order, not sorted filename order.
-                raw = archive.read(members[0])
-        root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
-        if root.tag != "workbook" or root.getroottree().docinfo.doctype:
-            return _PublishedSource(path, None)
+        root = workbook_root(path, raw)
         rows = []
         sources = (source for source in root.findall("datasources/datasource") if source.get("name") != "Parameters")
         for ordinal, source in enumerate(sources):
