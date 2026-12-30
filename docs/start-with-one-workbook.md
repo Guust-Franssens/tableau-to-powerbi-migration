@@ -1,17 +1,27 @@
 # Start with one workbook
 
-Give the agent a `.twb` or `.twbx` and ask for a local Power BI re-creation. No Tableau Server
-settings, `t2p doctor` or screenshots are needed to start. Manual images support a **reviewable
-draft**, not final fidelity sign-off. For live projects, see the [runbook](operator-runbook.md#start-here).
+Attach one `.twb` or `.twbx` and say **"Migrate this to Power BI."** No Tableau Server settings,
+`t2p doctor` or screenshots are needed to start. When asked, send the listed screenshots in the
+same chat. No "continue" message is needed. For live projects, see the [runbook](operator-runbook.md#start-here).
 
 ## Start once
 
-The agent uses the [session preflight](../AGENTS.md#session-start-do-this-first-before-any-other-work).
-For first-time manual setup, follow [installation](operator-runbook.md#start-here), then from
-the toolkit root in PowerShell:
+The agent runs the [session preflight](../AGENTS.md#session-start-do-this-first-before-any-other-work)
+first. In a fresh worktree or to repair missing Python dependencies, run this once from the
+toolkit root. If repairing a failed session preflight, repeat it with the original flags and
+this environment. Never proceed past a failed check or reinstall during a migration.
 
 ```powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location) '.venv'
+uv sync --all-extras --no-editable --inexact
+if ($LASTEXITCODE -ne 0) { throw 'Toolkit setup failed' }
 $env:Path = "$(Join-Path (Get-Location) '.venv\Scripts');$env:Path"
+```
+
+Use this checkout's `.venv\Scripts` for each command, including in a new shell. Default `uv run`
+can switch the launcher back to an editable install. For **manual setup only**, run:
+
+```powershell
 powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 -Update
 ```
 
@@ -21,17 +31,20 @@ If allowed, retry the **exact originating command and arguments**, retaining `-U
 Stop on nonzero. The start command runs plain tooling preflight, without updates.
 
 ```powershell
-t2p start --file 'C:\inputs\Sales.twbx' --session-id '<real-session-UUID>'
+.\.venv\Scripts\t2p.exe start --file 'C:\inputs\Sales.twbx' --session-id '<real-session-UUID>'
 ```
 
 Use one file, not `--project` or `--env`. Leave the original unchanged. Use `--runs-parent`
 for a requested external output root; verify in-repo outputs with `git check-ignore -v -- <path>`.
 Keep the printed run and all evidence private. **Exit 0 means conversion only.**
+If setup failed before allocation, repair it and retry the same request. After allocation,
+inspect `t2p status --run <absolute-run>` first. Continue verified, in-scope steps without asking.
+Never guess whether conversion ran, replay a partial bundle or bypass a failed gate.
 
 ## Supply only missing screenshots
 
-The agent reads the private request on stderr and asks for one legible, full-page PNG per
-missing visible page. For `Sales Overview`, either `Sales Overview.png` or
+Use the private request on stderr to ask in chat for one full-page PNG per missing visible page, in a single list.
+If all images are already available, continue immediately. For `Sales Overview`, either `Sales Overview.png` or
 `tableau-Sales Overview.png` works. Preserve originals. Ask which page an image shows only if
 the agent cannot map it uniquely. Unknown visibility is not a request for every worksheet.
 
@@ -47,9 +60,10 @@ python scripts\capture_tableau_reference.py "<run>" --bundle "<run>\bundle" --so
 python scripts\check_reference_readiness.py "<run>\bundle" --source "<retained-file>" --reference "<run>\reference"
 ```
 
-Capture exit 0 can mean partial coverage. Resolve rejected images and outstanding findings;
-bundle `READY` is not permission to build. The [dispatcher](../AGENTS.md#starting-a-migration--the-dispatchers-job)
-checks [delivery](operator-runbook.md#15-scope-and-handoff) and sends the unit to `@tableau-migrator`.
+Capture exit 0 can mean partial coverage. Resolve rejected images and outstanding findings.
+On bundle `READY`, the [dispatcher](../AGENTS.md#starting-a-migration--the-dispatchers-job)
+checks [delivery](operator-runbook.md#15-scope-and-handoff) and sends the unit to `@tableau-migrator`
+in the same turn. Do not wait for permission to package. Bundle readiness alone does not admit builders.
 For the default owned report and model, the migrator prepares a fresh package:
 
 ```powershell
@@ -62,7 +76,8 @@ for the [whole cohort](reference-readiness.md#final-package-start_ready-562-622)
 Live data still needs real-data proof through the shipped artifact. A credential, sign-in or modal
 dialog stops work for a human; never send credentials in chat.
 
-Compare layout and text against Tableau. Screenshots do not prove revision, filter state or values.
+Compare layout and text against Tableau. Manual images support a **reviewable draft**, not final
+fidelity sign-off. Screenshots do not prove revision, filter state or values.
 Report **numbers not compared with Tableau** (`numbers_not_compared`) by default. Only an explicit
 numeric request warrants `--require-numeric-comparison` when packaging. Warn up front that
 required comparison cannot earn COMPLETE.

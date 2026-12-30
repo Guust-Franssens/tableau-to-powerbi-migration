@@ -24,6 +24,10 @@ Setup details live in [runbook §1.1](../docs/operator-runbook.md#11-tooling).
 
 ## Everything else
 
+For a single local `.twb` or `.twbx` migration or its requested screenshots, use the
+[local-workbook-migration](skills/local-workbook-migration/SKILL.md) project skill, not the
+standalone engine workflow unless explicitly requested.
+
 Read [`/AGENTS.md`](../AGENTS.md): front door → check requested delivery → task-tool dispatch of
 `@tableau-migrator` → package-generated brief → independent Tableau comparison before done.
 Contributor process lives in [CONTRIBUTING.md](../CONTRIBUTING.md); navigate with

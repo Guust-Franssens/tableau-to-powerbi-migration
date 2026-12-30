@@ -40,16 +40,25 @@ ENV = {
 
 
 @pytest.mark.parametrize(
-    "state,verdict,native,observed,json_mode",
+    "states,verdicts,native,json_mode",
     [
-        ("ok", "PASS", 7, True, False),
-        ("over_ceiling", "OVER_CEILING", 10, True, True),
-        ("cannot_establish", "CANNOT_ESTABLISH", 10, True, False),
-        ("ok", "PASS", 7, False, True),
+        (["ok"], ["PASS"], 7, False),
+        (["over_ceiling"], ["OVER_CEILING"], 10, True),
+        (["cannot_establish"], ["CANNOT_ESTABLISH"], 10, False),
+        (["ok", "ok"], ["PASS", "PASS"], 7, True),
+        (["ok", "over_ceiling"], ["PASS", "OVER_CEILING"], 10, False),
+        (["ok"], [], 7, True),
     ],
 )
-def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict, native, observed, json_mode):
-    """A real child reports its actual gate over IPC without changing stdout/stderr or exit."""
+def test_bundle_child_private_path_gate_channel(
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    states: list[str],
+    verdicts: list[str],
+    native: int,
+    json_mode: bool,
+) -> None:
+    """Report provisional and staged checks without changing child streams or native exit."""
     import t2p
 
     scripts = tmp_path / "scripts"
@@ -58,9 +67,9 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
         shutil.copyfile(source, scripts / source.name)
     (scripts / "run_estate.py").write_text(
         "import os,sys\n"
-        f"STATE={state!r}\n"
-        "def project_estate_path_ceiling(*args):\n"
-        "    return {'status':STATE,'paths':[] if STATE=='cannot_establish' else [\n"
+        f"STATES={states!r}\n"
+        "def project_estate_path_ceiling(state):\n"
+        "    return {'status':state,'paths':[] if state=='cannot_establish' else [\n"
         "        {'kind':'file','length':210,'ceiling':259,'path':'PRIVATE_PATH_LABEL'},\n"
         "        {'kind':'directory','length':200,'ceiling':247,'path':'PRIVATE_PATH_LABEL'}]}\n"
         "def preflight_estate_path_ceiling(*args):\n"
@@ -68,8 +77,10 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
         "    return result['status']=='ok', 'PRIVATE_GATE_PROSE'\n"
         "def main(argv):\n"
         "    os.write(1,b'NATIVE_CHILD_STDOUT\\n'); os.write(2,b'NATIVE_CHILD_STDERR\\n')\n"
-        "    allowed,_=preflight_estate_path_ceiling()\n"
-        "    return 7 if allowed else 10\n"
+        "    for state in STATES:\n"
+        "        allowed,_=preflight_estate_path_ceiling(state)\n"
+        "        if not allowed: return 10\n"
+        "    return 7\n"
         "if __name__=='__main__': raise SystemExit(main(sys.argv[1:]))\n",
         encoding="utf-8",
     )
@@ -82,7 +93,7 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
             command,
             {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             tmp_path / "report.json",
-            observer=records.append if observed else None,
+            observer=records.append if verdicts else None,
         )
     captured = capfd.readouterr()
     assert result.code == native, "structured observer must preserve native child exit"
@@ -93,19 +104,16 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
     else:
         assert "NATIVE_CHILD_STDOUT" in captured.out
     assert "PRIVATE_PATH_LABEL" not in str(records)
-    if observed:
-        assert len(records) == 1
-        assert records[0]["verdict"] == verdict, "actual child owner verdict must reach observer"
-        assert records[0]["measurements"] == (
+    assert [record["verdict"] for record in records] == verdicts
+    for record in records:
+        assert record["measurements"] == (
             {}
-            if state == "cannot_establish"
+            if record["verdict"] == "CANNOT_ESTABLISH"
             else {
                 "file": {"length": 210, "ceiling": 259},
                 "directory": {"length": 200, "ceiling": 247},
             }
         )
-    else:
-        assert records == [], "direct default must not introduce an observer channel"
 
 
 def _survey(

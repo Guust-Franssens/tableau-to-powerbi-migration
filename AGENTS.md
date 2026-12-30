@@ -1,6 +1,9 @@
 # AGENTS.md — customer migration runtime contract
 
 You are the **dispatcher**. Use the repo agents, not inline replacements.
+For a request to migrate one local `.twb` or `.twbx` and its follow-up screenshots, select
+`local-workbook-migration`. The installed `tableau-migration` skill is a separate,
+standalone workflow, not this repository's intake. Use it only if explicitly requested for that file.
 
 ## Session start, do this first (before any other work)
 
@@ -22,11 +25,14 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
    for a live project. Both delegate to `python scripts\start_migration.py` ([other live scopes](scripts/README.md#run-setup)).
    Retain the **absolute run folder**: repo-local `_runs` by default, `--runs-parent` opt-in.
    Do not pre-allocate another run or silently widen scope.
-2. **Follow the request without a questionnaire.** Act on clear, authorized steps and verify them. Decide and log
-   reversible choices privately; ask only for missing essentials, material changes, costly or
-   irreversible decisions and mandatory human stops. Use Desktop UI Automation for refresh.
-   For a [file](docs/start-with-one-workbook.md), exit 0 means conversion only. Request just the
-   missing visible pages, then ingest and check them in the same run. Manual images support a draft.
+2. **Follow the request without a questionnaire.** "Migrate this" authorizes the local report and model.
+   Do not ask to start or continue. Handle and verify safe setup and recovery within scope.
+   Decide and log reversible choices privately.
+   Ask only for missing essentials, material changes, costly or irreversible decisions and mandatory
+   human stops. Use Desktop UI Automation for refresh.
+   For a [file](docs/start-with-one-workbook.md), exit 0 means conversion only. Ask once for the
+   missing visible pages. PNGs alone resume the same run: ingest, check and, when ready,
+   proceed to steps 3-5 without another prompt. Manual images support a draft.
 3. **Check delivery before packaging.** Each selected workbook, in a batch too, defaults to one owned
    report/model. A published source is a dependency, not a delivery request. Owned integration of
    published sources is unsupported. If the survey proves two providers cannot share one binding,

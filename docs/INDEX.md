@@ -24,6 +24,7 @@ Eligible files: tracked Markdown knowledge/navigation files, `.github/pbi.kb/**/
 | Task | Path | Read when... |
 |---|---|---|
 | Start or route session | [`AGENTS.md`](../AGENTS.md) | `t2p start --file` or `--project` → check delivery → task-tool dispatch → package-generated brief → independent Tableau comparison. |
+| Migrate one attached workbook | [`.github/skills/local-workbook-migration/SKILL.md`](../.github/skills/local-workbook-migration/SKILL.md) | Start locally or resume on receipt of the requested screenshots. |
 | Understand toolkit | [`README.md`](../README.md) | Project purpose and quick start. |
 | Contribute safely | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Issue-to-plan-review-to-PR lifecycle, status labels, mechanical exception and validation expectations. |
 | Triage incoming issues | [`.github/workflows/issue-intake.md`](../.github/workflows/issue-intake.md) | Template review, cloud/local routing and plan/readiness-gated Copilot assignment; setup in CONTRIBUTING. |
