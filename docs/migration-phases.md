@@ -195,7 +195,7 @@ or several existing candidates refuse rather than choosing the first, unless the
 staged file, carries a digest and every candidate has identical bytes (the retained original beside
 its staged copy); the digest check then proves the staged bytes.
 
-**The packager generates the [v3 brief](reference-readiness.md#numeric-obligation-authority).**
+**The packager generates the [migration brief](reference-readiness.md#numeric-obligation-authority).**
 Pass the request and exact run/unit paths before packaging, and the generated brief thereafter.
 Never supply or edit a brief. Numeric comparison defaults to `none`; only on explicit request
 add `--require-numeric-comparison` and warn that COMPLETE is then unavailable.
@@ -327,7 +327,7 @@ does not) and that the package carries every role its kind and topology require 
 identities (#562 S2, exit 1 when it does not) — see
 [`docs/reference-readiness.md`](reference-readiness.md). Phase-2 `check_unit.py` instead binds current
 working bytes to caller H and the original W handoff; it never rehashes mutable files against S1.
-The final entry consumer also checks the current v3 brief, package-local source,
+The final entry consumer also checks the generated brief, package-local source,
 canonical data access and fresh binding, without reimplementing those authorities.
 
 ### The two gates
@@ -346,7 +346,7 @@ H is supplied by the caller, exactly lowercase ASCII 64 hex with no prefix — n
 history, environment or a promotion record. An optional v4 approval record is human-owned, outside
 the package, and bound to the exact package revision and unit; it can approve only explicitly listed
 open findings. It is not a receipt edit or a waiver for missing evidence. The initial COMPLETE class
-is one owned/import workbook model/report/PBIP, literal final-v3/v4 all-pages sign-off, current strict v3 brief, exact
+is one owned/import workbook model/report/PBIP, literal final-v3/v4 all-pages sign-off, generated brief, exact
 namespace, canonical data access, positive A1 canaries/cache readback, AI and validation-grade
 whole-page/every-visual passes. **Live data proof is the `data-evidence` row:** a live source packaged
 as `live_unproven` (no probe or ledger proof) earns `current-source-data` PASS only when the same

@@ -648,8 +648,8 @@ dependency, not authorisation to commission its delivery, and no `package_unit.p
 Decide read-only from the survey and provenance. Two distinct proven published providers that
 one binding cannot share mean **stop that workbook before provider fanout**. Repeated references
 to one provider are not two; unknown identity is not proof. Resolve missing definitions and ambiguous
-identities before committing to a target. Owned integration of published sources is unsupported
-(#857). If delivery cannot proceed as requested, explain and ask about the material change, e.g.
+identities before committing to a target. Owned integration of published sources is unsupported.
+If delivery cannot proceed as requested, explain and ask about the material change, e.g.
 a split or explicitly shared delivery for a single supported provider. Never infer shared delivery.
 
 Dispatch `@tableau-migrator` via the task/subagent tool with the request, restrictions, exact run
@@ -658,14 +658,13 @@ paths, dependencies and evidence ceilings. Keep `engine-input/` for the run's li
 refers to its hard links. `UNITS.md` and `t2p units` reveal private source names.
 Unavailable dispatch blocks work; never substitute inline work or fabricate a spec.
 
-The migrator prepares; `package_unit.py` generates the [v3 brief](../scripts/README.md#current-packaged-numeric-scope-authority-363)
+The migrator prepares; `package_unit.py` generates the [migration brief](../scripts/README.md#current-packaged-numeric-scope-authority-363)
 at `<package>/migration-brief.md`. Pass it with the request in each subsequent delegation.
 Never supply or edit it. Numeric comparison defaults to `none`. Only an explicit request to compare
 numbers warrants `--require-numeric-comparison`; warn up front that COMPLETE is then unavailable.
 Disclose `numbers_not_compared` at closeout when numbers were not compared with Tableau.
-Legacy briefs and retired data states refuse. Preserve the edited package and repackage in a fresh
-location including any providers. After fresh entry checks, carry forward reviewed edits and certify
-afresh. Old receipts pin the old bytes; never discard work to clear a gate.
+If the checker rejects an outdated package, preserve it. Repackage in a fresh location including
+any providers, repeat entry checks, carry forward reviewed edits and certify again.
 Builders and validator wait for the complete current package-cohort
 **START_READY + process exit 0** under the [entry authority](reference-readiness.md#final-package-start_ready-562-622).
 
@@ -1308,7 +1307,7 @@ an optional external approval record binds the human's explicit acceptance to th
 package revision, and open finding IDs; the file must remain outside the package. It does not change
 receipt bytes or excuse missing evidence. Only the
 all-scope checker may return COMPLETE/0; tokenless all-scope and every layer scope are not COMPLETE.
-It judges the current pinned owned/import package, original W, current v3 brief and all remaining
+It judges the current pinned owned/import package, original W, generated brief and all remaining
 data/AI/visual/history evidence. Numeric `none` excludes only comparison; retain the checker's
 `numbers_not_compared` disclosure. Required or unknown scope cannot earn COMPLETE.
 Preserve the checker's current-snapshot disclaimer: no authenticated producer, original commissioning,
