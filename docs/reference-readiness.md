@@ -195,8 +195,12 @@ run (decoded `<Sheet name="Detail" …>`). At least one emitted visible page (vi
 conflicting capture, or any other blocker gets no exception. Ordinary scans and
 `--require-validation-grade` remain unchanged. Fresh binding and the full cohort still have to pass.
 
-The redacted page `warning` also appears in human output. The unit retains `FINDINGS` and the
-worksheet remains `blind`, unscored and in the denominator (for example, **1/2**, not 2/2).
+The redacted page `warning` also appears in human output. At entry the unit retains `FINDINGS` and
+the worksheet remains `blind`, unscored and in the denominator (for example, **1/2**, not 2/2).
+`check_unit.py` reuses the same predicate at completion. Without an admitted Tableau render the
+worksheet owes no receipt grade or `pass`; with no admitted visual reference, and none refused for this
+page, it also leaves the oracle-coverage denominator, and the check output still lists it with the same warning.
+A `mismatch` judgement on it still blocks.
 Carry the warning into the handoff as a limitation: neither the worksheet nor the tooltip
 interaction is verified. Package `START_READY` does not certify fidelity or completion.
 
@@ -218,9 +222,9 @@ session (preserve it; do not reload, save or discard); or any other integrity re
 Otherwise hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
 inspection. It is read-only, so it needs no prior approval, and grants none of `START_READY`, receipt
 acceptance, numeric parity, `COMPLETE` or promotion; `COMPLETE` checks which working files changed,
-not why. Keep **new** replay and repair evidence in the private run outside the package; any extra
-file in the package fails the exact namespace check. The `--approval-record` at `COMPLETE`, DAX and
-refresh rules are unchanged.
+not why. Keep **new** replay and repair evidence in the private run outside the package; other than
+Desktop's Save files and `definition/` adds or removes, any extra file fails the exact namespace check.
+The `--approval-record` at `COMPLETE`, DAX and refresh rules are unchanged.
 
 ---
 

@@ -17,7 +17,6 @@ import inspect
 import dataclasses
 import json
 import os
-import time
 import shutil
 import subprocess
 import sys
@@ -58,13 +57,13 @@ def _gate_by_id(check_id: str) -> cu.Gate:
     return matches[0]
 
 
-def _freshen_clean_fixture_cache(fixture: Path | None = None) -> Path:
+def _stale_clean_fixture_cache(fixture: Path | None = None) -> Path:
+    """Seed a cache OLDER than every TMDL: cache checks judge presence, never timestamps."""
     fixture = fixture or REPO_ROOT / "tests" / "fixtures" / "check-unit-clean-integration"
     cache = fixture / "pbip" / "Book" / "Book.SemanticModel" / ".pbi" / "cache.abf"
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text("cache placeholder\n", encoding="utf-8")
-    future = time.time() + 60
-    os.utime(cache, (future, future))
+    os.utime(cache, (1, 1))
     return fixture
 
 
@@ -2469,7 +2468,7 @@ def test_gate_registrations_match_native_exit_constants() -> None:
 
 def test_cli_model_scope_reports_not_checked_for_unattributable_connection_fixture() -> None:
     """Subprocess-level proof that model scope runs real native gate wiring end to end."""
-    fixture = _freshen_clean_fixture_cache()
+    fixture = _stale_clean_fixture_cache()
     result = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "check_unit.py"), str(fixture), "--scope", "model"],
         cwd=REPO_ROOT,
@@ -2481,7 +2480,7 @@ def test_cli_model_scope_reports_not_checked_for_unattributable_connection_fixtu
     assert result.returncode == cu.EXIT_NOT_CHECKED, result.stdout + result.stderr
     assert "UNIT CHECK (model scope): NOT_CHECKED" in result.stdout
     assert "connection-fidelity: NOT_CHECKED (native SKIPPED exit 3)" in result.stdout
-    assert "cache-freshness: PASS - mtime-only partial check" in result.stdout
+    assert "cache-freshness: PASS - presence-only partial check" in result.stdout
     assert "data-model: PASS" in result.stdout
 
 
@@ -4459,12 +4458,12 @@ def _r2_declare(package: Path, *names: str) -> None:
     _r2_put(package, "package-manifest.json", manifest)
 
 
-def _r2_package(root: Path, *, numeric: str = "none") -> Path:
+def _r2_package(root: Path, *, numeric: str = "none", workbook: bytes = b"<workbook name='Book'/>\n") -> Path:
     from png_fixtures import valid_png
 
     package = root / "packages" / "Book"
     asset = f"assets/{UNIT_LUID}_Book.twb"
-    _r2_put(package, asset, b"<workbook name='Book'/>\n")
+    _r2_put(package, asset, workbook)
     _r2_put(
         package,
         "migration-spec.json",
@@ -4742,6 +4741,7 @@ def _r2_seal(
     unavailable: str | None = None,
     page_ids: frozenset[str] | None = None,
     schema_version: int = 3,
+    page_status: dict[str, str] | None = None,
 ) -> tuple[str, dict, list]:
     """Exercise real capture/finalization with separate invocation-owned A1 software observations."""
     import capture_powerbi_pages as capture
@@ -4799,7 +4799,7 @@ def _r2_seal(
         clock[0] += seconds
 
     def shot(page: str, pid: str, dest: Path) -> bool:
-        assert page in ("p1", "p2") and pid == "1234"
+        assert page in ("p1", "p2", *(page_status or {})) and pid == "1234"
         events.append("frame")
         dest.write_bytes(valid_png(320, 240 if page == "p1" else 241))
         return True
@@ -4829,11 +4829,12 @@ def _r2_seal(
         )
     judgement = copy.deepcopy(pending["judgement"])
     for page in judgement["pages"]:
+        verdict = (page_status or {}).get(page["page_id"], review_status)
         if schema_version == 4:
-            page["fidelity_score"] = 5 if review_status == "pass" else 3
-        page["whole_page_status"] = review_status
+            page["fidelity_score"] = 5 if verdict == "pass" else 3
+        page["whole_page_status"] = verdict
         for visual in page["visual_results"]:
-            visual["status"] = review_status
+            visual["status"] = verdict
     judgement["findings"] = findings or []
     final = receipt.finalize(package, receipt.receipt_sha256(pending), judgement, state_reader=status)
     token = receipt.receipt_sha256(final)
@@ -5383,8 +5384,14 @@ def test_r2_complete_partition_accounting(
     [
         "rogue.txt",
         "validation/loose.png",
+        ".gitignore",
+        "fabric/definition/x.tmdl",
+        f"{R2_MODEL}/rogue.tmdl",
+        f"{R2_MODEL}/definitionX/x.tmdl",
         f"{R2_MODEL}/.pbi/unappliedChanges.json",
+        f"{R2_REPORT}/.pbi/editorSettings.json",
         f"{R2_REPORT}/.pbi/rogue.json",
+        f"{R2_REPORT}/StaticResources/x.png",
     ],
 )
 def test_r2_namespace_rejects_extra_files_even_with_current_valid_pin(
@@ -5406,11 +5413,168 @@ def test_r2_namespace_missing_declared_file_is_not_a_new_smaller_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
 ) -> None:
     package = _r2_package(tmp_path)
-    (package / R2_TABLE).unlink()
+    (package / R2_MODEL / "definition.pbism").unlink()
     token, _, _ = _r2_seal(package, monkeypatch)
     report = cu.run_all(package, receipt_sha256=token)
-    assert _r2_check(report, "current-working-namespace")["missing"] == [R2_TABLE]
+    assert _r2_check(report, "current-working-namespace")["missing"] == [f"{R2_MODEL}/definition.pbism"]
     assert report["exit_code"] == 2 and r2_gate_runtime == []
+
+
+def test_r2_desktop_save_files_and_builder_definition_edits_reach_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    package = _r2_package(tmp_path)
+    _r2_expand_report(package)
+    p1 = f"{R2_REPORT}/definition/pages/p1/visuals"
+    shutil.rmtree(package / p1 / "v2")
+    visual = json.loads((package / p1 / "v1/visual.json").read_bytes())
+    visual["name"], visual["position"]["x"] = "v9", 650
+    _r2_put(package, f"{p1}/v9/visual.json", visual)
+    manifest = json.loads((package / "package-manifest.json").read_bytes())
+    del manifest["contents"]["files"][f"{R2_MODEL}/definition/cultures/en-US.tmdl"]
+    _r2_put(package, "package-manifest.json", manifest)
+    for name in (
+        "fabric/.gitignore",
+        f"{R2_REPORT}/.pbi/localSettings.json",
+        f"{R2_MODEL}/.pbi/localSettings.json",
+        f"{R2_MODEL}/.pbi/editorSettings.json",
+    ):
+        _r2_put(package, name, {"written_by": "Power BI Desktop Save"})
+    token, _, _ = _r2_seal(package, monkeypatch)
+    report = cu.run_all(package, receipt_sha256=token)
+    row = _r2_check(report, "current-working-namespace")
+    assert report["status"] == "COMPLETE" and row["missing"] == row["extra"] == [], cu.render(report)
+
+
+R2_DRIFTED_RECEIPT = '{"engine": {"version": "2.300.0"}}'
+
+
+@pytest.mark.parametrize(
+    "receipts,installed,status,native_exit",
+    [
+        ({".": '{"engine": {"version": "2.368.0"}}'}, "2.368.0", "PASS", 0),
+        ({".": R2_DRIFTED_RECEIPT}, "2.368.0", "PASS", 1),
+        ({".": '{"engine": {}}'}, "2.368.0", "FINDINGS", 1),
+        ({".": R2_DRIFTED_RECEIPT, "sub": "{"}, "2.368.0", "FINDINGS", 1),
+        ({".": "{"}, "2.368.0", "FINDINGS", None),
+        ({".": R2_DRIFTED_RECEIPT}, "", "FINDINGS", 2),
+        ({}, "2.368.0", "NOT_CHECKED", None),
+    ],
+    ids=[
+        "current",
+        "drift",
+        "version-less",
+        "drift-plus-nested-unreadable",
+        "unreadable",
+        "no-installed-version",
+        "missing",
+    ],
+)
+def test_r2_engine_receipt_drift_is_advisory_but_integrity_blocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    r2_gate_runtime: list,
+    receipts: dict[str, str],
+    installed: str,
+    status: str,
+    native_exit: int | None,
+) -> None:
+    monkeypatch.setattr(importlib.import_module("check_engine_receipts"), "engine_version", lambda _root: installed)
+    for folder, text in receipts.items():
+        (tmp_path / folder).mkdir(exist_ok=True)
+        (tmp_path / folder / "engine-output-receipt.json").write_text(text, encoding="utf-8")
+    row = cu.check_engine_receipt(tmp_path)
+    assert (row["status"], row.get("native_exit")) == (status, native_exit), row
+    assert ("WARN:" in "\n".join(cu._render_check_headline(row))) is bool(native_exit)
+
+
+def test_r2_engine_drift_stays_visible_without_blocking_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list
+) -> None:
+    package = _r2_package(tmp_path)
+    token, _, _ = _r2_seal(package, monkeypatch)
+    monkeypatch.setattr(importlib.import_module("check_engine_receipts"), "engine_version", lambda _root: "2.999.0")
+    report = cu.run_all(package, receipt_sha256=token)
+    assert report["status"] == "COMPLETE" and _r2_check(report, "engine-receipt")["native_exit"] == 1
+    assert "receipt engine.version 2.368.0 is older than installed canonical engine 2.999.0" in cu.render(report)
+
+
+def test_r2_engine_drift_printed_before_a_checker_crash_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "engine-output-receipt.json").write_text(R2_DRIFTED_RECEIPT, encoding="utf-8")
+    drift = "WARN: x: receipt engine.version 2.300.0 is older than installed canonical engine 2.368.0\n"
+    crash = subprocess.CompletedProcess([], 1, stdout=drift, stderr="UnicodeEncodeError\n")
+    monkeypatch.setattr(cu, "_run_simple", lambda *_args: crash)
+    assert cu.check_engine_receipt(tmp_path)["status"] == "FINDINGS"
+
+
+R2_TOOLTIP_WORKBOOK = (
+    "<workbook name='Book'><worksheets><worksheet name='Summary'><customized-tooltip><formatted-text>"
+    '<run>&lt;Sheet name="Detail"&gt;</run></formatted-text></customized-tooltip></worksheet>'
+    "<worksheet name='Detail'/></worksheets><dashboards><dashboard name='Executive'><zones>"
+    "<zone name='Summary'/></zones></dashboard></dashboards></workbook>\n"
+)
+
+
+@pytest.mark.parametrize(
+    "case,status,exit_code",
+    [
+        ("hidden-tooltip", "unverified", 0),
+        ("hidden-tooltip", "mismatch", 1),
+        ("referenced-tooltip", "unverified", 2),
+        ("refused-tooltip", "unverified", 2),
+        ("visible-tooltip", "unverified", 2),
+        ("hidden-not-tooltip", "unverified", 2),
+    ],
+)
+def test_r2_hidden_tooltip_page_without_reference_is_optional_but_stays_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, case: str, status: str, exit_code: int
+) -> None:
+    import check_reference_readiness as crr
+    from png_fixtures import valid_png
+
+    workbook = R2_TOOLTIP_WORKBOOK
+    if case == "hidden-not-tooltip":
+        workbook = workbook.replace('name="Detail"', 'name="Other"')
+    package = _r2_package(tmp_path, workbook=workbook.encode())
+    page = crr.SourceObject("Detail", crr.KIND_WORKSHEET).page_id
+    pages = f"{R2_REPORT}/definition/pages"
+    visual = json.loads((package / pages / "p1/visuals/v1/visual.json").read_bytes())
+    visual["name"] = "d1"
+    _r2_put(package, f"{pages}/{page}/visuals/d1/visual.json", visual)
+    hidden = {} if case == "visible-tooltip" else {"visibility": "HiddenInViewMode"}
+    _r2_put(
+        package,
+        f"{pages}/{page}/page.json",
+        {"name": page, "displayName": "Detail", "width": 1280, "height": 720, **hidden},
+    )
+    _r2_put(package, f"{pages}/pages.json", {"pageOrder": ["p1", page]})
+    spec = json.loads((package / "migration-spec.json").read_bytes())
+    spec["worksheets"] = [{"id": "detail", "name": "Detail"}]
+    _r2_put(package, "migration-spec.json", spec)
+    if case in ("referenced-tooltip", "refused-tooltip"):
+        blob = valid_png(322, 240)
+        _r2_put(package, "reference/tableau-Detail.png", blob)
+        reference = json.loads((package / "reference/manifest.json").read_bytes())
+        state = dict(reference["dashboards"][0]["states"][0], image="tableau-Detail.png", bytes=len(blob))
+        state.update(sha256=hashlib.sha256(blob).hexdigest(), dimensions={"w": 322, "h": 240})
+        entry = {"name": "Detail", "view_type": "worksheet", "states": [state]}
+        reference["dashboards"] += [entry] * (2 if case == "refused-tooltip" else 1)
+        _r2_put(package, "reference/manifest.json", reference)
+        _r2_declare(package, "reference/manifest.json", "reference/tableau-Detail.png")
+    _r2_declare(package, "migration-spec.json")
+    token, _, _ = _r2_seal(package, monkeypatch, page_status={page: status})
+    report = cu.run_all(package, receipt_sha256=token)
+    coverage, comparison = _r2_check(report, "oracle-coverage"), _r2_check(report, "visual-comparison-done")
+    assert report["exit_code"] == exit_code, cu.render(report)
+    assert coverage["hidden_tooltips"] == (["Detail"] if case == "hidden-tooltip" else [])
+    # A refused reference never reaches the receipt; oracle coverage alone keeps the page owed.
+    comparison_status = "PASS" if case == "refused-tooltip" else {0: "PASS", 1: "FINDINGS", 2: "NOT_CHECKED"}[exit_code]
+    assert comparison["status"] == comparison_status
+    if case == "hidden-tooltip":
+        assert coverage["pages"] == 1 and f"Detail: {crr.TOOLTIP_WARNING}" in cu.render(report)
+    else:
+        assert coverage["pages"] == 2 and coverage["visual_present"] == (2 if case == "referenced-tooltip" else 1)
+        assert bool(coverage["refused_evidence"]) is (case == "refused-tooltip")
 
 
 @pytest.mark.parametrize(
