@@ -936,6 +936,11 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
         "race": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # Desktop rewrites the zip after the copy
         "garbled": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # the temp copy is not a zip: the write fails
         "held": ([(nq, "l0"), (pl, "l2")], ["set", "set"], [(nq, "l1"), (pl, "l0")]),  # held at the first replace
+        # Desktop writes during the retry wait; Linux renames past the hold, so no wait happens there.
+        "held-write": (
+            [(nq, "l0"), (pl, "l2")],
+            *([[None, None], None] if os.name == "nt" else [["set", "set"], [(nq, "l1"), (pl, "l0")]]),
+        ),
     }
     for name, (entries, _, _) in cases.items():
         with zipfile.ZipFile(tmp_path / name, "w") as archive:
@@ -958,10 +963,11 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
         "    $target = @{ race = $args[1]; torn = $args[3]; garbled = $args[3] }[(Split-Path -Leaf $args[1])]\n"
         "    if ($target -like '*garbled*') { $concurrent = [byte[]](1, 2, 3) }\n"
         "    if ($target) { [IO.File]::WriteAllBytes($target, $concurrent) }\n"
-        "    if ((Split-Path -Leaf $args[1]) -eq 'held') { $global:held = [IO.File]::Open($args[1], 'Open', 'Read', 'Read') }\n"
+        "    if ((Split-Path -Leaf $args[1]) -like 'held*') { $global:held = [IO.File]::Open($args[1], 'Open', 'Read', 'Read'); $global:zip = $args[1] }\n"
         "}\n"
-        "function Start-Sleep {  # the scanner lets go of 'held'\n"
+        "function Start-Sleep {  # the scanner lets go of 'held*'\n"
         "    if ($global:held) { $global:held.Dispose(); $global:held = $null } else { Microsoft.PowerShell.Utility\\Start-Sleep @args }\n"
+        "    if ($global:zip -like '*held-write') { [IO.File]::WriteAllBytes($global:zip, [IO.File]::ReadAllBytes((Join-Path (Split-Path $global:zip) 'concurrent'))); $global:zip = $null }\n"
         "}\n"
         f"$out = @($inputData | ForEach-Object {{ Set-DesktopSettings $_ ({wanted}) }})\n"
         "Emit (ConvertTo-Json -Compress -InputObject $out)\n",
@@ -971,7 +977,9 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
     assert [[row[nq], row[pl]] for row in actual] == [outcome for _, outcome, _ in cases.values()] + [[None, None]] * 2
     for name, (_, _, after) in cases.items():
         if after is None:
-            assert (tmp_path / name).read_bytes() == before["concurrent" if name == "race" else name], name
+            assert (tmp_path / name).read_bytes() == before["concurrent" if name in ("race", "held-write") else name], (
+                name
+            )
             continue
         with zipfile.ZipFile(tmp_path / name) as archive:
             assert archive.namelist() == ["UserInterface/Settings.xml", *others]
