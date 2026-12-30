@@ -447,6 +447,7 @@ def test_workspace_catalogue_uses_origin_and_exact_site_not_selection_or_display
         ({"site": {"name": "private"}}, None),
         ({"site": "who@example.org", "server": "https://bi.example"}, None),
         ({"site": "private.env", "server": "https://bi.example"}, None),
+        ({"site": "ghp_synthetic", "server": "https://bi.example"}, None),
         ({"site": "folder\\private", "server": "https://bi.example"}, None),
         ({"site": "Team\n", "server": "https://bi.example"}, None),
         ({"site": "Team", "server": "https://user:private@bi.example"}, "Team"),
@@ -560,6 +561,53 @@ def test_workspace_keeps_nested_duplicate_and_unmatched_project_links(tmp_path: 
     }
 
 
+def test_workspace_withholds_private_project_labels_without_losing_links(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    labels = ("analyst@example.invalid", "bi.example", "https://host", "token=synthetic", "C:\\private.env")
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.executemany(
+            "INSERT INTO project (luid, name, parent_luid) VALUES (?, ?, 'p1')",
+            [(f"q{i}", label) for i, label in enumerate(labels)],
+        )
+    status, code = rs.build_status(run, workspace=True)
+    assert code == 0
+    assert status["planning"]["project_tree"][1:] == [
+        {"luid": f"q{i}", "name": None, "parent_luid": "p1"} for i in range(len(labels))
+    ]
+    assert not any(label in json.dumps(status) for label in labels)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "UPDATE datasource SET project_luid=x'ff'",
+        "UPDATE project SET parent_luid=x'ff'",
+        "UPDATE datasource SET project_luid='https://bi.example'",
+        "UPDATE project SET parent_luid='analyst@example.invalid'",
+        "UPDATE project SET luid='private.env'",
+    ],
+)
+def test_workspace_link_validation_does_not_change_ordinary_status(tmp_path: Path, mutation: str) -> None:
+    run = _planning_run(tmp_path)
+    before, code = rs.build_status(run)
+    assert code == 0
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.execute(mutation)
+    assert rs.build_status(run) == (before, 0)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
+
+
+def test_empty_omissions_do_not_disqualify_a_full_assessment(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    path = run / "assessment" / "assessment.json"
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "omitted": []})
+    assert rs.build_status(run)[1] == 0
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0 and result["planning"]["project_tree"]
+
+
 @pytest.mark.parametrize("marker", [{"coverage": "catalogue"}, {"omitted": ["usage", "iam"]}])
 def test_workspace_catalogue_evidence_cannot_supply_planning_even_with_scores(tmp_path: Path, marker: dict) -> None:
     run = _planning_run(tmp_path)
@@ -582,9 +630,7 @@ def test_workspace_catalogue_evidence_cannot_supply_planning_even_with_scores(tm
         "UPDATE workbook SET project=x'ff'",
         "UPDATE workbook SET lods=-1",
         "UPDATE datasource SET name=x'ff'",
-        "UPDATE datasource SET project_luid=x'ff'",
         "UPDATE project SET name=x'ff'",
-        "UPDATE project SET parent_luid=x'ff'",
         "UPDATE assessment_run SET assessed_at=x'ff'",
         "UPDATE dependency SET datasource_luid='ds-2' WHERE datasource_luid='ds-1'",
         "UPDATE datasource SET luid='ds-3' WHERE luid='ds-1'",

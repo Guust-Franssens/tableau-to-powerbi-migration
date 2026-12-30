@@ -14,6 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -21,6 +22,8 @@ from typing import Any
 import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_paths import discloses_host_location  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_env import contains_credential  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_lineage import load_survey  # noqa: E402  # pylint: disable=wrong-import-position
 
 INPUTS = ("estate_survey.json", "assessment.json", "estate.db", "admin_insights.json")
@@ -303,10 +306,7 @@ def _validate_inventory(db: dict[str, Any], assessment: dict[str, Any]) -> None:
         if not isinstance(row["luid"], str) or not row["luid"] or not isinstance(row["name"], str):
             raise EvidenceError("assessment_unrecognized")
     for row in db["projects"]:
-        if any(not isinstance(row[key], (str, type(None))) for key in ("content_permissions", "parent_luid")):
-            raise EvidenceError("assessment_unrecognized")
-    for row in db["datasources"]:
-        if not isinstance(row["project_luid"], (str, type(None))):
+        if not isinstance(row["content_permissions"], (str, type(None))):
             raise EvidenceError("assessment_unrecognized")
     failures = _listing_failures(db["listing_errors"])
     if (
@@ -403,8 +403,6 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
     workbooks = assessment.get("workbooks") if isinstance(assessment, dict) else None
     if (
         not isinstance(summary, dict)
-        or assessment.get("coverage") == "catalogue"
-        or "omitted" in assessment
         or not isinstance(workbooks, list)
         or not isinstance(assessment.get("degraded_primary"), bool)
         or not isinstance(summary.get("degraded_primary"), bool)
@@ -503,6 +501,7 @@ def evidence_state(directory: Path | str, *, workspace: bool = False, html_reque
     root = Path(directory)
     try:
         evidence = load_evidence(root)
+        planning = _workspace_planning(evidence) if workspace else None
     except EvidenceError as exc:
         reason = str(exc)
         assessment_state = "missing" if reason == "evidence_missing" else "unrecognized"
@@ -529,7 +528,7 @@ def evidence_state(directory: Path | str, *, workspace: bool = False, html_reque
         "report": report,
         "report_reason": report_reason,
         "evidence_sha256": evidence["evidence_sha256"],
-        **({"planning": _planning(evidence)} if workspace else {}),
+        **({"planning": planning} if planning is not None else {}),
     }
 
 
@@ -736,6 +735,48 @@ def _platform_sources(db: dict[str, Any]) -> set[str]:
     return {row["luid"] for row in db["datasources"] if platform_project(row["project_luid"])}
 
 
+def _project_link(value: Any) -> str | None:
+    """Keep missing links distinct from malformed ones; never turn a bad parent into a root."""
+    if value is not None and (
+        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]*", value) or contains_credential(value)
+    ):
+        raise EvidenceError("assessment_unrecognized")
+    return value
+
+
+def _project_label(name: str) -> str | None:
+    """Withhold account, host, path and credential-shaped labels without losing the project."""
+    if (
+        not name.isprintable()
+        or re.search(r"[@\\]|://|\w\.\w|\.env\b", name, re.IGNORECASE)
+        or discloses_host_location(name)
+        or contains_credential(name)
+    ):
+        return None
+    return name
+
+
+def _workspace_planning(evidence: dict[str, Any]) -> dict[str, Any]:
+    """Extend only workspace JSON, never the HTML or ordinary status admission contract."""
+    assessment = evidence["assessment"]
+    if assessment.get("coverage") == "catalogue" or assessment.get("omitted"):
+        raise EvidenceError("assessment_unrecognized")
+    db = evidence["database"]
+    plan = _planning(evidence)
+    # Preserve the observed links even when a listing is incomplete. Names are not identities.
+    plan["project_tree"] = [
+        {
+            "luid": _project_link(row["luid"]),
+            "name": _project_label(row["name"]),
+            "parent_luid": _project_link(row["parent_luid"]),
+        }
+        for row in db["projects"]
+    ]
+    for item, row in zip(plan["datasources"], db["datasources"], strict=True):
+        item["project_luid"] = _project_link(row["project_luid"])
+    return plan
+
+
 def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
     """Local display fields only. Never project whole source rows, account identities or URLs."""
     db = evidence["database"]
@@ -759,8 +800,6 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
         "degraded_secondary": any(row["severity"] == "secondary" for row in db["listing_errors"]),
         "tiers_provisional": degraded,
         "projects": len(db["projects"]),
-        # Preserve the observed links even when a listing is incomplete. Names are not identities.
-        "project_tree": [{key: row[key] for key in ("luid", "name", "parent_luid")} for row in db["projects"]],
         "published_views": len(db["views"]),
         "workbooks": books,
         "coverage": {
@@ -772,7 +811,6 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
             {
                 "luid": row["luid"],
                 "name": row["name"],
-                "project_luid": row["project_luid"],
                 "consumers": sorted(consumers[row["luid"]]),
                 "platform": row["luid"] in platform,
             }
