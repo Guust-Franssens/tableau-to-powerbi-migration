@@ -101,6 +101,14 @@ test("equal project leaves stay distinct and workbook search matches the display
     assert.equal(projectLabels(plan).get("p1"), "East / Finance");
 });
 
+test("a missing legacy label cannot erase the project name of another workbook with the same project ID", () => {
+    const named = {project_luid: "p", project: "Finance"};
+    const missing = {project_luid: "p", project: null};
+    for (const workbooks of [[named, missing], [missing, named]]) {
+        assert.deepEqual(selectBooks({workbooks}, {q: "finance", min: "", max: ""}), workbooks);
+    }
+});
+
 test("duplicate labels use exact project IDs, with record IDs for legacy or indistinguishable projects", () => {
     const items = ["east", "west", "legacy", "west"].map((project_luid, i) =>
         ({name: "Orders", project_luid, luid: `source-${i}`, consumers: [`wb-${i}`]}));

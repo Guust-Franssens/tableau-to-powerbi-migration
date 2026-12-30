@@ -122,6 +122,7 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
 
     function lineage() {
         const byId = new Map(books.map(book => [book.luid, book]));
+        const sourceProjects = new Map(plan.datasources.map(s => [s.luid, projectOf(s, null)]));
         const linked = plan.datasources.filter(s => s.consumers.length).sort((a, b) => b.consumers.length - a.consumers.length);
         const other = plan.datasources.filter(s => !s.consumers.length);
         const edges = linked.reduce((sum, s) => sum + s.consumers.length, 0);
@@ -136,7 +137,8 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
             const row = h("details", {}, h("summary", {}, h("span", {}, ref.name || "Unnamed source"), " → ",
                 book ? bookName(book) : "Workbook outside inventory", ` · ${count(ref.candidates.length, "candidate")}`),
                 h("div", {class: "muted"}, `Workbook ID: ${ref.workbook}`),
-                ref.candidates.map(candidate => h("div", { class: "candidate" }, candidate.project || "Project unknown",
+                ref.candidates.map(candidate => h("div", { class: "candidate" },
+                    sourceProjects.get(candidate.luid) || candidate.project || "Project unknown",
                     h("code", {}, candidate.luid))));
             referenceRows.set(ref, row);
             return row;

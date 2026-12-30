@@ -117,7 +117,7 @@ function assessmentView(env) {
     const projectNames = projectLabels({...plan, project_tree: index.items});
     const bookName = displayNames(books, projectNames);
     const sourceName = displayNames(plan.datasources, projectNames);
-    const projectOf = item => projectNames.get(item.project_luid) || item.project || "Project unknown";
+    const projectOf = (item, fallback = "Project unknown") => projectNames.get(item.project_luid) || item.project || fallback;
     function workbookLabel(book, cls) {
         const name = bookName(book);
         return h("span", {class: cls}, name, name === book.name ? h("small", {}, projectOf(book)) : null);

@@ -19,15 +19,17 @@ function counts(items, label) {
 }
 
 export function projectLabels(plan) {
-    const projects = new Map(plan.workbooks.filter(b => b.project_luid).map(b => [b.project_luid, b.project]));
+    const projects = new Map();
+    for (const book of plan.workbooks) {
+        if (book.project_luid && book.project) projects.set(book.project_luid, book.project);
+    }
     for (const row of plan.project_tree ?? []) {
         const label = row.path_label ?? row.name;
         if (row.luid && label) projects.set(row.luid, label);
     }
     const names = counts(projects.values(), name => name);
     for (const [id, name] of projects) {
-        if (!name) projects.set(id, id);
-        else if (names.get(name) > 1) projects.set(id, `${name} · ${id}`);
+        if (names.get(name) > 1) projects.set(id, `${name} · ${id}`);
     }
     return projects;
 }
