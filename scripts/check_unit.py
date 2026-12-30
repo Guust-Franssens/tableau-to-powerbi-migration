@@ -2517,7 +2517,7 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
     ``NOT_CHECKED``, never a PASS.
 
     Only a page whose omission a HUMAN accepted is removed from the denominator, plus a #930 hidden
-    tooltip worksheet (:func:`_hidden_tooltips`) offered no reference (none admitted or refused),
+    tooltip worksheet (:func:`_hidden_tooltips`) with no reference, and none refused for it,
     listed in ``hidden_tooltips`` with the entry gate's warning. An engine-declared
     omission is not: ``tier: "empty"`` reports what the engine did, and letting it shrink this
     denominator too meant a unit missing a page reported validation-grade coverage of everything it
