@@ -257,13 +257,11 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             child.formatter_class = ExamplesHelpFormatter
         if command == "refresh":
             child.epilog = (
-                "Examples:\n"
-                f"  {child.prog} C:\\path\\to\\model.pbip --canaries Orders Customers\n"
-                f"  {child.prog} C:\\path\\to\\model.pbip --no-save"
+                f"Examples:\n  {child.prog} C:\\path\\to\\model.pbip\n  {child.prog} C:\\path\\to\\model.pbip --no-save"
             )
             child.formatter_class = ExamplesHelpFormatter
             child.add_argument("path", type=Path, help="a .pbip file, or the folder holding exactly one")
-            child.add_argument("--canaries", nargs="*", help="tables that must return rows, one per live source")
+            child.add_argument("--canaries", nargs="*", help="optional: check these tables, not every Import M table")
             child.add_argument("--no-save", action="store_true", help="refresh in memory only; nothing is saved")
             child.add_argument("--verbose", action="store_true", help="include raw Desktop observations on stderr")
         if command in {"doctor", "start", "assess"}:

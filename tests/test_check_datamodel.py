@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ from check_datamodel import (
     iter_m_blocks_text,
     main,
 )
+from check_unit import _render_actionable_detail
 
 DUMMY = Path("model.tmdl")
 TMDL_DUMMY = Path("Table.tmdl")
@@ -402,6 +404,38 @@ def test_full_datamodel_gate_has_no_false_positive_on_valid_model(tmp_path: Path
         },
     )
     assert check_datamodel(model) == ([], 1, [], 1)
+
+
+@pytest.mark.parametrize(
+    ("locales", "reader", "culture", "warn"),
+    [
+        (["en_US", "en_GB"], "Csv.Document", "de-DE", True),
+        (["en_US"], "Csv.Document", "en-US", False),
+        (["en_US"], "Acme.Csv.Document", "de-DE", False),  # a lookalike call, step, #"name" and string
+        ([], "Csv.Document", "de-DE", False),
+        (None, "Csv.Document", "de-DE", False),  # truncated .twbx
+        *((["en_US", x], "Csv.Document", "de-DE", False) for x in ("de_DE", "nl_BE", "de_AT", "fr_FR", "ja_JP")),
+    ],
+)
+def test_csv_culture_advisory(tmp_path: Path, caplog: pytest.LogCaptureFixture, locales, reader, culture, warn) -> None:
+    (tmp_path / "assets").mkdir()
+    columns = "".join(f'<columns locale="{x}"/>' for x in locales or [])
+    with zipfile.ZipFile(twbx := tmp_path / "assets" / "Book.twbx", "w") as archive:
+        archive.writestr("Book.twb", f"<workbook>{columns}</workbook>")
+    twbx.write_bytes(twbx.read_bytes()[: 30 if locales is None else None])
+    source = f'{reader}(File.Contents(#"Csv.Document (dir)" & "Csv.Document(1).csv"), [Delimiter=","])'
+    other = "en-US" if culture == "de-DE" else "de-DE"
+    tmdl = (
+        "table Sales\n\tpartition Sales = m\n\t\tsource =\n"
+        f"\t\t\tlet Csv.Documented = {source}, Promoted = Table.PromoteHeaders(Csv.Documented),\n"
+        '\t\t\t\tNumericText = Table.TransformColumns(Promoted, {{"B", each Number.FromText(_, "en-US")}}),\n'
+        f'\t\t\t\tTyped = Table.TransformColumnTypes(NumericText, {{{{"A", Int64.Type}}}}, "{culture}"),\n'
+        f'\t\t\t\tOther = Table.TransformColumnTypes(#table({{"A"}}, {{}}), {{{{"A", Int64.Type}}}}, "{other}")\n'
+        "\t\t\tin Table.Combine({Typed, Other})\n"
+    )
+    assert main([str(_model(tmp_path / "fabric", "Book", {"tables/Sales.tmdl": tmdl})), "--no-oracle"]) == 0
+    shown = _render_actionable_detail({"status": "PASS", "stderr": caplog.text})
+    assert [all(s in x for s in ("Sales", "en_GB, en_US", "512,300", "do not rerun")) for x in shown] == [True] * warn
 
 
 def _xls_backed_model(

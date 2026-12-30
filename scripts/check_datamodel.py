@@ -422,12 +422,15 @@ def _check_expression(path: Path, text: str, offset_line: int = 0, first_col: in
     return findings
 
 
+def _type_conversions(tokens: list[Token]) -> Iterator[list[list[Token]]]:
+    for index, token in enumerate(tokens[:-1]):
+        if token.text == "Table.TransformColumnTypes" and tokens[index + 1].text == "(":
+            yield _function_arguments(tokens, index + 1)
+
+
 def _check_transform_column_type_pairs(tokens: list[Token], add: Callable[[str, str, int, int], None]) -> None:
     """Check that TransformColumnTypes receives a list of `{columnName, type}` pairs."""
-    for index, token in enumerate(tokens[:-1]):
-        if token.kind != "ident" or token.text != "Table.TransformColumnTypes" or tokens[index + 1].text != "(":
-            continue
-        arguments = _function_arguments(tokens, index + 1)
+    for arguments in _type_conversions(tokens):
         if len(arguments) < 2:
             continue
         pairs = arguments[1]
@@ -799,6 +802,54 @@ def _legacy_xls_findings(
     return findings
 
 
+def _csv_typed_de(block: str) -> bool:
+    """Follow the engine's CSV, header promotion and optional numeric recovery steps."""
+    tokens, _ = _tokenize(block)
+    if any(t.text == "let" for t in tokens[1:]):  # nested scopes may shadow step names
+        return False
+    steps = {s[0].text: s[2:] for s in _split_top_level(tokens[1:]) if len(s) > 2 and s[1].text == "="}
+    for args in _type_conversions(tokens):
+        if len(args) != 3 or [t.text for t in args[2]] != ['"de-DE"']:
+            continue
+        source, remaining = args[0], steps.copy()
+        while source:
+            if len(source) == 1:
+                source = remaining.pop(source[0].text, [])
+            elif source[1].text != "(":
+                break
+            elif source[0].text == "Csv.Document":
+                return True
+            elif source[0].text in {"Table.PromoteHeaders", "Table.TransformColumns"}:
+                source = (_function_arguments(source, 1) or [[]])[0]
+            else:
+                break
+    return False
+
+
+def _warn_csv_culture(model_dir: Path) -> None:
+    tables = set()
+    for tmdl in sorted((model_dir / "definition" / "tables").glob("*.tmdl")):
+        for block, _, _ in _iter_m_blocks(tmdl):
+            if '"de-DE"' in block and _csv_typed_de(block):
+                tables.add(tmdl.stem)
+    if not tables or len(assets := list((model_dir.parent.parent / "assets").glob("*"))) != 1:
+        return
+    try:
+        from parse_tableau import load_twb_root  # pylint: disable=import-outside-toplevel
+
+        locales = sorted(set(load_twb_root(assets[0])[0].xpath(".//columns/@locale")))
+    except Exception:  # pylint: disable=broad-exception-caught  # a damaged source must never fail the model gate
+        return
+    if locales and all(locale.lower().startswith("en") for locale in locales):
+        log.warning(
+            'CSV_CULTURE_MISMATCH: table(s) %s typed "de-DE" but the Tableau source declares only %s. A quoted '
+            'ddd,ddd value was likely sniffed as a comma decimal, so "512,300" can load as 512.3 with no error. '
+            "Confirm one source value before editing the culture in the working copy; do not rerun the engine.",
+            ", ".join(sorted(tables)),
+            ", ".join(locales),
+        )
+
+
 def check_model(model_dir: Path) -> list[Finding]:
     """Every M expression in one .SemanticModel."""
     return check_model_counted(model_dir)[0]
@@ -897,6 +948,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     advisory_total = 0
     for model in targets:
         m_findings, m_scanned, tmdl_findings, tmdl_scanned = check_datamodel(model)
+        _warn_csv_culture(model)
         m_scanned_total += m_scanned
         tmdl_scanned_total += tmdl_scanned
         if m_scanned == 0:

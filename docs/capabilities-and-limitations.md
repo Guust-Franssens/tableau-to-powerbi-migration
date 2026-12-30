@@ -54,8 +54,8 @@ workbook or unit, that source is cited so the claim is checkable.
    direct stamping deliberately differs from upstream guidance; historical text round-trip evidence
    does not prove ownership-marker survival or Copilot obedience, and consumption still requires
    a post-deploy refresh and validation with real questions.
-7. **Full traceability.** Every parser decision, translation choice, and simplification is recorded in a
-   structured `limitations_encountered` list. Nothing is silently guessed.
+7. **Full traceability.** Every parser decision is recorded in a structured `limitations_encountered`
+   list; later translation choices and simplifications are reported as limitations. Nothing is silently guessed.
 
 ## What needs human validation, every time
 

@@ -28,7 +28,7 @@
 
   TIMING RULE (the `when` is what makes this safe):
     - Session start, nothing in flight -> `-Update` is safe. The floor is a correctness floor.
-    - Migration start (orchestrator step 0) -> plain preflight, NEVER `-Update`.
+    - Migration start (dispatcher) -> plain preflight, NEVER `-Update`.
     - Mid-migration -> never. Swapping the validator under a half-built report is worse than a
       slightly old CLI.
 
@@ -513,8 +513,8 @@ Add-Cli 'powerbi-desktop' 'critical' 'npm install -g @microsoft/powerbi-desktop-
 #   * Power BI Desktop auto-updated and silently broke the bridge's exe discovery (see below).
 #
 # Deliberately OPT-IN and deliberately ADVISORY:
-#   * it needs the network and costs ~5s (measured), and the orchestrator runs plain preflight on
-#     EVERY invocation - a mandatory network round trip there would be a tax on every migration;
+#   * it needs the network and costs ~5s (measured), and the dispatcher runs plain preflight at
+#     EVERY migration start - a mandatory network round trip there would be a tax on every migration;
 #   * being behind is NOT an error. The timing rule still governs: upgrading mid-migration is worse
 #     than being slightly old. So this never fails the run and never upgrades anything - it tells you
 #     what to look at BETWEEN migrations.

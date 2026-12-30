@@ -160,18 +160,18 @@ def test_files_land_in_the_right_bucket():
     assert {p: cmp_mod.classify(Path(p)) for p in cases} == cases
 
 
-def test_handoff_requires_every_model_to_have_a_fresh_cache(tmp_path):
-    """No cache, a cache OLDER than the TMDL, or one cold copy among two all block the handoff."""
+def test_handoff_requires_every_model_to_have_a_cache_but_never_judges_timestamps(tmp_path):
+    """No cache, or one cold copy among two, blocks; a cache OLDER than the TMDL is still presence only."""
     tables = Path("definition") / "tables" / "T.tmdl"
     cache = Path(".pbi") / "cache.abf"
     _touch(tmp_path / "none" / "M.SemanticModel" / tables)
     state, notes = cmp_mod.handoff_ready(tmp_path / "none")
     assert state == "NOT_READY" and "NO cache.abf" in notes[0]
-    stale = tmp_path / "stale" / "M.SemanticModel"
-    _touch(stale / cache, minutes_ago=30)
-    _touch(stale / tables, minutes_ago=5)
-    state, notes = cmp_mod.handoff_ready(tmp_path / "stale")
-    assert state == "NOT_READY" and "STALE" in notes[0]
+    older = tmp_path / "older" / "M.SemanticModel"
+    _touch(older / cache, minutes_ago=30)
+    _touch(older / tables, minutes_ago=5)
+    state, notes = cmp_mod.handoff_ready(tmp_path / "older")
+    assert state == "READY" and "presence only" in notes[0]
     warm = tmp_path / "two" / "tier2" / "M.SemanticModel"
     _touch(warm / tables, minutes_ago=10)
     _touch(warm / cache, minutes_ago=1)

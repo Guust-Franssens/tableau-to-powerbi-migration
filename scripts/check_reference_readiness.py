@@ -182,7 +182,7 @@ UNVERIFIABLE = "unverifiable"
 INSUFFICIENT_GRADE = "insufficient-grade"
 
 _TOOLTIP_SHEET = re.compile(r'<Sheet\s+name="([^"]+)"(?:\s+(?:maxwidth|maxheight|filter)="[^"]*")*\s*>')
-_TOOLTIP_WARNING = "Hidden tooltip worksheet has no standalone reference; blind and unscored. Interaction not verified."
+TOOLTIP_WARNING = "Hidden tooltip worksheet has no standalone reference; blind and unscored. Interaction not verified."
 
 # Engine `viz_fidelity[]` reasons that mean "this page was dropped ON PURPOSE". Matched as substrings
 # of the recorded reason, which carries the engine's "manual attention required: " prefix
@@ -300,6 +300,11 @@ def source_objects(path: Path) -> list[SourceObject] | None:
         if name not in placed:
             objects.append(SourceObject(name, KIND_WORKSHEET, is_tooltip=name in tooltips))
     return objects
+
+
+def hidden_tooltip(obj: SourceObject, emitted: dict[str, str]) -> bool:
+    """A tooltip-only worksheet emitted as a ``HiddenInViewMode`` page (#930); check_unit reuses it."""
+    return obj.is_tooltip and emitted.get(obj.page_id) == "HiddenInViewMode"
 
 
 def page_map(report_dir: Path) -> tuple[dict[str, str], list[str]]:
@@ -708,7 +713,7 @@ def _page_rows(  # pylint: disable=too-many-arguments
         row = _page_row(obj, status, scoped, reason, require_validation_grade)
         if package and status == PAGE_EMITTED:
             row["_visible"] = emitted[obj.page_id] == "AlwaysVisible"
-            row["_hidden_tooltip"] = obj.is_tooltip and emitted[obj.page_id] == "HiddenInViewMode"
+            row["_hidden_tooltip"] = hidden_tooltip(obj, emitted)
         rows.append(row)
     return rows
 
@@ -1826,7 +1831,7 @@ def _warn_hidden_tooltips(report: dict[str, Any], records: tuple[PackageEvidence
     ):
         return False
     for page in gaps:
-        page["warning"] = _TOOLTIP_WARNING
+        page["warning"] = TOOLTIP_WARNING
     return True
 
 

@@ -23,7 +23,7 @@ far more reliable than asking an LLM to re-derive this structure from raw XML on
 | `worksheets` | One Tableau worksheet = mark type + shelf encodings + filters + reference lines |
 | `dashboards` | Recursive zone tree (Tableau's actual `<zones>` layout) + cross-worksheet actions |
 | `theme` | Best-effort aggregated palette — a starting point, not an authoritative theme |
-| `limitations_encountered` | Appended to by every stage; becomes the capabilities/limitations writeup |
+| `limitations_encountered` | Parser-written; sealed once packaged, so later limitations are reported, not appended |
 
 ## Field-level notes (grounded in the EEA "Urban Adaptation" sample workbook)
 

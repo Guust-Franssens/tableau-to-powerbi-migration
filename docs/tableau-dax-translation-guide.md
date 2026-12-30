@@ -161,8 +161,8 @@ This is Tableau's workaround for "show only the row matching the selected parame
 native "select one value and filter everything to it" primitive in classic Tableau parameters.
 **Do not create the equivalent calculated column in DAX.** Power BI's native slicer (single-select
 mode) on the `Name`/City dimension does this natively, with automatic cross-highlighting to every
-visual on the page. Simpler *and* more capable than the original. Flag this simplification in
-`limitations_encountered` (as a positive note, not a limitation) so it's visible in the migration diff.
+visual on the page. Simpler *and* more capable than the original. Report this simplification as a
+positive note (not a limitation) so it's visible in the migration diff.
 
 **Pivot-derived category/date fields [seen, ~15 occurrences]**
 ```
@@ -189,8 +189,8 @@ TMDL columns/measures.** Power BI has native cross-visual highlighting and cross
 no calculated-field workaround required — the equivalent interactivity (if the customer wants it) is
 wired up by `pbi-report-builder` as a plain visual interaction or drillthrough action, not modeled as
 data. Superseded, not vestigial: these fields have a real Tableau purpose, it's just one Power BI's
-native capability makes unnecessary to reproduce. Flag as a positive simplification in
-`limitations_encountered`, same as the parameter-equality-filter idiom above.
+native capability makes unnecessary to reproduce. Report it as a positive simplification, same as
+the parameter-equality-filter idiom above.
 
 ## 3. Field Parameters — parameter-driven measure/dimension switching [seen, Superstore, 5 occurrences]
 
@@ -258,7 +258,7 @@ restriction directly into the default measure instead
 and add a parallel `(All <Dim>)` measure family for any visual (region-comparison dot-plots,
 average/target reference lines) that needs the *unrestricted* per-group breakdown instead. This is
 behaviorally equivalent to Tableau but architecturally different (filter baked into the measure vs.
-applied externally) — flag it in `limitations_encountered` so future maintenance isn't surprised the
+applied externally) — report it as a limitation so future maintenance isn't surprised the
 measure doesn't respond to a page-level Region filter the way a Tableau worksheet would.
 
 **Gotcha — never emit the compact filter `'Table'[Col] = [Measure]` (measure on the RHS) [high
@@ -591,7 +591,7 @@ help migrate dashboards to Power BI, and what are their limitations?"*
   passes every offline validator (structural TMDL check AND `powerbi-report-author validate`) but a
   bare `Value1` silently fails to bind in Desktop (columns inferred to `Value1`/`Value2`/`Value3`), so
   a live Desktop/Fabric round-trip is the only way to fully close this verification gap.
-- **Any formula this guide doesn't yet cover** — flagged in `limitations_encountered` for manual
+- **Any formula this guide doesn't yet cover** — reported as a limitation for manual
   follow-up rather than silently guessed.
 
 **Live user-input parameters — split reproducible filter input from true writeback gaps

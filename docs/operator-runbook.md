@@ -403,7 +403,7 @@ command and arguments once**, from the verified repository root:
 
 - **Session start** (`AGENTS.md`, `.github/copilot-instructions.md`, this runbook or the session-start
   example in `scripts/README.md`): retain `-Update -CheckUpstream`.
-- **Migration personas** (`tableau-migrator`, `dry-run-operator`), a migration-start call or the
+- **Migration persona** (`dry-run-operator`), a migration-start call or the
   Doctor fallback: return to **plain preflight**, with neither update flag.
 - **Single-workbook setup** (`docs/start-with-one-workbook.md`): retain its `-Update`.
 
@@ -747,7 +747,7 @@ Credentials come from ignored `.env` or exported environment (the latter wins), 
 For dashboards, include `--reference-best`: it probes `svg` → `pdf` → `png_high`, recording the
 best answered rung, per-rung verdicts and versions in `render_capability`. Never infer this from a
 version string or Cloud behaviour. Report each reference's provider/capabilities/grade/ceiling in
-private run evidence and `limitations_encountered`; oracle default-state images remain layout/text grade even
+private run evidence; oracle default-state images remain layout/text grade even
 when copied into `reference/`. The ladder raises the ceiling within text grade, never the grade.
 See [reference capture](reference-capture.md). Independent validation compares the shipped tree to
 Tableau with data, including labels/layout/interactions and commissioned values; structural checks
@@ -1328,8 +1328,8 @@ python scripts\check_reference_readiness.py <provider-package> <consumer-package
 The final command emits one privacy-safe JSON result and never performs those mutations for you.
 Only whole-cohort `START_READY / 0` permits dispatch; inspect every ordinal's `failed_stage`/codes
 on exits 1 or 3. Reference `READY` or `NOT_APPLICABLE`, assembly JSON and stored binding success
-are insufficient. `BOUND` remains `UNVALIDATED`. Keep each reference grade/ceiling in
-`limitations_encountered`. Sanitize **before** transfer, bind at the recipient, then rerun the
+are insufficient. `BOUND` remains `UNVALIDATED`. Report each reference grade/ceiling as a
+limitation. Sanitize **before** transfer, bind at the recipient, then rerun the
 final check; moving a bound package invalidates applicable binding. Detailed
 [authority/exit contract](reference-readiness.md#final-package-start_ready-562-622).
 
@@ -1358,8 +1358,8 @@ What to check in the output:
   is omitted, never copied in because it was in the same capture. On the reference estate that is 4
   renders belonging to two same-named workbooks the engine disambiguated on disk — real evidence,
   genuinely unattributable, correctly left out.
-- **`oracle/` is layout/text grade only** — default view state, no `?vf_` pinning. Record that ceiling
-  in `limitations_encountered`; a visual PASS signed off on it alone is overstated.
+- **`oracle/` is layout/text grade only** — default view state, no `?vf_` pinning. Report that ceiling
+  as a limitation; a visual PASS signed off on it alone is overstated.
 - **A `.png` and a `.svg` of the same object are different evidence, not duplicates.** The PNG is the
   one leg an agent can *look at*; the SVG is a **greppable data oracle** whose `<text>` elements carry
   the real label and value strings, so exact figures read out with no OCR — measured on this estate's
