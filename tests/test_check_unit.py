@@ -5450,12 +5450,12 @@ def test_r2_desktop_save_files_and_builder_definition_edits_reach_complete(
         ('{"engine": {"version": "2.368.0"}}', "2.368.0", "PASS", 0),
         ('{"engine": {"version": "2.300.0"}}', "2.368.0", "PASS", 1),
         ('{"engine": {}}', "2.368.0", "FINDINGS", 1),
-        ("[]", "2.368.0", "FINDINGS", 1),
+        ('{"engine": {"version": 2}}', "2.368.0", "FINDINGS", 1),
         ("{", "2.368.0", "FINDINGS", None),
         ('{"engine": {"version": "2.300.0"}}', "", "FINDINGS", 2),
         (None, "2.368.0", "NOT_CHECKED", None),
     ],
-    ids=["current", "drift", "version-less", "not-object", "unreadable", "no-installed-version", "missing"],
+    ids=["current", "drift", "version-less", "non-string-version", "unreadable", "no-installed-version", "missing"],
 )
 def test_r2_engine_receipt_drift_is_advisory_but_integrity_blocks(
     tmp_path: Path,
@@ -5493,11 +5493,21 @@ R2_TOOLTIP_WORKBOOK = (
 )
 
 
-@pytest.mark.parametrize("case", ["hidden-tooltip", "visible-tooltip", "hidden-not-tooltip"])
+@pytest.mark.parametrize(
+    "case,status,exit_code",
+    [
+        ("hidden-tooltip", "unverified", 0),
+        ("hidden-tooltip", "mismatch", 1),
+        ("referenced-tooltip", "unverified", 2),
+        ("visible-tooltip", "unverified", 2),
+        ("hidden-not-tooltip", "unverified", 2),
+    ],
+)
 def test_r2_hidden_tooltip_page_without_reference_is_optional_but_stays_visible(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, case: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r2_gate_runtime: list, case: str, status: str, exit_code: int
 ) -> None:
     import check_reference_readiness as crr
+    from png_fixtures import valid_png
 
     workbook = R2_TOOLTIP_WORKBOOK
     if case == "hidden-not-tooltip":
@@ -5518,18 +5528,26 @@ def test_r2_hidden_tooltip_page_without_reference_is_optional_but_stays_visible(
     spec = json.loads((package / "migration-spec.json").read_bytes())
     spec["worksheets"] = [{"id": "detail", "name": "Detail"}]
     _r2_put(package, "migration-spec.json", spec)
+    if case == "referenced-tooltip":
+        blob = valid_png(322, 240)
+        _r2_put(package, "reference/tableau-Detail.png", blob)
+        reference = json.loads((package / "reference/manifest.json").read_bytes())
+        state = dict(reference["dashboards"][0]["states"][0], image="tableau-Detail.png", bytes=len(blob))
+        state.update(sha256=hashlib.sha256(blob).hexdigest(), dimensions={"w": 322, "h": 240})
+        reference["dashboards"].append({"name": "Detail", "view_type": "worksheet", "states": [state]})
+        _r2_put(package, "reference/manifest.json", reference)
+        _r2_declare(package, "reference/manifest.json", "reference/tableau-Detail.png")
     _r2_declare(package, "migration-spec.json")
-    token, _, _ = _r2_seal(package, monkeypatch, page_status={page: "unverified"})
+    token, _, _ = _r2_seal(package, monkeypatch, page_status={page: status})
     report = cu.run_all(package, receipt_sha256=token)
     coverage, comparison = _r2_check(report, "oracle-coverage"), _r2_check(report, "visual-comparison-done")
+    assert report["exit_code"] == exit_code, cu.render(report)
+    assert coverage["hidden_tooltips"] == (["Detail"] if case == "hidden-tooltip" else [])
+    assert comparison["status"] == {0: "PASS", 1: "FINDINGS", 2: "NOT_CHECKED"}[exit_code]
     if case == "hidden-tooltip":
-        assert report["status"] == "COMPLETE", cu.render(report)
-        assert coverage["pages"] == 1 and coverage["hidden_tooltips"] == ["Detail"]
-        assert comparison["hidden_tooltips"] == [page]
-        assert f"Detail: {crr.TOOLTIP_WARNING}" in cu.render(report)
+        assert coverage["pages"] == 1 and f"Detail: {crr.TOOLTIP_WARNING}" in cu.render(report)
     else:
-        assert report["exit_code"] == 2 and coverage["hidden_tooltips"] == comparison["hidden_tooltips"] == []
-        assert coverage["status"] == comparison["status"] == "NOT_CHECKED", cu.render(report)
+        assert coverage["pages"] == 2 and coverage["visual_present"] == (2 if case == "referenced-tooltip" else 1)
 
 
 @pytest.mark.parametrize(

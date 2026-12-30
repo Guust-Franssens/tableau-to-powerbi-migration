@@ -2543,24 +2543,18 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
     accepted = _oracle_excluded_omissions(expectation, load_exemptions(target)["entries"])
     excluded_keys = {_page_key(page) for page in accepted}
     pages = [page for page in expectation["candidates"] if _page_key(page) not in excluded_keys]
-    if not pages:
-        return _oracle_not_assessable(
-            "cannot assess oracle coverage: every expected Tableau page is a signed omission or owes "
-            "no output, so there is no page left to hold against a reference",
-            excluded=accepted,
-        )
     evidence = _resolve_oracle_evidence(reference + oracle, pages, _unit_workbook_identities(target))
     hidden = {(obj.kind, obj.name) for obj in _hidden_tooltips(target)}
     rows, optional = [], []
     for row in (_oracle_row(page, expectation["index"], evidence) for page in pages):
-        blind = (row["page"]["kind"], row["page"]["name"]) in hidden
-        if blind and not (row["visual"] or row["contested"] or row["refusal"]):
+        if (row["page"]["kind"], row["page"]["name"]) in hidden and not row["visual"]:
             optional.append(row["page"]["name"])
         else:
             rows.append(row)
     if not rows:
         return _oracle_not_assessable(
-            "cannot assess oracle coverage: every remaining expected page is a hidden tooltip worksheet",
+            "cannot assess oracle coverage: every expected Tableau page is a signed omission, owes no output "
+            "or is a hidden tooltip, so there is no page left to hold against a reference",
             excluded=accepted,
         )
     visual_missing = [row["page"] for row in rows if not row["visual"]]
@@ -3568,15 +3562,12 @@ def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:  # 
             "stable_complete_inventory" if stable else "visual_capture_unestablished",
             STATUS_PASS if stable else STATUS_NOT_CHECKED,
         ),
-        {
-            **_completion_row(
-                "visual-comparison-done",
-                "VISUAL",
-                "every_page_and_visual_pass" if visual_status == STATUS_PASS else "visual_comparison_not_pass",
-                visual_status,
-            ),
-            "hidden_tooltips": sorted(optional),
-        },
+        _completion_row(
+            "visual-comparison-done",
+            "VISUAL",
+            "every_page_and_visual_pass" if visual_status == STATUS_PASS else "visual_comparison_not_pass",
+            visual_status,
+        ),
         {
             **_completion_row("iteration-findings", "FINDINGS", limitation_code, limitation_status),
             "findings": findings,
