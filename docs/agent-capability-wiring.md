@@ -116,7 +116,7 @@ appear only where the tier is not obvious. `scripts/README.md` remains the advan
 | `scripts/verify_bindings.py` | `advanced` | |
 | `scripts/work_dirs.py` | `advanced` | |
 | `scripts/admin_insights_collector.py` | `internal` | Invoked only as the third child of the assessment-only front door. |
-| `scripts/assessment_report.py` | `internal` | Invoked only as the fourth child of the assessment-only front door. |
+| `scripts/assessment_report.py` | `internal` | Shared assessment evidence reader. The assessment-only front door launches it as a fourth child only for `--html` export. |
 | `scripts/bundle_corpus.py` | `internal` | |
 | `scripts/connection_target.py` | `internal` | |
 | `scripts/copilot_home.py` | `internal` | Shared path-only library for toolkit consumers. |

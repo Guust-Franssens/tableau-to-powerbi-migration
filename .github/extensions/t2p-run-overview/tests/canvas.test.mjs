@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPanel } from "../server.mjs";
 import { readRun, summarize } from "../status.mjs";
+import { displayNames, lineageOnly, projectLabels, recordedCost, scatterLayout, selectBooks, usageCuts } from "../workspace.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "t2p-canvas-")));
@@ -30,6 +31,141 @@ test("real CLI round trip on a synthetic run", async () => {
     assert.equal(snap.counts.total, 3);
     assert.ok(snap.state === "ok" || snap.state === "partial");
     assert.equal(snap.envelope.current_certification, "NOT_CHECKED");
+});
+
+test("assessment without HTML: reconciled planning data stays local and separate from migration counts", async () => {
+    const root = mkdtempSync(path.join(tmp, "plan-"));
+    const run = execFileSync(python, ["-B", path.join(here, "make_synthetic_run.py"), root, "--assessment"], { encoding: "utf8" }).trim();
+    const snap = summarize(await readRun(run));
+    assert.equal(snap.state, "ok");
+    assert.equal(snap.mode, "assessment");
+    assert.equal(snap.counts, null);
+    const plan = snap.envelope.planning;
+    assert.equal(snap.envelope.assessment.report, "not_requested");
+    assert.deepEqual(plan.coverage, {80: 2, 99: 5});
+    assert.deepEqual([plan.events, plan.unmapped, plan.published_views, plan.projects, plan.permissions[0]], [9, 1, 7, 2, 3]);
+    assert.deepEqual(plan.locked_projects, ["Customers"]);
+    assert.deepEqual(plan.events_by_type, [["authoring", 2], ["view", 7]]);
+    assert.deepEqual(plan.events_by_day, [["2026-09-01", 5], ["2026-09-02", 4]]);
+    assert.deepEqual(plan.datasources.filter(s => s.platform).map(s => s.name), ["TS Events"]);
+    assert.equal(plan.embedded, 1);
+    assert.deepEqual(plan.datasources.filter(s => s.consumers.length).map(s => [s.name, s.consumers]), [["Shared", ["wb-1", "wb-2"]]]);
+    assert.equal(plan.unresolved, 1);
+    assert.equal(plan.workbooks[0].complexity_understated, 1);
+    assert.doesNotMatch(JSON.stringify(plan), /OWNER-MUST-NOT-RENDER|url-|item_luid/);
+    const filters = {q: "Customers", tier: "High", source: "ds-shared", min: "3", max: "", coverage: "80"};
+    assert.deepEqual(selectBooks(plan, filters).map(b => b.luid), ["wb-2"]);
+    assert.deepEqual(selectBooks(plan, {...filters, source: "unknown"}), []);
+    assert.deepEqual(selectBooks(plan, {...filters, tier: "Medium"}), []);
+    assert.deepEqual(selectBooks(plan, {...filters, project: "wrong"}), []);
+});
+
+test("a complexity range does not select an unknown score as zero", () => {
+    const measured = {complexity: 0}, unknown = {complexity: null};
+    const plan = {workbooks: [measured, unknown]};
+    const filters = {q: "", min: "", max: "0"};
+    assert.deepEqual(selectBooks(plan, filters), [measured]);
+    assert.deepEqual(selectBooks(plan, {...filters, max: ""}), [measured, unknown]);
+});
+
+test("only a lone partial assessment lineage finding belongs inside the tab", () => {
+    const finding = { reason: "lineage_incomplete" };
+    const mixed = { reason: "report_stale" };
+    const envelope = {
+        intent: "assessment", assessment: {assessment: "established", assessment_reason: finding.reason},
+        planning: {degraded: false}, findings: [finding],
+        next_action: {gate: "evidence_unassessable", details: [finding]},
+    };
+    const snapshot = summarize({state: "partial", exitCode: 1, envelope});
+    assert.ok(lineageOnly(snapshot));
+    assert.equal(snapshot.state, "partial");
+    for (const change of [
+        {findings: [finding, mixed]}, {findings: [mixed]}, {planning: null}, {planning: {degraded: true}},
+        {recorded_phases: [{failed: true}]},
+        {recorded_failures: [{phase: "survey"}]}, {next_action: {...envelope.next_action, details: [mixed]}},
+    ]) assert.equal(lineageOnly({...snapshot, envelope: {...envelope, ...change}}), false);
+    assert.equal(lineageOnly({...snapshot, exitCode: 2}), false);
+});
+
+test("equal project leaves stay distinct and workbook search matches the displayed path", () => {
+    const workbooks = ["p1", "p2"].map((project_luid, i) => ({luid: `w${i}`, name: "Orders", project_luid, project: null}));
+    const project_tree = workbooks.map(b => ({luid: b.project_luid, name: "Finance"}));
+    const plan = {workbooks, project_tree};
+    const label = displayNames(workbooks, projectLabels(plan));
+    assert.deepEqual(workbooks.map(label), ["Orders · Finance · p1", "Orders · Finance · p2"]);
+    const search = q => selectBooks(plan, {q, min: "", max: ""});
+    assert.deepEqual(search("finance"), workbooks);
+    project_tree[0].path_label = "East / Finance";
+    project_tree[1].path_label = "West / Finance";
+    assert.deepEqual(search("WEST / Finance"), [workbooks[1]]);
+    assert.equal(projectLabels(plan).get("p1"), "East / Finance");
+});
+
+test("a missing legacy label cannot erase the project name of another workbook with the same project ID", () => {
+    const named = {project_luid: "p", project: "Finance"};
+    const missing = {project_luid: "p", project: null};
+    for (const workbooks of [[named, missing], [missing, named]]) {
+        assert.deepEqual(selectBooks({workbooks}, {q: "finance", min: "", max: ""}), workbooks);
+    }
+});
+
+test("duplicate labels use exact project IDs, with record IDs for legacy or indistinguishable projects", () => {
+    const items = ["east", "west", "legacy", "west"].map((project_luid, i) =>
+        ({name: "Orders", project_luid, luid: `source-${i}`, consumers: [`wb-${i}`]}));
+    const name = displayNames(items, new Map([["east", "Europe"], ["west", "Americas"]]));
+    assert.deepEqual(items.map(name), ["Orders · Europe", "Orders · Americas · source-1", "Orders · source-2", "Orders · Americas · source-3"]);
+    const plan = {datasources: items, workbooks: [{luid: "wb-1"}, {luid: "wb-3"}]};
+    assert.deepEqual(selectBooks(plan, {q: "", min: "", max: "", source: "source-3"}), [plan.workbooks[1]]);
+});
+
+test("coverage labels retain the recorded overshoot and both targets even at the same final rank", () => {
+    const workbooks = [0.79, 0.96, 1].map((cumulative_share, i) => ({rank: i + 1, cumulative_share, views_lifetime: [79, 17, 4][i]}));
+    const plan = {workbooks, coverage: {80: 2, 99: 3}};
+    assert.deepEqual(usageCuts(plan), [{target: "80", rank: 2, share: 0.96}, {target: "99", rank: 3, share: 1}]);
+    const shared = {workbooks: [{rank: 1, cumulative_share: 1, views_lifetime: 30}], coverage: {80: 1, 99: 1}};
+    assert.deepEqual(usageCuts(shared), [{target: "80", rank: 1, share: 1}, {target: "99", rank: 1, share: 1}]);
+    assert.deepEqual(usageCuts({...plan, sparse: true}), []);
+    assert.deepEqual(usageCuts({...plan, workbooks: [...workbooks, {rank: 4, views_lifetime: null}]}), []);
+});
+
+test("the plot uses linear scores and count-labelled log1p views; unknown is not zero", () => {
+    const books = [
+        {complexity: 0, views_lifetime: 0}, {complexity: 10, views_lifetime: 9},
+        {complexity: 20, views_lifetime: 99}, {complexity: null, views_lifetime: 200},
+        {complexity: 90, views_lifetime: null},
+    ];
+    const {groups, ticks} = scatterLayout(books, 320, 154);
+    assert.deepEqual(groups.map(g => [g.x, g.y]), [[0, 0], [0.5, 0.5], [1, 1]]);
+    assert.equal(ticks[0].views, 0);
+    assert.equal(ticks.at(-1).views, 99);
+    assert.ok(ticks.length > 2);
+    for (const {views, y} of ticks) assert.equal(Math.round(100 ** y - 1), views);
+    assert.deepEqual(scatterLayout(books.slice(0, 1), 320, 154).ticks, [{views: 0, y: 0}]);
+});
+
+test("coincident and near points remain individually selectable after resizing", () => {
+    const books = [0, 0, 5, 100].map((complexity, i) => ({luid: String(i), name: "Sales", complexity, views_lifetime: 0}));
+    const groups = width => scatterLayout(books, width, 154).groups.map(g => g.books.map(b => b.luid));
+    assert.deepEqual(groups(260), [["0", "1", "2"], ["3"]]);
+    assert.deepEqual(groups(800), [["0", "1"], ["2"], ["3"]]);
+    books[1].views_lifetime = 5;
+    assert.deepEqual(groups(260), [["0", "2"], ["1"], ["3"]]);
+});
+
+test("only one exact, attributable exported run may supply combined cost", () => {
+    const run = "C:\\private\\001-estate";
+    const row = {
+        run_json: `${run}\\run.json`, polluted: false, shared_anchors: [], attribution_status: "partial",
+        incurred: {event_count: 3, total_nano_aiu: 1200000000, duration_ms: 9000, wall_span_ms: 16000},
+    };
+    const other = {...row, run_json: "C:\\other\\001-estate\\run.json"};
+    assert.deepEqual(recordedCost({units: [row, other]}, run), {
+        attribution: "partial", aiu: 1.2, calls: 3, modelSeconds: 9, spanSeconds: 16,
+    });
+    for (const units of [[other], [row, row], [{...row, polluted: true}], [{...row, shared_anchors: ["shared"]}],
+        [{...row, incurred: {...row.incurred, event_count: 0}}], [{...row, attribution_status: "unattributed"}]]) {
+        assert.ok(recordedCost({units}, run).warning);
+    }
 });
 
 for (const [name, code, out, expected] of [

@@ -28,6 +28,7 @@ import posixpath
 import re
 import sys
 import subprocess
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -1072,6 +1073,86 @@ def read_history(package: Path) -> list[Iteration]:
     still verify every exact predecessor link, retained PNG and allowed file set.
     """
     return _read_history(package)
+
+
+def _recorded_pages(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project only final judgements, in capture order. Numeric slots can also cover uncaptured pages."""
+    generated = payload["generated"]
+    slots = generated.get("numeric_evidence", [])
+    numeric = {slot["page_id"]: slot for slot in slots}
+    if len(numeric) != len(slots):
+        raise ReceiptError("NUMERIC_PAGE_SET")
+    pages = []
+    for ordinal, page in enumerate(payload["judgement"]["pages"], 1):
+        if payload["schema_version"] == 2:
+            # V2 has only per-visual results, all constrained to unverified by _assert_judgement.
+            status = STATUS_UNVERIFIED if page["numeric_results"] else "unknown"
+        else:
+            slot = numeric.get(page["page_id"])
+            if slot is None or [row["visual_id"] for row in slot["visuals"]] != [
+                row["visual_id"] for row in page["numeric_results"]
+            ]:
+                raise ReceiptError("NUMERIC_PAGE_SET")
+            status = slot["whole_page"]["status"]
+        pages.append(
+            {
+                "ordinal": ordinal,
+                "whole_page_status": page["whole_page_status"],
+                "fidelity_score": page.get("fidelity_score"),
+                "visual_counts": dict(Counter(row["status"] for row in page["visual_results"])),
+                "numeric_status": status,
+            }
+        )
+    return pages
+
+
+def recorded_review(package: Path) -> dict[str, Any] | None:
+    """Describe the latest retained iteration, never current sign-off or completion.
+
+    A revision match compares artifact bytes only. No producer pin is available here; do not
+    manufacture one from disk, re-run admission, or fall back past a pending or unreadable head.
+    """
+    try:
+        files, directories = rev.tree_files(package)
+        if "validation" in files or "validation/iterations" in files:
+            raise ReceiptError("EXTRA_FILE")
+        if "validation/iterations" not in directories:
+            return None
+        # The revision includes non-receipt files too. Refuse aliases before opening any bytes.
+        if any(filesystem._regular_identity(path)[1] for path in files.values()):  # pylint: disable=protected-access
+            raise ReceiptError("UNSAFE_PATH")
+        history = read_history(package)
+        if not history:
+            return None
+        target = resolve_package(package)
+        head = history[-1]
+        payload = head.payload
+        generated = payload["generated"]
+        artifact = generated["artifact"]
+        if (artifact["unit"], artifact["kind"]) != (target.unit, target.kind) or not all(
+            filesystem.is_canonical_key(artifact[key]) for key in ("report_path", "model_path", "pbip_path")
+        ):
+            raise ReceiptError("PACKAGE_MANIFEST")
+        try:
+            revision = "matches" if artifact_facts(target) == artifact else "stale"
+        except ReceiptError as error:
+            if error.code != "UNREADABLE_FILE":
+                raise
+            revision = "unknown"
+        final = payload["state"] == STATE_FINAL
+        return {
+            "state": payload["state"],
+            "iteration": head.name,
+            "mode": payload["mode"],
+            "scope": generated["scope"],
+            "revision": revision,
+            "open_findings": sum(row["status"] == FINDING_OPEN for row in payload["judgement"]["findings"])
+            if final
+            else None,
+            "pages": _recorded_pages(payload) if final else [],
+        }
+    except (ReceiptError, rev.RevisionError, OSError, ValueError, TypeError, OverflowError, RecursionError):
+        return {"state": "unassessable"}
 
 
 def _read_history(package: Path, pending_backup: Iteration | None = None) -> list[Iteration]:

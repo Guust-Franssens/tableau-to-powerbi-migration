@@ -1,6 +1,6 @@
 """
 purpose: print read-only, non-certifying observations for one explicitly selected local run.
-usage:   python -B scripts/run_status.py --run <absolute-local-run-directory> [--json]
+usage:   python -B scripts/run_status.py --run <absolute-local-run-directory> [--json [--workspace]]
 
 Exit 0 means the diagnostic inputs were assessable, NOT START_READY, COMPLETE, or process
 liveness. Use Python's -B startup flag: even imports must not write bytecode. This command never
@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import stat
 import sys
 import unicodedata
@@ -32,6 +33,7 @@ import stamp_tableau_provenance as prov
 import unit_ids
 from bundle_corpus import PACKAGE_MARKER, classify_target, is_reparse_entry
 from migration_bundle import ENGINE_RECEIPT
+from tableau_env import _CREDENTIAL_SHAPE_RE
 from work_dirs import CANONICAL_SUBDIRS, REPO_ROOT, RUN_LOCATION_INTACT, check_run_location
 
 PACKAGE_SEARCH_DEPTH = 3  # Flat packages and the retained batch layouts; never an estate crawler.
@@ -903,7 +905,7 @@ def _path_budget(run: Path, states: dict[str, str]) -> dict[str, Any]:
     for name in ("bundle", "packages"):
         if states.get(name) != "present":
             continue
-        measured, missing = ceiling.collect(run / name)
+        measured, missing = ceiling.collect(run / name, allow_directory=lambda child: _dir_state(child) == "present")
         unknown += len(missing)
         for record in measured:
             best = longest.get(record["kind"])
@@ -1074,6 +1076,9 @@ def _assessment_observations(
     run: Path,
     states: dict[str, str],
     findings: list[Finding],
+    *,
+    html_requested: bool,
+    workspace: bool,
 ) -> tuple[dict[str, Any], list[Location]]:
     """Project the assessment reader's fixed vocabulary without reading its evidence here."""
     assessment_dir = run / "assessment"
@@ -1091,8 +1096,7 @@ def _assessment_observations(
         "assessment.json",
         "estate.db",
         "admin_insights.json",
-        "assessment-report.html",
-    )
+    ) + (("assessment-report.html",) if html_requested else ())
     unsafe = states.get("assessment") not in {"present", "missing"}
     if states.get("assessment") == "present":
         for name in evidence_names:
@@ -1112,7 +1116,7 @@ def _assessment_observations(
     else:
         import assessment_report  # pylint: disable=import-outside-toplevel
 
-        evidence = assessment_report.evidence_state(assessment_dir)
+        evidence = assessment_report.evidence_state(assessment_dir, workspace=workspace, html_requested=html_requested)
 
     if evidence["assessment"] == "degraded_primary":
         _problem(findings, "assessment/assessment.json", "assessment_degraded_primary")
@@ -1155,6 +1159,7 @@ def _assessment_observations(
         "intent": "assessment",
         "not_requested": not_requested,
         "assessment": status_evidence,
+        **({"planning": evidence["planning"]} if "planning" in evidence else {}),
         "inventory_scope": "not_requested",
         "child_evidence": {
             name: "not_requested"
@@ -1165,7 +1170,7 @@ def _assessment_observations(
         "findings": [asdict(finding) for finding in findings],
         "next_action": (
             {
-                "headline": "Inspect unassessable assessment evidence; preserve the report before deciding next steps.",
+                "headline": "Inspect incomplete assessment evidence before choosing scope.",
                 "affected_units": [],
                 "details": [asdict(finding) for finding in findings if finding.unassessable],
                 "kind": "human",
@@ -1175,7 +1180,11 @@ def _assessment_observations(
             }
             if findings
             else {
-                "headline": "Review the HTML assessment and choose scope; this does not establish migration readiness.",
+                "headline": (
+                    "Review the HTML assessment and choose scope; this does not establish migration readiness."
+                    if html_requested and not workspace
+                    else "Choose scope in Migration workspace. Assessment does not establish migration readiness."
+                ),
                 "affected_units": [],
                 "details": [],
                 "kind": "human",
@@ -1187,7 +1196,80 @@ def _assessment_observations(
     }, locations
 
 
-def build_status(run: Path | str) -> tuple[dict[str, Any], int]:  # pylint: disable=too-many-statements
+def _site_key(server: Any, site: str) -> str | None:
+    """Compare recorded origins and exact contentUrls, not immutable Tableau identities.
+
+    A changed contentUrl cannot match. A display-only rename or reuse of the same URL
+    cannot be detected. The digest is for private compatibility checks, not anonymization.
+    """
+    if not isinstance(server, str):
+        return None
+    # Accept only bare HTTP(S) origins with DNS-style hosts, never URL credentials or paths.
+    match = re.fullmatch(r"(https?)://([a-z0-9.-]+)(?::([0-9]{1,5}))?/?", server, re.ASCII | re.IGNORECASE)
+    if not match:
+        return None
+    scheme, host, port = match.groups()
+    if len(host) > 253 or any(
+        not label or len(label) > 63 or label.startswith("-") or label.endswith("-") for label in host.split(".")
+    ):
+        return None
+    scheme = scheme.lower()
+    number = int(port) if port else (443 if scheme == "https" else 80)
+    if not 1 <= number <= 65535:
+        return None
+    identity = f"t2p-site/1\0{scheme}://{host.lower()}:{number}\0{site}"
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()
+
+
+def _assessment_scope(manifest: dict[str, Any], scope: dict[str, Any]) -> str | None:
+    """Collection mode only, never proof of coverage. None means an undeclared historical mode.
+
+    A selector or project/workbook kind implies catalogue-only collection. Conflicting
+    declarations are unknown and must not enable usage or IAM planning.
+    """
+    mode = manifest.get("assessment_scope")
+    kind = scope.get("kind")
+    selection = scope.get("selection", {})
+    if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook"):
+        return "unknown"
+    scoped = kind in ("project", "workbook") or any(selection.get(k) is not None for k in ("project", "workbook"))
+    if scoped and (kind == "site" or manifest.get("intent") == "assessment" or mode == "site"):
+        return "unknown"
+    if "assessment_scope" not in manifest:
+        return None
+    if mode == "catalogue" and (kind == "site" or manifest.get("intent") == "assessment"):
+        return "unknown"
+    return mode if mode in ("site", "catalogue") else "unknown"
+
+
+def _site_context(scope: dict[str, Any], mode: str | None) -> dict[str, str | None]:
+    """Use only the recorded contentUrl, never a selector, display name or environment fallback."""
+    site = scope.get("site")
+    # Explicit empty contentUrl is Tableau Server's Default site; absence is not.
+    known = (
+        isinstance(site, str) and re.fullmatch(r"[A-Za-z0-9_-]{0,100}", site) and not _CREDENTIAL_SHAPE_RE.search(site)
+    )
+    return {
+        "site": (site or "Default") if known else None,
+        "site_key": _site_key(scope.get("server"), site) if known else None,
+        "assessment_scope": mode or "unknown",
+    }
+
+
+def _workspace_reviews(discovered: list[tuple[Path, PackageObservation]]) -> dict[str, Any]:
+    """Use the same admitted paths and unambiguous associations as the status inventory."""
+    from iteration_receipt import recorded_review  # pylint: disable=import-outside-toplevel
+
+    reviews = {}
+    for path, package in discovered:
+        if package.scope == "associated" and package.integrity_status != "unassessable":
+            review = recorded_review(path)
+            if review is not None:
+                reviews[package.relative_path] = review
+    return reviews
+
+
+def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str, Any], int]:  # pylint: disable=too-many-statements
     raw = str(run)
     findings: list[Finding] = []
     status: dict[str, Any] = {
@@ -1243,9 +1325,23 @@ def build_status(run: Path | str) -> tuple[dict[str, Any], int]:  # pylint: disa
     if "intent" in manifest:
         intent = _display_known(manifest["intent"], {"assessment"}, findings, "run.json")
         status["intent"] = intent
+    if workspace and intent in (None, "assessment"):
+        scope = manifest.get("scope") if isinstance(manifest.get("scope"), dict) else {}
+        mode = _assessment_scope(manifest, scope)
+        status["site_context"] = _site_context(scope, mode)
+        if intent == "assessment" and mode == "unknown":
+            _problem(findings, "run.json", "invalid_assessment_scope")
+            workspace = False  # Withhold planning, but still diagnose the existing evidence.
     states = {name: _directory(path / name, path, findings) for name in CANONICAL_SUBDIRS}
     if intent == "assessment":
-        status.update(_assessment_observations(path, states, findings)[0])
+        html_requested = manifest.get("assessment_html", True)
+        if not isinstance(html_requested, bool):
+            _problem(findings, "run.json", "invalid_assessment_html")
+        status.update(
+            _assessment_observations(
+                path, states, findings, html_requested=html_requested is not False, workspace=workspace
+            )[0]
+        )
         status["findings"] = [asdict(finding) for finding in findings]
         return status, int(any(finding.unassessable for finding in findings))
     report_scope, reported, working, handovers, records = "unestablished", [], [], {}, []
@@ -1271,6 +1367,8 @@ def build_status(run: Path | str) -> tuple[dict[str, Any], int]:  # pylint: disa
     failures = [record for record in records if record["failed"]]
     denominator = _scope_bridge(path / "bundle", units, findings) if states["bundle"] == "present" else None
     _unit_columns(path, units, findings)
+    if workspace and discovered:
+        status["reviews"] = _workspace_reviews(discovered)
     budget = _path_budget(path, states)
     over = any((budget[kind]["remaining"] or 0) < 0 for kind in (ceiling.KIND_FILE, ceiling.KIND_DIR))
     path_failed = any(record.get("phase") == "path_ceiling" for record in failures)
@@ -1348,13 +1446,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--run", required=True, help="absolute local run directory; UNC, devices and reparse aliases refused"
     )
     parser.add_argument("--json", action="store_true", help="print the same normalized observations as JSON")
-    return parser.parse_args(argv)
+    parser.add_argument("--workspace", action="store_true", help="include private site, planning and review details")
+    args = parser.parse_args(argv)
+    if args.workspace and not args.json:
+        parser.error("--workspace requires --json")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    status, exit_code = build_status(args.run)
-    print(json.dumps(status, indent=2, sort_keys=True, ensure_ascii=True) if args.json else render_human(status))
+    status, exit_code = build_status(args.run, workspace=args.workspace)
+    print(
+        json.dumps(status, indent=None if args.workspace else 2, sort_keys=True) if args.json else render_human(status)
+    )
     return exit_code
 
 

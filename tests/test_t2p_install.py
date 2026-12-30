@@ -851,19 +851,15 @@ def test_installed_help_and_syntax_before_binding(
             assert b"--json" in child.stdout or not argv
             if not argv:
                 _assert_closed_help(child.stdout)
-            flags = {b"--help", b"--json"}
-            if argv and argv[0] in {"doctor", "start", "assess"}:
-                flags.add(b"--env")
-            if argv == ["start"]:
-                flags.update({b"--project", b"--runs-parent", b"--storage-decision", b"--session-id"})
-            if argv == ["assess"]:
-                flags.update({b"--runs-parent", b"--session-id"})
-            if argv == ["status"]:
-                flags.add(b"--run")
-            if not argv or argv == ["check"]:
-                flags.update({b"--scope", b"--receipt-sha256"})
-            if argv == ["check"]:
-                flags.add(b"--approval-record")
+            command_flags = {
+                "": {b"--scope", b"--receipt-sha256"},
+                "doctor": {b"--env"},
+                "start": {b"--env", b"--project", b"--runs-parent", b"--storage-decision", b"--session-id"},
+                "assess": {b"--env", b"--runs-parent", b"--session-id", b"--html"},
+                "status": {b"--run"},
+                "check": {b"--scope", b"--receipt-sha256", b"--approval-record"},
+            }
+            flags = {b"--help", b"--json"} | command_flags[argv[0] if argv else ""]
             assert set(re.findall(rb"--[\w-]+", child.stdout)) == flags, "the installed flags are closed"
             if not unavailable:
                 direct = _invoke(lab, *argv, "--help", direct=True, env=env)

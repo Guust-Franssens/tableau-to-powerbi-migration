@@ -27,7 +27,7 @@ await joinSession({
                 open: async (ctx) => {
                     let panel = panels.get(ctx.instanceId);
                     if (!panel) {
-                        panel = await createPanel({ run: ctx.input?.run ?? null });
+                        panel = await createPanel({ run: ctx.input?.run ?? null, workspacePath: ctx.session?.workspacePath });
                         panels.set(ctx.instanceId, panel);
                     } else if (ctx.input?.run && ctx.input.run !== panel.state.run) {
                         await panel.select(ctx.input.run);
