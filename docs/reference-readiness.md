@@ -263,30 +263,18 @@ are a genuine low-fidelity evidence route, so it rejects placeholders without re
 | `embedded_thumbnail` | `layout_grade` | worksheet — Tableau `<thumbnail>` blocks are per-worksheet renders |
 | `public_playwright` | `layout_grade`, `text_readable` | dashboard — driven from the spec's dashboard list |
 | `oracle_capture` | `layout_grade`, `text_readable` | PR #422's `view_type`; absent or `unknown` ⇒ cannot establish |
-| `manual` | `layout_grade`, `text_readable`, **`validation_grade`** | whatever the manifest's `view_type` declares; unknown if it declares none |
+| `manual` | `layout_grade`, `text_readable`; `validation_grade` assertion standalone only | whatever the manifest's `view_type` declares; unknown if it declares none |
 | `server_rest` | *nothing* (not wired) | — |
 | anything else | *nothing* | — |
 
-⚠️ **`manual` is the only route to validation grade**, via `capture_tableau_reference.py
---manual-validation-grade`, which logs a warning naming what it did **not** verify. That route was
-also *unwalkable* until round 2: `collect_manual` globs `tableau-*.png` and names each record from the
-file stem, so every name carried a `tableau-` prefix and matched nothing. The prefix is stripped now,
-so a file dropped as `tableau-<object>.png` resolves. The ceiling note in the output names each
-provider's ceiling and this route, rather than merely saying validation grade is rare.
-The manual flag is an attributable human assertion, not independent proof of the depicted workbook,
-object, revision or filter state. Likewise, `source_workbook_sha256` binds the separately declared
+[File starts](start-with-one-workbook.md) can exit 0 before screenshots arrive. With `--bundle`,
+capture matches `<page>.png` or `tableau-<page>.png` against visible pages. A unique match can
+support layout/text review, not final sign-off. `source_workbook_sha256` binds the declared
 source file at manifest creation, not the screenshot's contents.
 
-⚠️ **Grade does NOT widen scope, and the route stayed unwalkable for a second reason until #519.**
-Round 3 removed the grade⇒kind promotion (`reference_evidence.MANUAL_KIND_HINT`), so a `manual` record
-satisfies a page only when the manifest entry *declares* `view_type`. Nothing wrote one: measured
-2026-09-04, a correctly named, sha256-attributed, `--manual-validation-grade` screenshot still came
-back `UNVERIFIABLE - name only; scope unknown cannot satisfy a dashboard page`, and the hint asking
-for `view_type` named a field no flag could produce. `capture_tableau_reference.py` now DERIVES it
-from `migration-spec.json` — the name join is `object_identity.normalize`'s (whitespace-collapsed,
-casefolded, **never slugified**), a name claimed by two kinds is dropped rather than guessed, and
-`--manual-object-type` explicitly declares **kind only**. It cannot repair an unrepresentable,
-different or ambiguous object name; unsupported identity remains a gap, not a successful join.
+**Grade does not widen scope.** A manual record must declare `view_type`. The name join uses
+`object_identity.normalize` (whitespace-collapsed, casefolded, never slugified). Ambiguous names
+remain gaps. `--manual-object-type` declares kind only, not identity.
 
 ### The page mapping must be readable
 
@@ -415,10 +403,9 @@ statement of which pages exist, and a disagreement means the join cannot be trus
 
 ## Grade ceiling — stated, not implied
 
-`validation_grade` is today reachable **only** via `capture_tableau_reference.py
---manual-validation-grade`; even a `reference/` capture records `"state": {}` with a live TODO to pin
-parameter defaults, and an oracle capture is default-view-state with no `?vf_` filter pinning. So in
-practice nearly everything is layout/text grade.
+`--manual-validation-grade` is a standalone human assertion, incompatible with `--bundle` and
+not accepted by manual package admission. It cannot verify image identity, revision or state.
+Oracle images capture the default state without `?vf_` filter pinning.
 
 The ceiling note prints unless **every** evidenced page is validation-grade — one good capture must not
 silence the warning for the rest (round-1 finding 7). `--require-validation-grade` opts into treating
@@ -617,7 +604,7 @@ not choose delivery. Owned integration of published sources is unsupported (#857
 
 `numeric_obligation` defaults to `none` at construction. Always disclose `numbers_not_compared`
 when numbers were not compared with Tableau. Only an explicit request warrants
-`--require-numeric-comparison` (`required`); warn that COMPLETE is then unsupported.
+`--require-numeric-comparison` (`required`) at live start and packaging; warn that COMPLETE is then unsupported.
 Unknown keys or values, wrong types, duplicate keys or boundaries, empty, prose, identity-only
 and v1/v2 briefs refuse. Preserve working edits, repackage affected units including providers and
 certify afresh: existing receipts pin the old bytes. Never edit the brief or reuse old receipts.

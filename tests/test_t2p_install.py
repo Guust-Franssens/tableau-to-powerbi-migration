@@ -855,7 +855,16 @@ def test_installed_help_and_syntax_before_binding(
             if argv and argv[0] in {"doctor", "start", "assess"}:
                 flags.add(b"--env")
             if argv == ["start"]:
-                flags.update({b"--project", b"--runs-parent", b"--storage-decision", b"--session-id"})
+                flags.update(
+                    {
+                        b"--project",
+                        b"--file",
+                        b"--require-numeric-comparison",
+                        b"--runs-parent",
+                        b"--storage-decision",
+                        b"--session-id",
+                    }
+                )
             if argv == ["assess"]:
                 flags.update({b"--runs-parent", b"--session-id"})
             if argv == ["status"]:

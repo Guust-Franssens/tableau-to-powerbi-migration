@@ -109,6 +109,7 @@ import stat
 import subprocess
 import sys
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -789,6 +790,7 @@ def allocate_run(
     repo_root: Path | None = None,
     extra_manifest: dict[str, Any] | None = None,
     create_subdirs: bool = True,
+    before_write: Callable[[Path], None] | None = None,
 ) -> RunPaths:
     """Atomically allocate the next numbered run directory for `unit_key` under `_runs/`.
 
@@ -798,6 +800,9 @@ def allocate_run(
     got the same number.
     The directory name is `<NNN>-<slug>`, zero-padded to at least 3 digits; the slug is decoration
     only (never parsed back - see `sanitize_unit_key`), the number is the identity.
+
+    `before_write` may raise to refuse the numbered destination before the run directory is
+    created. The number stays reserved even on refusal.
 
     When `create_subdirs` is true, every canonical subdir EXCEPT those in `LAZY_SUBDIRS` is
     created immediately. `deliverables/` is the one member today (issue #481): it has no writer
@@ -839,6 +844,8 @@ def allocate_run(
         except FileExistsError:
             candidate += 1
             continue
+        if before_write is not None:
+            before_write(run_dir)
         run_dir.mkdir(parents=False, exist_ok=False)
 
         run = RunPaths(root=run_dir, run_number=candidate, unit_key=slug)

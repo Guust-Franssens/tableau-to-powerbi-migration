@@ -1,4 +1,4 @@
-"""Offline controls for the frozen doctor/project-start/read-only-status pilot."""
+"""Offline controls for the migration CLI."""
 
 from __future__ import annotations
 
@@ -546,6 +546,10 @@ def test_doctor_child_cannot_create_pycache(monkeypatch, tmp_path, capsys):
         ["next"],
         ["start"],
         ["start", "--project", " "],
+        ["start", "--file", " "],
+        ["start", "--file", "A.twb", "--file", "B.twb"],
+        ["start", "--file", "A.twb", "--project", "Finance"],
+        ["start", "--file", "A.twb", "--env", "PRIVATE_ARGV_CANARY"],
         ["start", "--proj", "name"],
         ["start", "--project", "name", "--workbook", "PRIVATE_ARGV_CANARY"],
         ["assess", "--project", "name"],
@@ -640,14 +644,40 @@ def test_start_owner_parity_and_native_stages(monkeypatch, tmp_path, capsys, nat
     assert result["run_location"]["physical_run"] in err
     assert err.splitlines()[0].startswith("RUN NOT_ALLOCATED; runs_root=")
     assert err.splitlines()[-1] == "RUN " + result["run_location"]["physical_run"]
-    assert all(
-        "--reference-best" in command
-        for command in pipeline.commands
-        if "capture_tableau_oracle.py" in " ".join(command)
-    )
+    if "capture_tableau_oracle.py" in expected_names:
+        capture = pipeline.commands[actual.index("capture_tableau_oracle.py")]
+        assert "--reference-best" in capture and "--images-only" in capture and "--images" not in capture
     assert all(options["stdout"] is None and options["stderr"] is None for options in pipeline.options), (
         "stage output must stream without buffering"
     )
+
+
+def test_file_start_requests_pages_in_the_retained_run(monkeypatch, tmp_path, capsys, caplog):
+    """Use the real local selector and page reader, replacing only preflight and engine conversion."""
+    import start_migration  # pylint: disable=import-outside-toplevel
+    from test_check_reference_readiness import build_unit  # pylint: disable=import-outside-toplevel
+
+    bundle = tmp_path / "fixture" / "bundle"
+    build_unit(bundle, "Book", worksheets=["Placed"], dashboards={"Sales Overview": ["Placed"]}, luid=None)
+    source = bundle.parent / "assets" / "Book.twb"
+
+    def convert(name, _index, command, _env, output, **_kwargs):
+        assert name == "bundle"
+        assert not {"--tableau-live-lookup", "--scope-survey", "--env"}.intersection(command)
+        shutil.copytree(bundle, output.parent, dirs_exist_ok=True)
+        stamp = start_migration.provenance.build(output.parent.parent / "assets", {})
+        (output.parent / "source-provenance.json").write_text(json.dumps(stamp), encoding="utf-8")
+        return start_migration.StageResult(name, 0, output)
+
+    monkeypatch.setattr(start_migration, "_preflight", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(start_migration, "_run_child", convert)
+    assert t2p.main(["start", "--file", str(source), "--runs-parent", str(tmp_path), "--json"]) == 0
+    result, streams = _json(capsys)
+    assert [row["stage"] for row in result["stages"]] == ["preflight", "bundle"]
+    assert result["checks"] == [] and "conversion_only_not_completion" in result["limitations"]
+    assert caplog.text.count('1. "Sales Overview"') == 1 and "Placed" not in caplog.text
+    assert "Sales Overview" not in streams.out
+    assert (Path(result["run_location"]["selected_run"]) / "reference").is_dir()
 
 
 def test_assess_facade_is_additive_and_projects_assessment_status(monkeypatch, tmp_path, capsys):
@@ -812,6 +842,16 @@ def test_status_readonly_and_owner_parity(monkeypatch, tmp_path, capsys, damage,
                 assert "\nRun: " not in _captured_output.out
         assert _captured_output.err == ""
         assert _snapshot(tmp_path) == before, "status byte/mtime/tree read-only assertion"
+
+
+def test_recorded_failure_is_not_a_successful_migration(monkeypatch, capsys):
+    """A readable record of a failure still gives diagnostic exit zero."""
+    observed = _status_observed()
+    observed.update(findings=[], recorded_failures=observed["recorded_phases"][:1])
+    monkeypatch.setattr("run_status.build_status", lambda _run: (observed, 0))
+    assert t2p.main(["status", "--run", "fixture", "--json"]) == 0
+    result, _ = _json(capsys)
+    assert result["status"] == "findings" and not result["observations"]["findings"]
 
 
 def test_status_rejects_relative_without_scan(capsys):
@@ -2111,8 +2151,9 @@ def test_status_presentation_has_no_extra_io(monkeypatch, tmp_path, capsys, json
         ),
         (
             "start_migration.py",
-            "        bundle_command = [",
-            "        if failed:\n            return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)\n        bundle_command = [",
+            "        bundle_command = _bundle_command(",
+            "        if failed:\n            return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)\n"
+            "        bundle_command = _bundle_command(",
             "test_start_owner_parity_and_native_stages",
             "reference failure must still attempt bundle",
         ),

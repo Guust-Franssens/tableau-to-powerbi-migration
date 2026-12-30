@@ -3,9 +3,8 @@
 **Audience:** the engineer sitting at the keyboard during a live migration, who may never have seen
 this repo before. Read it top to bottom once the day before; use it as a lookup table on the day.
 
-**Scope:** an *estate* migration — a whole Tableau site, or a folder of workbooks — from survey
-through to items landing in a Fabric **landing-zone** workspace. A single-workbook migration is the
-same pipeline with steps 1–4 skipped.
+**Scope:** local workbook or folder, live workbook, project or site. Deployment to a Fabric
+**landing-zone** workspace requires separate explicit agreement.
 
 > **This repository is PUBLIC.** Nothing here names a customer, tenant, site, workspace, host or
 > token. Every real value is a placeholder — `<site>`, `<workspace-id>`, `<tenant-id>`, `<bundle>` —
@@ -25,25 +24,25 @@ uv sync --all-extras --no-editable
 
 $toolkit = (Get-Location).Path
 $t2p = Join-Path $toolkit '.venv\Scripts\t2p.exe'
-& $t2p doctor
 ```
 
-Resolve doctor blockers before continuing.
+For **one local workbook**, use `& $t2p start --file '<path-to-workbook>'`. Plain tooling
+preflight still applies, but no Tableau configuration, `--env` or doctor is needed. Exit 0 means
+conversion only. [Continue in the same run](start-with-one-workbook.md) with missing screenshots.
+Folders and datasources use the [manual pipeline](#2-the-happy-path).
 
-For a local workbook, use the [single-workbook guide](start-with-one-workbook.md).
-For folders, datasources or whole-site expert operations, use the [manual pipeline](#2-the-happy-path).
-For an **approved live project**:
+For an **approved live project**, resolve doctor blockers before starting:
 
 ```powershell
+& $t2p doctor
 & $t2p start --project '<exact-name-or-LUID>' --session-id '<real-session-UUID>'
 & $t2p status --run '<absolute-run>'
 ```
 
-Use the absolute run printed by `start`; the assessment stage of a scoped start reads the site's workbook, datasource and project
-listings only (no usage, IAM or scoring; run `t2p assess` for the estate assessment), and exit 0 means capture only.
-After successful capture, continue with the [agent handoff](../AGENTS.md#starting-a-migration--the-dispatchers-job):
-package-generated briefs, START_READY / 0 before builders or validators, and independent Tableau sign-off.
-Keep status output private. Doctor checks tooling, not source access or migration readiness.
+Project assessment reads only workbook, datasource and project listings (use `t2p assess` for
+estate assessment). Project exit 0 means capture only. Continue with the [agent handoff](#15-scope-and-handoff).
+Use the absolute run printed by `start`. Read-only `status` reports recorded failures as findings
+even when the run is assessable. Keep output private. Doctor does not prove access or readiness.
 
 [Installation details](../scripts/README.md#narrow-t2ppy-pilot-refs-749--773) ·
 [Doctor troubleshooting](#doctor-fallback).
@@ -612,12 +611,10 @@ error, not bad luck. Note your PID when you open one, and close only what you op
 
 ### 1.5 Scope and handoff
 
-The normal front door is `python scripts\start_migration.py` for the named scope; it allocates once
-and prints absolute run/bundle/handover/reference paths. Repo-local `_runs` is the default;
-`--runs-parent` is opt-in. Do not pre-allocate a second run or silently widen scope. Local folders,
-`.twb/.twbx` and `.tds/.tdsx` use the expert/manual routes in §2 or the
-[one-workbook guide](start-with-one-workbook.md). Published `sqlproxy` source calcs live on the server;
-fetch the `.tds/.tdsx` as evidence rather than infer a complete model from a dependent workbook.
+`t2p start` selects `--file` or `--project`, never both. The [underlying script](../scripts/README.md#run-setup)
+also supports live workbook and site scopes. Repo-local `_runs` is the default; `--runs-parent`
+is opt-in. Never pre-allocate a second run or widen scope. Published `sqlproxy` calculations
+require the `.tds/.tdsx` definition. Obtain it only within authorized scope; never infer it.
 
 Use the [dispatcher defaults](../AGENTS.md#starting-a-migration--the-dispatchers-job): faithfully
 re-create the requested workbook, project or site locally. No questionnaire. A credential, sign-in
@@ -646,8 +643,10 @@ Unavailable dispatch blocks work; never substitute inline work or fabricate a sp
 
 The migrator prepares; `package_unit.py` generates the [migration brief](../scripts/README.md#current-packaged-numeric-scope-authority-363)
 at `<package>/migration-brief.md`. Pass it with the request in each subsequent delegation.
-Never supply or edit it. Numeric comparison defaults to `none`. Only an explicit request to compare
-numbers warrants `--require-numeric-comparison`; warn up front that COMPLETE is then unavailable.
+Never supply or edit it. Numeric comparison defaults to `none`. Only on explicit request pass
+`--require-numeric-comparison` **both at live start and when packaging**; warn up front that COMPLETE
+is then unavailable. Live starts use `--images-only --reference-best` by default; the flag switches
+to `--images --reference-best` to export CSV too. Export is not comparison.
 Disclose `numbers_not_compared` at closeout when numbers were not compared with Tableau.
 If the checker rejects an outdated package, preserve it. Repackage in a fresh location including
 any providers, repeat entry checks, carry forward reviewed edits and certify again.
@@ -715,8 +714,9 @@ reference readiness under the [conversion, dispatch and fidelity boundaries](ref
 
 | source | manual capture command | limits |
 |---|---|---|
-| Tableau Public URL or local `.twb/.twbx` | `python scripts/capture_tableau_reference.py migrations/workbooks/<slug> [--public-url <url> --view <view>]` | Per-record provenance/capabilities in `reference/manifest.json`; adopts manual `tableau-*.png`. An existing manifest short-circuits to exit 0: use `--force`, then recheck readiness. |
-| Tableau Server/Cloud | `python scripts/capture_tableau_oracle.py --out <absolute-run>/oracle --images --reference-best [--workbook "<published name>"]` | Live REST image export; default-state imagery is layout/text only, not numeric fidelity proof. |
+| Local workbook | [Same-run screenshot intake](start-with-one-workbook.md#continue-in-the-same-session) | Use the retained source and bundle, without `--force`. |
+| Tableau Public URL | `python scripts/capture_tableau_reference.py migrations/workbooks/<slug> --public-url <url> --view <view>` | Check `reference/manifest.json` and readiness; an existing manifest may be cached. |
+| Tableau Server/Cloud | `python scripts/capture_tableau_oracle.py --out <absolute-run>/oracle --images-only --reference-best [--workbook "<published name>"]` | Default-state imagery is layout/text only. Replace `--images-only` with `--images` for explicitly requested numeric export. |
 
 **Exit 4 is "no views selected"**, a wrong/over-narrow target, **not** "capture is impossible";
 **exit 3** is a total non-credential failure. `--out` is required (omitting it is argparse exit 2).
@@ -749,7 +749,6 @@ These are **expert/manual routes**, not a second normal front door:
 |---|---|
 | Server/Cloud site | Survey → assess → lineage → harvest → convert below; providers before consumers only for commissioned shared work. |
 | Folder of `.twb/.twbx` | `python scripts/run_estate.py --input <folder> --output <absolute-run>/bundle`; parsed specs determine local ordering. |
-| One `.twb/.twbx` | `python scripts/parse_tableau.py <file> -o <spec>`, then conversion, references and task-tool dispatch as in the [one-workbook guide](start-with-one-workbook.md). |
 | `.tds/.tdsx` | `parse_tableau.py` accepts it directly; model-first phase, no report. |
 
 | # | command | ~time (38 wb / 55 assets) | produces |
@@ -758,7 +757,7 @@ These are **expert/manual routes**, not a second normal front door:
 | 2 | `python scripts/assess_estate.py --out _assessment --survey _assessment/estate_survey.json` | ⚠️ ~34 s | `report.md`, `assessment.json`, `estate.db` |
 | 3 | `python scripts/tableau_lineage.py --plan --survey _assessment/estate_survey.json` | seconds | model-first order — **survey edges override the Metadata API** |
 | 4 | `python scripts/harvest_estate_assets.py --out _sweep` | ✅ **120 s / 55 assets** | `_sweep/assets/*`, `parse-sweep.md` |
-| 5 | `python scripts/run_estate.py --input _sweep/assets --output _bundle --scope-survey _assessment/estate_survey.json [--storage-decision <file.json>]` | ✅ **81.7 s of recorded phases** (engine 41.3 s, provenance 38.7 s; predates the scope bridge) | `_bundle/` |
+| 5 | `python scripts/run_estate.py --input _sweep/assets --output _bundle --scope-survey _assessment/estate_survey.json --tableau-live-lookup [--storage-decision <file.json>]` | ✅ **81.7 s of recorded phases** (engine 41.3 s, provenance 38.7 s; predates the scope bridge) | `_bundle/` |
 | 6 | `python scripts/deploy_estate.py --bundle _bundle --workspace <workspace-id> --tenant <tenant-id> --estate-db _assessment/estate.db --journal _bundle/deploy-journal.jsonl` | ⚠️ **~25 s per item** — budget 30 min for 75 items | items in the landing zone |
 
 When an operator supplies `--storage-decision`, keep that JSON file outside the destructive bundle
@@ -971,11 +970,15 @@ answer.
 
 #### Site scope snapshot
 
-For a **site run**, pass the exact survey selected in steps 1–2:
+For an **authorized live site run**, pass the exact survey selected in steps 1–2:
 
 ```powershell
-python scripts\run_estate.py --input <run>\assets --output <run>\bundle --scope-survey <run>\assessment\estate_survey.json
+python scripts\run_estate.py --input <run>\assets --output <run>\bundle --scope-survey <run>\assessment\estate_survey.json --tableau-live-lookup
 ```
+
+Direct `run_estate.py` and `stamp_tableau_provenance.py` require `--tableau-live-lookup` for
+Tableau Server provenance. Omit it for local work. Neither `--scope-survey` nor configured
+credentials authorize contact. Keep credentials out of arguments and redacted diagnostics private.
 
 ✅ Producer contract (#469): `run_estate.py:capture_scope_inputs` reads and SHA-256 hashes the
 survey's exact bytes and **only** `<input>/../parse-sweep.json`, once before launching the engine.
@@ -1215,22 +1218,15 @@ was withheld (§2 step 6).
 
 #### Package one folder per unit, before you hand any of it to an agent
 
-The bundle is organised for the **engine**, not for whoever picks up one report. Engine output is
-keyed by sanitized workbook name, oracle renders and numbers by **bare view LUID** in a flat tree
-*outside* the bundle, and the source asset is LUID-prefixed in a third place — four naming schemes
-across two trees. So both gates need `--source`/`--oracle` paths that **cannot be derived from the
-unit path**, and getting one wrong is silent: `check_reference_readiness.py` returns
-`CANNOT_ESTABLISH` (exit 3), which reads as *"this unit is broken"* rather than *"you did not tell
-me where the workbook is"* (issue #446).
-
-This handoff is **after deterministic emission**; conversion output is not agentic dispatch
-readiness. Apply the authoritative [conversion, dispatch, and fidelity boundaries](reference-readiness.md#conversion-dispatch-and-fidelity-boundaries),
-before handing off the constructed package. Construction is only `ASSEMBLED`; final Phase-1
-dispatch requires the current package-only `START_READY` result.
+After conversion, `@tableau-migrator` uses the retained paths and unit ID, not a guessed
+workbook name. The example uses a live run's `--oracle`. For a [local file](start-with-one-workbook.md#continue-in-the-same-session)
+use `--reference` instead. Carry any explicit `--require-numeric-comparison` into packaging.
+Construction is only `ASSEMBLED`; [dispatch](reference-readiness.md#conversion-dispatch-and-fidelity-boundaries)
+requires the current package-only `START_READY` result.
 
 ```powershell
-python scripts\package_unit.py --bundle _bundle --unit <Unit> `
-    --reference migrations\workbooks\<slug>\reference `
+python scripts\package_unit.py --bundle _runs\<NNN>-<slug>\bundle --unit <Unit> `
+    --assets _runs\<NNN>-<slug>\assets --oracle _runs\<NNN>-<slug>\oracle `
     --out _runs\<NNN>-<slug>\packages `
     --json _runs\<NNN>-<slug>\packages\packaging.json
 # If status reports a data-access refusal, resolve it with the source owner before repackaging.
@@ -1276,8 +1272,8 @@ role/readiness refusals; successful construction does not establish its admissib
 This admission path is **fresh-target only**. If `packages\<Unit>` already exists — clean, sealed or
 edited — retain the screenshots outside it rather than selecting a replacement directory and losing
 prior work. `--discard-package-edits` cannot be combined with `--reference`, and a target that appears
-during assembly is not replaced. A cached `capture_tableau_reference.py` no-op does not admit newly
-dropped files: only members already declared by its preserved manifest can enter the package.
+during assembly is not replaced. Only declared images enter the package; refresh the manifest
+with [bundle-aware capture](start-with-one-workbook.md#continue-in-the-same-session) before packaging.
 Construction remains diagnostic; all ordinary binding, role-identity and final package
 `START_READY` obligations still apply.
 

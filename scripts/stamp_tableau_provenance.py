@@ -1,7 +1,7 @@
 """
 purpose: stamp a migration input with where it came from, so a finding filed weeks later is still
          reproducible - and so a reader can tell whether their copy is the same build as ours.
-usage:   python scripts/stamp_tableau_provenance.py --input <folder-or-.twbx> [--env .env] [--out PATH]
+usage:   python scripts/stamp_tableau_provenance.py --input PATH [--tableau-live-lookup] [--env .env] [--out PATH]
 
 Why this exists
 ---------------
@@ -24,7 +24,7 @@ Two independent layers, so the file is useful even with no Tableau access at all
   The entry CRCs are the useful part for a third party: they can compare their own copy member by
   member without either side redistributing a vendor's sample workbook, which matters when the other
   repo is a clean room that deliberately commits no third-party content.
-* **origin** (when credentials are supplied and the workbook is found on the site) - server, site,
+* **origin** (only with --tableau-live-lookup and a site match) - server, site,
   workbook LUID, project, owner, ``updatedAt``, plus the Tableau product and REST API versions.
 
 Matching prefers the **workbook LUID**, and falls back to the **name**; either way it is confirmed by
@@ -68,7 +68,7 @@ from lxml import etree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import parse_tableau  # noqa: E402  # pylint: disable=wrong-import-position
 from object_identity import RevisionKey, revision_key  # noqa: E402  # pylint: disable=wrong-import-position
-from tableau_env import pat_secret, redact, resolve_env, scrub_tree  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_env import env_redactor, pat_secret, redact, resolve_env, scrub_tree  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_inventory import INVENTORY_MAX_PAGES, INVENTORY_PAGE_SIZE, Inventory, inventory_object, pagination  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("provenance")
@@ -578,23 +578,29 @@ class _PublishedSource(NamedTuple):
     dependencies: list[dict] | None
 
 
+def workbook_root(path: Path, raw: bytes, *, single: bool = False) -> etree._Element:
+    """Parse a workbook snapshot without extracting files or resolving external entities."""
+    if path.suffix.lower() not in WORKBOOK_SUFFIXES:
+        raise ValueError("expected .twb or .twbx")
+    if path.suffix.lower() == ".twbx":
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            members = [name for name in archive.namelist() if name.lower().endswith(".twb")]
+            if not members or (single and len(members) != 1):
+                raise ValueError("expected one workbook in the archive")
+            # Estate parsing follows load_twb_root's first member in archive order.
+            raw = archive.read(members[0])
+    root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
+    if root.tag != "workbook" or root.getroottree().docinfo.doctype:
+        raise ValueError("expected workbook XML without a document type")
+    return root
+
+
 def _published_source(path: Path, raw: bytes | None) -> _PublishedSource:
     """Assess the SAME immutable bytes as fingerprinting; None is unassessable, [] is proven empty."""
     if raw is None:
         return _PublishedSource(path, None)
     try:
-        if path.suffix.lower() not in WORKBOOK_SUFFIXES:
-            return _PublishedSource(path, None)
-        if path.suffix.lower() == ".twbx":
-            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                members = [name for name in archive.namelist() if name.lower().endswith(".twb")]
-                if not members:
-                    return _PublishedSource(path, None)
-                # load_twb_root selects the first member in archive order, not sorted filename order.
-                raw = archive.read(members[0])
-        root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
-        if root.tag != "workbook" or root.getroottree().docinfo.doctype:
-            return _PublishedSource(path, None)
+        root = workbook_root(path, raw)
         rows = []
         sources = (source for source in root.findall("datasources/datasource") if source.get("name") != "Parameters")
         for ordinal, source in enumerate(sources):
@@ -1474,8 +1480,10 @@ def _cancelled_result(
     return _result(reduced, "partial" if usable else "failed", [*(errors or []), _error(CANCELLED_CODE, operation)])
 
 
-def build(target: Path, env: dict[str, str], reporter: NullReporter | None = None) -> dict[str, Any]:
-    """Fingerprint every input, and attach its Tableau origin when credentials allow.
+def build(
+    target: Path, env: dict[str, str], reporter: NullReporter | None = None, *, live_lookup: bool = False
+) -> dict[str, Any]:
+    """Fingerprint every input, and attach its Tableau origin only on explicit request.
 
     **Local evidence first.** The two passes used to be interleaved per input, so one slow remote
     call stalled every LATER file's fingerprint as well - and a run preempted at the deadline then
@@ -1506,21 +1514,22 @@ def build(target: Path, env: dict[str, str], reporter: NullReporter | None = Non
     records, sources = _fingerprint_pass(inputs, errors, reporter)
     if reporter.cancelled:
         return _cancelled_result(records, len(inputs), OP_FINGERPRINT, errors)
-    return _complete_provenance(sources, records, env, reporter, errors)
+    return _complete_provenance(sources, records, env, reporter, errors, live_lookup=live_lookup)
 
 
-def _complete_provenance(
+def _complete_provenance(  # pylint: disable=too-many-arguments
     inputs: list[_PublishedSource],
     records: list[dict[str, Any]],
     env: dict[str, str],
     reporter: NullReporter,
     errors: list[dict[str, Any]],
+    *,
+    live_lookup: bool,
 ) -> dict[str, Any]:
     """Only after local evidence has been checkpointed may a live lookup begin."""
     lookup: TableauLookup | None = None
-    live_requested = bool(env.get("TABLEAU_SERVER_URL") and env.get("TABLEAU_PAT_NAME"))
-    reporter.lookup_intent(live_requested)
-    if live_requested and not reporter.cancelled:
+    reporter.lookup_intent(live_lookup)
+    if live_lookup and not reporter.cancelled:
         lookup = _open_lookup(env, errors, reporter)
     if reporter.cancelled:
         return _cancelled_result(records, len(inputs), OP_SIGN_IN, errors)
@@ -1536,9 +1545,17 @@ def _complete_provenance(
         ):
             errors.append(_error("published-authority-unavailable", "lookup-origin"))
     usable = sum(record["input"].get("status") != "unavailable" for record in records)
-    status = "failed" if not usable else ("partial" if errors else ("success" if live_requested else "local_only"))
+    status = "failed" if not usable else ("partial" if errors else ("success" if live_lookup else "local_only"))
     result = _result(records, status, errors)
     if lookup is None:
+        # Even without a sign-in, filenames and archive member names can contain a configured PAT.
+        scrub = env_redactor(env)
+        for record in records:
+            local = record["input"]
+            if "file" in local:
+                local["file"] = scrub(local["file"])
+            for member in local.get("members", []):
+                member["name"] = scrub(member["name"])
         return result
     return _finish_live(result, lookup, reporter)
 
@@ -1579,6 +1596,8 @@ def _open_lookup(env: dict[str, str], errors: list[dict[str, Any]], reporter: Nu
     if reporter.cancelled:
         return None
     try:
+        if not (env.get("TABLEAU_SERVER_URL") and env.get("TABLEAU_PAT_NAME") and pat_secret(env)):
+            raise ValueError("incomplete Tableau lookup configuration")
         lookup = TableauLookup(env)
         lookup.reporter = reporter
         if reporter.cancelled:
@@ -1752,7 +1771,7 @@ def _finish_live(result: dict[str, Any], lookup: TableauLookup, reporter: NullRe
     return result
 
 
-def provenance_worker(conn: Any, cancel_event: Any, payload: dict[str, str]) -> None:
+def provenance_worker(conn: Any, cancel_event: Any, payload: dict[str, Any]) -> None:
     """The whole provenance computation, as one LEAF process a supervisor can terminate (#576).
 
     It resolves its own credentials from the ``.env`` path it is handed, so no secret ever crosses
@@ -1768,7 +1787,7 @@ def provenance_worker(conn: Any, cancel_event: Any, payload: dict[str, str]) -> 
     reporter = WorkerReporter(conn, cancel_event)
     try:
         env = resolve_env(Path(payload.get("env") or ".env"))
-        result = build(Path(payload["input"]), env, reporter)
+        result = build(Path(payload["input"]), env, reporter, live_lookup=payload.get("live_lookup") is True)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         result = failure_result("build-failed", "build", exc)
     try:
@@ -1843,16 +1862,26 @@ def _derived_only(record: dict[str, Any]) -> dict[str, Any]:
     return reduced
 
 
+LIVE_ACCESS = "Sign in, inventory site workbooks, fetch matched content and check published datasource authority."
+
+
+def announce_lookup(live_lookup: bool) -> None:
+    """Describe authorization, not whether the configured site was reachable."""
+    print("Tableau access: " + (LIVE_ACCESS if live_lookup else "not requested (local files only)."), flush=True)
+
+
 def main() -> int:
     """Publish the normalized evidence; exit 1 whenever its phase is not successful."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input", required=True, type=Path, help=".twb/.twbx file, or a folder of them")
     parser.add_argument("--env", type=Path, default=Path(".env"), help="git-ignored KEY=VALUE credentials file")
     parser.add_argument("--out", type=Path, help="output JSON (default: source-provenance.json beside the input)")
+    parser.add_argument("--tableau-live-lookup", dest="live_lookup", action="store_true", help=LIVE_ACCESS)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    result = normalize_result(build(args.input, resolve_env(args.env)))
+    announce_lookup(args.live_lookup)
+    result = normalize_result(build(args.input, resolve_env(args.env), live_lookup=args.live_lookup))
     if not result["input_count"]:
         LOG.error("no .twb/.twbx found under %s", args.input)
         return 1

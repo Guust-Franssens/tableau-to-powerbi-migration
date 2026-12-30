@@ -23,7 +23,7 @@ Eligible files: tracked Markdown knowledge/navigation files, `.github/pbi.kb/**/
 
 | Task | Path | Read when... |
 |---|---|---|
-| Start or route session | [`AGENTS.md`](../AGENTS.md) | Customer runtime: front door → check requested delivery → task-tool dispatch → package-generated brief → independent Tableau comparison. |
+| Start or route session | [`AGENTS.md`](../AGENTS.md) | `t2p start --file` or `--project` → check delivery → task-tool dispatch → package-generated brief → independent Tableau comparison. |
 | Understand toolkit | [`README.md`](../README.md) | Project purpose and quick start. |
 | Contribute safely | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Issue-to-plan-review-to-PR lifecycle, status labels, mechanical exception and validation expectations. |
 | Triage incoming issues | [`.github/workflows/issue-intake.md`](../.github/workflows/issue-intake.md) | Template review, cloud/local routing and plan/readiness-gated Copilot assignment; setup in CONTRIBUTING. |
@@ -46,7 +46,7 @@ Eligible files: tracked Markdown knowledge/navigation files, `.github/pbi.kb/**/
 | Find migration guidance | [`docs/ai-instructions-authoring-guide.md`](../docs/ai-instructions-authoring-guide.md) | AI-instruction authoring redirect. |
 | Find migration guidance | [`docs/capabilities-and-limitations.md`](../docs/capabilities-and-limitations.md) | Automation capability boundaries. |
 | Review the unified CLI consensus | [`docs/cli-consensus/consensus.md`](cli-consensus/consensus.md) | Four independent designs plus one red-team report, synthesized into a narrow `t2p start`/`status` pilot, authority boundaries, path contract, deferrals and blind-run acceptance (Refs #734). |
-| Review the CLI pilot plan | [`docs/t2p-pilot-plan.md`](t2p-pilot-plan.md) | Docs-only doctor/start/status plan; presence/source-only doctor, initially unknown_until_harvest, existing post-harvest/pre-conversion gate, no #751 dependency (Refs #749). |
+| Review the CLI pilot plan | [`docs/t2p-pilot-plan.md`](t2p-pilot-plan.md) | Doctor, file/project starts, pre-conversion path gate and read-only status. |
 | Find migration guidance | [`docs/customer-text-exposure.md`](../docs/customer-text-exposure.md) | Customer text/privacy exposure. |
 | Find migration guidance | [`docs/data-source-credentials.md`](../docs/data-source-credentials.md) | Tableau/database/warehouse credentials. |
 | Find migration guidance | [`docs/deterministic-tier-integration.md`](../docs/deterministic-tier-integration.md) | Engine and handoff integration. |
@@ -61,7 +61,7 @@ Eligible files: tracked Markdown knowledge/navigation files, `.github/pbi.kb/**/
 | Run the test suite | [`docs/parallel-test-loop.md`](parallel-test-loop.md) | Fast parallel loop vs the serial pre-PR gate. |
 | Find migration guidance | [`docs/reference-capture.md`](../docs/reference-capture.md) | Tableau reference capture and evidence grading. |
 | Find migration guidance | [`docs/reference-readiness.md`](../docs/reference-readiness.md) | Post-emission reference prerequisite for agentic work: completeness, evidence and grade; conversion/dispatch/fidelity boundaries. |
-| Migrate ONE workbook by hand | [`docs/start-with-one-workbook.md`](../docs/start-with-one-workbook.md) | Bring-your-own `.twb` + screenshots, no Tableau Server: the verified command sequence, the `tableau-<exact name>.png` naming contract, and the Desktop-connection prerequisite. |
+| Migrate one local workbook | [`docs/start-with-one-workbook.md`](../docs/start-with-one-workbook.md) | `.twb` or `.twbx` without Tableau Server. Continue in the same run with only missing screenshots for a reviewable draft. |
 | Find migration guidance | [`docs/review-remediation-plan.md`](../docs/review-remediation-plan.md) | Route validation/review findings. |
 | Improve review throughput | [`docs/review-throughput-postmortem.md`](../docs/review-throughput-postmortem.md) | Dated review-round costs, causes and counterexamples; live review contract in `CONTRIBUTING.md`. |
 | Find migration guidance | [`docs/tableau-dax-translation-guide.md`](../docs/tableau-dax-translation-guide.md) | Translate Tableau calcs/LODs/table calcs. |

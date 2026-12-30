@@ -1,32 +1,26 @@
 # Narrow `t2p doctor/start/status` pilot plan — Refs #749
 ## Decision and scope
-**⚠️ Narrow pilot: accept the existing post-harvest/pre-conversion path gate; no #751 dependency.**
-Original pilot plus bounded doctor/status presentation amendments. Initial path decision stays CANNOT_ESTABLISH / `unknown_until_harvest`, never PASS.
-Base: `511bb2098d179f2190943e45c650739c8c794fea`; issue: <https://github.com/Guust-Franssens/tableau-to-powerbi-migration/issues/749>.
-Owner decisions: [path timing](https://github.com/Guust-Franssens/tableau-to-powerbi-migration/issues/749#issuecomment-6233864458), [doctor addition](https://github.com/Guust-Franssens/tableau-to-powerbi-migration/issues/749#issuecomment-6239785454); retain other independent-review amendments.
 ```text
 python -B scripts/t2p.py doctor [--env <path>] [--json]
-python -B scripts/t2p.py start --project <exact-name|LUID> [--env <path>] [--runs-parent <path>] [--json]
+python -B scripts/t2p.py start --project <exact-name|LUID> [--env <path>] [--require-numeric-comparison] [--runs-parent <path>] [--json]
+python -B scripts/t2p.py start --file <one.twb|one.twbx> [--runs-parent <path>] [--json]
 python -B scripts/t2p.py status --run <absolute-run> [--json]
 ```
-Start requires one nonempty project selector; disable argparse abbreviation; reject other selectors/verbs.
-No local file/folder/datasource/site/server routes, `next`, credential, package, build, validation,
-promotion, deployment or dispatch; [#773](operator-runbook.md#start-here) adds only regular-local installation, not a framework/registry/DB/router.
-✅ Assessment stays site-wide; owner comments extend/supersede `docs/cli-consensus/consensus.md:45-71,81,130-138`.
+`start` requires exactly one selector, without abbreviations. Both routes use plain tooling
+preflight. A [local file](start-with-one-workbook.md) needs neither doctor nor Tableau settings;
+reject `--env`. Keep the retained file selection on recovery, never widen to a site.
+Live projects capture images only unless numeric comparison was explicitly requested.
+Neither route packages, dispatches or deploys. Standalone assessment stays site-wide.
 
 ## 1. Path invariant and decision timing
 **Initial:** CANNOT_ESTABLISH / `unknown_until_harvest` at either root; no pre-network PASS required.
-Delegation may allocate, authenticate, survey and harvest under existing guards; unknown is not safety.
-**PASS:** after harvest the owner's projection fits **259/247 UTF-16 units**; canonical skeleton, not every generated tail.
+Only live projects authenticate, survey and harvest. File starts retain the input under `assets/`.
+**PASS:** once inputs are known the owner's projection fits **259/247 UTF-16 units**; canonical skeleton, not every generated tail.
 PASS permits conversion only; it certifies neither emitted paths nor readiness. Retain downstream gates.
 **REFUSE / OVER_CEILING:** owner projection exceeds a ceiling; existing output-guard refusal still applies.
 **CANNOT_ESTABLISH at conversion gate:** unusable names/projection evidence refuses conversion as today.
 Neither later non-pass proceeds to conversion; preserve the owning stage and exact delegated exit.
 No unknown→PASS, relocation, truncation, second bound/allocation formula or silent external parent; bypass/false PASS blocks merge.
-✅ Projection needs harvested names; minimum skeleton only, not an emitted-tree guarantee:
-`scripts/run_estate.py:76-82,492-544,561-585,3661-3670`.
-✅ Front door allocates before survey, harvests before conversion: `scripts/start_migration.py:463-503,520-538,585-649`.
-❌ Selector/short root alone proves no bound; owner accepts repeated harvest on the self-populated trial site.
 On over-ceiling, retain the old run and exact new-run `--runs-parent` command; do not auto-retry.
 ✅ `run_estate` returns 10 at non-pass projection; front door retains inputs, returns wrapper 1 (3 if invalid), no facade normalization:
 `scripts/run_estate.py:3617-3622`; `scripts/start_migration.py:649-705`; `tests/test_start_migration.py:752-773`.
@@ -45,17 +39,17 @@ For status, do not launch git; underivable visibility is null with reason `not_d
 Path fields remain: 259/247 ceilings, longest file/directory locators/lengths, remaining UTF-16 budgets and projection verdict/reason.
 Unknowns stay null with stable reasons (`unknown_until_harvest|not_recorded|not_derivable_read_only|identity_unestablished`), never fabricated PASS.
 No status scanner: `check_path_ceiling.scan` launches git (`scripts/check_path_ceiling.py:292-315,415-455`); status measures live `bundle/` and `packages/` with the git-free `collect` (#843).
-Status rerun (#843): the front door records `front_door.env`/`storage_decision`; `run_status` rebuilds the owner's own command under `C:\t2p`, authoritative only when recorded, else flagged with a note.
-Existing owner new-run guidance retains the old run and the same path gate; status shows that command, it never runs it.
+Status shows, never runs, the owner's recovery command under `C:\t2p`. Keep the old run and path gate.
+File recovery uses the retained `--file` or withholds the command. Live recovery without recorded environment is advisory.
 `subst` temporary/non-authoritative or null/`not_derivable_read_only`; no status discovery/run-identity alias/ceiling waiver:
 `docs/windows-path-limits.md:100-112,265-271,339-371,408-417`.
 
 ## 3. Delegation, native exits and stable envelope
-**Choose one delegated owner:** `start_migration`, not a facade-owned five-child chain.
-Preserve its exact wrapper exit: 0 capture-only, 1 failed, 3 invalid evidence (takes precedence), 130
+**One delegated owner:** `start_migration.py`. Preserve its exact wrapper exit:
+0 conversion only (file) or capture only (project), 1 failed, 3 invalid evidence (takes precedence), 130
 interrupted. Preserve all stage/native outcomes separately; never assign global meaning to numbers.
-Reference failure/invalid evidence still attempts bundle; earlier failures stop, not first-native-failure semantics:
-`scripts/start_migration.py:613-688,691-705`; `tests/test_start_migration.py:697-736`.
+File starts request missing visible pages on private stderr after conversion. On projects, reference
+failure/invalid evidence still allows a bundle attempt; earlier failures stop.
 Optional in-memory observer/stream seam preserves defaults; reports allocation, preflight, stages and wrapper result.
 Stage records: fixed stage/owner, `native_exit_code` (null if not launched/launch failure), state, safe relative artifact/evidence check.
 No persisted ledger/result file. Record native results where obtained, not from printed prose.
@@ -76,7 +70,7 @@ into envelopes. Start child streams remain private native diagnostics, not sanit
 doctor never forwards raw output; status omits toolkit/other absolute locations. Absolute run paths are local-only.
 
 ## 4. Status authority and compatibility
-Ordinary status is a local operator view (#843); **Refs #734 / #469 / #663, not Fixes**, and closes none.
+Status is read-only. Recorded failures are findings even on an assessable run.
 Call `run_status.build_status` once under `-B`; preserve identity boundaries, exact native diagnostic exit and **additive v1 JSON** (`next`, unit columns, path budget), errors/interrupts byte-for-byte.
 Human lead: Goal (this inspection), Now, Observed handoff, Need, Existing owner; handoff is always **NOT CHECKED**.
 Render every unit/occurrence in order (including duplicates) with ID or `-`, kind, original name, stage and working package (local-only labels).

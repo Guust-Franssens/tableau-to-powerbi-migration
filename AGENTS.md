@@ -18,12 +18,15 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 
 ## Starting a migration — the DISPATCHER's job
 
-1. **Start** `python scripts\start_migration.py` for the requested scope ([arguments](scripts/README.md#run-setup)).
-   It allocates and prints the **absolute run folder**: repo-local `_runs` by default, `--runs-parent` opt-in.
+1. **Start** `t2p start --file <workbook>` for one `.twb/.twbx` or `t2p start --project <name-or-LUID>`
+   for a live project. Both delegate to `python scripts\start_migration.py` ([other live scopes](scripts/README.md#run-setup)).
+   Retain the **absolute run folder**: repo-local `_runs` by default, `--runs-parent` opt-in.
    Do not pre-allocate another run or silently widen scope.
-2. **Follow the request without a questionnaire.** Aim for faithful local re-creation. Decide and log
+2. **Follow the request without a questionnaire.** Act on clear, authorized steps and verify them. Decide and log
    reversible choices privately; ask only for missing essentials, material changes, costly or
    irreversible decisions and mandatory human stops. Use Desktop UI Automation for refresh.
+   For a [file](docs/start-with-one-workbook.md), exit 0 means conversion only. Request just the
+   missing visible pages, then ingest and check them in the same run. Manual images support a draft.
 3. **Check delivery before packaging.** Each selected workbook, in a batch too, defaults to one owned
    report/model. A published source is a dependency, not a delivery request. Owned integration of
    published sources is unsupported. If the survey proves two providers cannot share one binding,
@@ -54,7 +57,7 @@ time. **Multi-unit runs report one combined cost, not per-unit estimates.**
 `package_unit.py` generates `<package>/migration-brief.md`. Never supply or edit it.
 After packaging pass the generated brief with every delegation.
 Numeric comparison defaults to `none`; only an explicit request warrants `--require-numeric-comparison`.
-Warn up front: `required` cannot reach COMPLETE today.
+Pass it at live start and packaging. Warn up front: `required` cannot reach COMPLETE today.
 Keep decisions, limitations and reference provider/capabilities/grade/ceiling private.
 Never invent a spec or downgrade a live source to model-only; require real-data proof.
 See [runbook §1.5/§3](docs/operator-runbook.md) for refresh, attribution and Gate B.
@@ -71,8 +74,8 @@ Capture while authenticated. Conversion can precede imagery; agentic work requir
 Default-state oracle images support layout/text only. Keep waves small.
 Read [operations](docs/agent-operations.md) before parallel work/crash recovery.
 
-**Expert/manual fallback:** local folders, `.twb/.twbx`, `.tds/.tdsx` or explicit manual operation use the
-[runbook](docs/operator-runbook.md) / [one-workbook guide](docs/start-with-one-workbook.md).
+**Expert/manual fallback:** local folders, `.tds/.tdsx` or explicit manual operation use the
+[runbook](docs/operator-runbook.md).
 Only experts call [advanced scripts](docs/agent-capability-wiring.md#script-capability-inventory) directly.
 [Path limits](docs/windows-path-limits.md) owns recovery.
 
