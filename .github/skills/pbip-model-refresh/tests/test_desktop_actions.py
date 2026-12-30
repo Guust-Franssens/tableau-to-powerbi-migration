@@ -2711,11 +2711,11 @@ def test_save_only_never_refreshes_and_earns_save_ok_only_on_a_clean_post_save_b
     output = capsys.readouterr().out
     assert "Refresh" not in calls
     assert "Save persists everything loaded in this Desktop" in output
+    assert output.count("  data   : 'Orders' - data present") == 1, "canaries print once, even if Save fails"
     if dirty_after_save:
         assert result == 1, output
         assert calls == ["canaries", "Save"]
         assert "verification unavailable: DesktopActionError: post-Save bridge clean state unestablished)" in output
-        assert "  data   : 'Orders' - data present" in output, "a failed Save must not hide the canaries"
         assert "SAVE_OK" not in output
     else:
         assert result == 0, output
