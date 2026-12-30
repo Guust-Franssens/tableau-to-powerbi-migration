@@ -10,7 +10,7 @@ const STAGES = ["not_started", "reported", "converted", "packaged"];
 const filters = { q: "", stage: "", kind: "" };
 const emptyPlan = { q: "", project: "", source: "", min: "", max: "", tier: "", coverage: "" };
 const planFilters = { ...emptyPlan };
-const analysisState = { view: "Usage", get source() { return planFilters.source; } };
+const analysisState = { view: null, get source() { return planFilters.source; } };
 let cost = null;
 let current = null;
 let selected = null;
@@ -199,6 +199,7 @@ function assessmentView(env) {
         row.scrollIntoView({ block: "nearest" });
     }
     const coverage = {80: toggle("coverage", "80", ""), 99: toggle("coverage", "99", "")};
+    analysisState.view ??= plan.ambiguous_references.length ? "Lineage" : "Usage";
     const analysis = analysisPanel(h, env, analysisState, focusSource, openBook, target => coverage[target]);
     redraw();
     return h("section", { class: "assessment" },
@@ -323,7 +324,9 @@ function render() {
     const env = snap.envelope;
     const out = [];
     if (view.notice) out.push(banner("warn", view.notice));
-    if (snap.state === "partial") out.push(banner("warn", `⚠ Partial (exit ${snap.exitCode}).`, "Showing only what run_status could record."));
+    if (snap.state === "partial") out.push(banner("warn", `Partial (exit ${snap.exitCode}).`,
+        env.assessment?.assessment_reason === "lineage_incomplete" ?
+            "Lineage is incomplete. Review the inventory, not migration order." : "Showing only what run_status could record."));
     const p = problemList(env);
     out.push(h("div", {class: "eyebrow"}, snap.mode === "assessment" ? "Estate assessment · planning only" : `Migration · ${scopeText(env)} · Certification: ${label(env.current_certification).toLowerCase()}`),
         nextAction(env));
@@ -352,7 +355,7 @@ function render() {
 }
 
 function resetRun() {
-    analysisState.view = "Usage";
+    analysisState.view = null;
     filters.q = filters.stage = filters.kind = "";
     Object.assign(planFilters, emptyPlan);
     showProblems = false;

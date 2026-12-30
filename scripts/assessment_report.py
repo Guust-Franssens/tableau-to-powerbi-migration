@@ -688,6 +688,32 @@ def _event_totals(rows: list[dict], field: str) -> list[tuple[str, int]]:
     return sorted(totals.items())
 
 
+def _ambiguous_references(evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    """Keep survey alternatives separate from confirmed edges, including same-name projects."""
+    references = []
+    for book in evidence["survey_data"]["workbooks"]:
+        for dep in book.get("published_dependencies", []):
+            if dep.get("status") != "ambiguous" or dep.get("luid"):
+                continue
+            candidates = {}
+            for item in dep.get("candidates") or []:
+                if not isinstance(item, dict):
+                    continue
+                luid = item.get("luid")
+                if isinstance(luid, str) and luid:
+                    project = item.get("project")
+                    candidates[luid] = project if isinstance(project, str) else None
+            name = dep.get("datasource_name")
+            references.append(
+                {
+                    "workbook": book["luid"],
+                    "name": name if isinstance(name, str) else None,
+                    "candidates": [{"luid": luid, "project": project} for luid, project in candidates.items()],
+                }
+            )
+    return references
+
+
 def _platform_sources(db: dict[str, Any]) -> set[str]:
     """Only the top-level platform project trees qualify, not a similarly named nested project."""
     projects = {row["luid"]: row for row in db["projects"]}
@@ -745,6 +771,7 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
             for row in db["datasources"]
         ],
         "unresolved": unresolved,
+        "ambiguous_references": _ambiguous_references(evidence),
         "embedded": sum(row["source"] == "embedded" for row in db["dependencies"]),
         "weights": WEIGHTS,
         "events_by_type": _event_totals(collector["rows"], "event_type") if available else None,

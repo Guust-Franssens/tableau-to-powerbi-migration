@@ -88,6 +88,23 @@ code { font-family: var(--font-mono, Consolas, monospace); font-size: 12px; }
 .axis { display: flex; justify-content: space-between; gap: 8px; }
 .active-filters:empty { display: none; }
 .chart-list { max-height: 172px; overflow: auto; margin: 5px 0; padding: 2px; }
+.flow { max-height: 244px; overflow: auto; padding: 3px; font-size: 13px; }
+.branch { display: grid; grid-template-columns: 42% 1fr; align-items: center; margin: 5px 0; }
+.provider { position: sticky; top: 3px; bottom: 3px; text-align: left; font-size: 13px; font-weight: 600; }
+.branch small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; }
+.consumers { position: relative; padding-left: 15px; }
+.provider::after, .consumer::before { content: ""; position: absolute; top: 50%; width: 16px; border-top: 1px solid var(--accent); }
+.provider::after { left: 100%; }
+.consumer::before { left: 0; }
+.consumer { display: block; position: relative; padding: 4px 2px 4px 21px; }
+.consumer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; border-left: 1px solid var(--accent); }
+.consumer:first-child::after { top: 50%; }
+.consumer:last-child::after { bottom: 50%; }
+.ambiguous { margin: 10px 0; padding: 8px 12px; background: var(--bg); border-radius: 6px; border-left: 3px solid #bf8700; }
+.ambiguous summary { padding: 4px 0; color: var(--fg); }
+.ambiguous > summary, .ambiguous summary span { font-weight: 600; }
+.candidate { display: grid; padding: 3px 10px; }
+.candidate code { color: var(--muted); }
 ul.chart-list { padding-left: 18px; }
 .chart-row { display: grid; width: 100%; grid-template-columns: minmax(0,1.5fr) minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 5px; background: transparent; border: 0; font-size: 13px; text-align: left; }
 .chart-row .track { background: color-mix(in srgb, var(--accent) 14%, var(--bg)); }

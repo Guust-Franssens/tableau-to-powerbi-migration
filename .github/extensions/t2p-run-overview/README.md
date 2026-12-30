@@ -11,9 +11,11 @@ A read-only Copilot canvas for **one local run**. Open an assessment to choose s
 1. Ask Copilot, pasting your own absolute run folder:
    > Open Migration workspace for `C:\path\to\_runs\001-estate`
 2. Or ask it to open the overview with no run, then use **Change run** in the header.
-3. **Assessment:** select **Usage**, **Complexity**, **Sources**, **Activity** or **Access** above the inventory. **Migration:** filter by stage or kind and select a unit. **Refresh** re-reads the run.
+3. **Assessment:** select **Usage**, **Complexity**, **Lineage**, **Activity** or **Access** above the inventory. **Migration:** filter by stage or kind and select a unit. **Refresh** re-reads the run.
 
 Select a usage cutoff or a linked source to narrow the workbook list. **Complexity** follows that selection; select a point or ranked workbook to inspect it. Other charts describe the whole estate. **Reset** clears filters.
+
+**Lineage** opens first when a survey reports ambiguous references. Solid lines show confirmed published source → workbook links. Expand ambiguous names to compare candidate projects and IDs. These are not links or migration order; upstream tables are not inferred.
 
 `t2p assess` gathers private evidence without generating HTML. Use `t2p assess --html` for an offline handover. Existing runs retain their original report checks.
 

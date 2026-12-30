@@ -447,6 +447,29 @@ def test_workspace_checks_survey_project_when_older_assessment_omits_it(tmp_path
     assert code == 1 and "planning" not in result
 
 
+def test_workspace_keeps_same_name_lineage_candidates_out_of_confirmed_edges(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    path = run / "assessment" / "estate_survey.json"
+    survey = json.loads(path.read_text(encoding="utf-8"))
+    reference = survey["workbooks"][0]["published_dependencies"][1]
+    reference["candidates"] = [
+        {"luid": "ds-2", "project": "A", "owner": "not for display"},
+        {"luid": "ds-3", "project": "A"},
+        {"luid": "ds-3", "project": "A"},
+    ]
+    _write_json(path, survey)
+    plan = rs.build_status(run, workspace=True)[0]["planning"]
+    assert plan["ambiguous_references"] == [
+        {
+            "workbook": "workbook-1",
+            "name": "Shared",
+            "candidates": [{"luid": "ds-2", "project": "A"}, {"luid": "ds-3", "project": "A"}],
+        }
+    ]
+    assert plan["unresolved"] == 1
+    assert [source["consumers"] for source in plan["datasources"]] == [["workbook-1"], []]
+
+
 def test_degraded_datasource_listing_retains_unresolved_inventory(tmp_path: Path) -> None:
     run = _planning_run(tmp_path)
     root = run / "assessment"

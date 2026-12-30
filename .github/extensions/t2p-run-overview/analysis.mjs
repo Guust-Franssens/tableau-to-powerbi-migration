@@ -84,18 +84,38 @@ export function analysisPanel(h, env, state, focusSource, openBook, coverageButt
                 Object.entries(plan.weights).map(([field, weight]) => `${weight} × ${field.replaceAll("_", " ")}`).join(" + ")));
     }
 
-    function sources() {
+    function lineage() {
+        const byId = new Map(books.map(book => [book.luid, book]));
         const linked = plan.datasources.filter(s => s.consumers.length).sort((a, b) => b.consumers.length - a.consumers.length);
         const other = plan.datasources.filter(s => !s.consumers.length);
         const edges = linked.reduce((sum, s) => sum + s.consumers.length, 0);
-        return h("div", {}, note("Published sources · whole estate"), title(`${count(edges, "confirmed link")} · ${count(plan.unresolved, "unresolved record")}`),
-            caption("Select a source to filter the inventory to its linked workbooks. Names alone never establish a link."),
-            h("div", { class: "chart-list" }, linked.map(s =>
-                h("button", { type: "button", class: "chart-row", value: s.luid, title: s.luid, "aria-pressed": String(state.source === s.luid),
-                    onclick: () => focusSource(s.luid) }, ...bar(`${s.name}${s.platform ? " · platform" : ""}`, s.consumers.length, linked[0].consumers.length)))),
-            other.length ? h("details", {}, h("summary", {}, `No confirmed links (${other.length})`),
-                other.map(s => h("div", {}, `${s.name}${s.platform ? " · platform" : ""} · ${s.luid}`))) : null,
-            caption(`${count(plan.embedded, "embedded record")} · partial lineage. Missing links do not prove disuse.`));
+        const ambiguous = plan.ambiguous_references;
+        const workbook = id => {
+            const book = byId.get(id);
+            return book ? h("span", { class: "consumer" }, book.name, h("small", {}, book.project || "Project unknown")) :
+                h("span", {}, "Workbook outside observed inventory");
+        };
+        return h("div", {}, note("Published source → workbook · whole estate"),
+            title(`${count(edges, "confirmed link")} · ${plan.unresolved} unresolved`),
+            linked.length ? caption("Select a published source to filter the workbook list.") : null,
+            h("div", { class: "flow" }, linked.map(s =>
+                h("div", { class: "branch" },
+                    h("button", { type: "button", class: "provider", value: s.luid, title: s.luid,
+                        "aria-pressed": String(state.source === s.luid), onclick: () => focusSource(s.luid) },
+                        s.name, h("small", {}, `${count(s.consumers.length, "workbook")}${s.platform ? " · platform" : ""}`)),
+                    h("div", { class: "consumers" }, s.consumers.map(workbook))))),
+            ambiguous.length ? h("details", { class: "ambiguous", open: true },
+                h("summary", {}, `Needs review · ${count(ambiguous.length, "ambiguous reference")}`),
+                caption("Expand a reference to compare possible projects. No candidate has been selected."),
+                h("div", { class: "flow" }, ambiguous.map(ref =>
+                    h("details", {}, h("summary", {}, h("span", {}, ref.name || "Unnamed source"), " → ",
+                        byId.get(ref.workbook)?.name ?? "Workbook outside inventory", ` · ${count(ref.candidates.length, "candidate")}`),
+                        h("div", {class: "muted"}, `Workbook ID: ${ref.workbook}`),
+                        ref.candidates.map(candidate => h("div", { class: "candidate" }, candidate.project || "Project unknown",
+                            h("code", {}, candidate.luid))))))) : null,
+            other.length ? h("details", {}, h("summary", {}, `Sources without confirmed links (${other.length})`),
+                h("div", { class: "flow" }, other.map(s => h("div", {}, `${s.name}${s.platform ? " · platform" : ""} · ${s.luid}`)))) : null,
+            caption(`${count(plan.embedded, "embedded record")} · partial lineage. No upstream tables inferred. Missing links do not prove disuse.`));
     }
 
     function activity() {
@@ -117,7 +137,7 @@ export function analysisPanel(h, env, state, focusSource, openBook, coverageButt
             caption("These are observations, not Power BI permission mappings. Review access with the owner."));
     }
 
-    const views = { Usage: usage, Complexity: complexity, Sources: sources, Activity: activity, Access: access };
+    const views = { Usage: usage, Complexity: complexity, Lineage: lineage, Activity: activity, Access: access };
     const body = h("div", { class: "analysis-body" });
     const nav = h("div", { class: "analysis-nav", role: "group", "aria-label": "Assessment analysis" });
     let selection = books;
@@ -132,8 +152,8 @@ export function analysisPanel(h, env, state, focusSource, openBook, coverageButt
         update(shown) {
             selection = shown;
             if (!body.childElementCount || state.view === "Complexity") show(state.view);
-            else if (state.view === "Sources") {
-                for (const button of body.querySelectorAll("button.chart-row")) {
+            else if (state.view === "Lineage") {
+                for (const button of body.querySelectorAll("button.provider")) {
                     button.setAttribute("aria-pressed", String(button.value === state.source));
                 }
             }
