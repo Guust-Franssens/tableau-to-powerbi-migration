@@ -71,12 +71,8 @@ from __future__ import annotations
 
 import argparse
 import logging
-import lzma
 import re
-import struct
 import sys
-import zipfile
-import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -125,7 +121,6 @@ CLOSERS = {v: k for k, v in PAIRS.items()}
 _NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _BIFF8_MAGIC = b"\xd0\xcf\x11\xe0"
-_ZIP_ERRORS = (zipfile.BadZipFile, EOFError, RuntimeError, OverflowError, struct.error, zlib.error, lzma.LZMAError)
 _FILE_CONTENTS_RE = re.compile(r"File\.Contents\s*\(")
 _TYPE_CONVERSION_RE = re.compile(r"Table\.TransformColumnTypes\s*\(")
 _EXCEL_ASSIGNMENT_RE = re.compile(r'(?m)^\s*(?P<name>#"[^"]+"|[A-Za-z_]\w*)\s*=\s*Excel\.Workbook\s*\(')
@@ -831,15 +826,19 @@ def _csv_typed_de(block: str) -> bool:
     return False
 
 
-def _warn_csv_culture(model_dir: Path, tables: set[str]) -> None:
+def _warn_csv_culture(model_dir: Path) -> None:
+    tables = set()
+    for tmdl in sorted((model_dir / "definition" / "tables").glob("*.tmdl")):
+        for block, _, _ in _iter_m_blocks(tmdl):
+            if '"de-DE"' in block and _csv_typed_de(block):
+                tables.add(tmdl.stem)
+    if not tables or len(assets := list((model_dir.parent.parent / "assets").glob("*"))) != 1:
+        return
     try:
-        (workbook,) = (model_dir.parent.parent / "assets").glob("*")
-        if workbook.suffix.lower() not in {".twb", ".twbx"}:
-            return
         from parse_tableau import load_twb_root  # pylint: disable=import-outside-toplevel
 
-        locales = sorted(set(load_twb_root(workbook)[0].xpath(".//columns/@locale")))
-    except (ImportError, OSError, ValueError, SyntaxError, *_ZIP_ERRORS):
+        locales = sorted(set(load_twb_root(assets[0])[0].xpath(".//columns/@locale")))
+    except Exception:  # pylint: disable=broad-exception-caught  # a damaged source must never fail the model gate
         return
     if locales and all(locale.lower().startswith("en") for locale in locales):
         log.warning(
@@ -864,7 +863,6 @@ def check_model_counted(model_dir: Path) -> tuple[list[Finding], int]:
     """
     findings: list[Finding] = []
     scanned = 0
-    csv_tables = set()
     definition = model_dir / "definition"
     parameters = model_parameters(model_dir)
     files = sorted(definition.glob("expressions.tmdl")) + sorted(definition.glob("tables/*.tmdl"))
@@ -874,10 +872,6 @@ def check_model_counted(model_dir: Path) -> tuple[list[Finding], int]:
                 scanned += 1
                 findings.extend(_check_expression(tmdl, block, offset_line=start_line - 1, first_col=first_col))
                 findings.extend(_legacy_xls_findings(tmdl, block, start_line - 1, first_col, parameters))
-                if tmdl.parent.name == "tables" and '"de-DE"' in block and _csv_typed_de(block):
-                    csv_tables.add(tmdl.stem)
-    if csv_tables:
-        _warn_csv_culture(model_dir, csv_tables)
     return findings, scanned
 
 
@@ -954,6 +948,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     advisory_total = 0
     for model in targets:
         m_findings, m_scanned, tmdl_findings, tmdl_scanned = check_datamodel(model)
+        _warn_csv_culture(model)
         m_scanned_total += m_scanned
         tmdl_scanned_total += tmdl_scanned
         if m_scanned == 0:

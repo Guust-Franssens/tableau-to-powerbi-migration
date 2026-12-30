@@ -4037,11 +4037,9 @@ def _payload_findings(payload: Any, limit: int = 5) -> list[str]:
 
 
 def _render_actionable_detail(check: dict[str, Any]) -> list[str]:
-    """Show the CSV advisory on a passing model, and actionable details for non-clean rows."""
-    if check["status"] == STATUS_PASS and check["id"] == "data-model":
-        return [f"      {s}" for s in check.get("stderr", "").splitlines() if s.startswith("CSV_CULTURE_MISMATCH:")]
+    """Human details for a non-clean check row."""
     if check["status"] not in {STATUS_FINDINGS, STATUS_NOT_CHECKED, STATUS_PRECONDITION_FAILED}:
-        return []
+        return [f"      {line}" for line in check.get("stderr", "").splitlines() if "CSV_CULTURE_MISMATCH" in line]
     lines = [f"      suspected owner: {OWNER_HINTS.get(check['id'], 'unknown')}"]
     if check.get("detail"):
         lines.append(f"      detail: {check['detail']}")
