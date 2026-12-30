@@ -738,9 +738,12 @@ def test_session_setup_uses_pip_only_for_missing_uv_and_stops_on_failure(tmp_pat
     """Exercise the update guard and command sequence without running a package manager."""
     source = _preflight_source()
     guard = tmp_path / "setup.ps1"
-    guard.write_text(source[source.index("if ($DoctorDiagnostics) { $Update") : source.index("# --- Python (")])
+    setup = source[source.index("if ($DoctorDiagnostics) { $Update") : source.index("# --- Python (")]
+    # A native failure leaves LASTEXITCODE nonzero even if the script mistakenly continues.
+    guard.write_text(setup + "\n$global:steps += 'continued'\nexit 0\n", encoding="utf-8")
     body = r"""
     $repoRoot = Split-Path -Parent $env:GUARD
+    $originalPath = $env:PATH
     function Get-Command($name) {
         if ($name -ne 'uv.exe' -or $case -eq 'installed') { 'Record' }
     }
@@ -754,7 +757,8 @@ def test_session_setup_uses_pip_only_for_missing_uv_and_stops_on_failure(tmp_pat
     function Record {
         $global:LASTEXITCODE = 0
         if ($args -contains 'sync') {
-            if ($args -notcontains '--no-editable' -or $args -notcontains $repoRoot -or
+            if ($args -notcontains '--no-editable' -or $args -notcontains '--all-extras' -or
+                $args -notcontains '--reinstall-package' -or $args -notcontains $repoRoot -or
                 $env:UV_PROJECT_ENVIRONMENT -ne [IO.Path]::Combine($repoRoot,'.venv')) { throw 'wrong target' }
             $global:steps += $(if ($args -contains 'uv') { 'module' } else { 'uv' })
             $global:LASTEXITCODE = [int]($case -eq 'sync-error')
@@ -763,24 +767,28 @@ def test_session_setup_uses_pip_only_for_missing_uv_and_stops_on_failure(tmp_pat
             $global:steps += 'pip'
             $global:LASTEXITCODE = [int]($case -eq 'pip-error')
         } elseif ($args -contains '-P' -and $case -in 'missing','pip-error') { $global:LASTEXITCODE = 10 }
+        elseif ($case -eq 'probe-error') { $global:LASTEXITCODE = 1 }
     }
     $results = foreach ($case in $inputData) {
         $Update = $case -ne 'plain'
         $DoctorDiagnostics = $case -eq 'doctor'
+        $env:PATH = $originalPath
         $global:steps = @()
         $global:LASTEXITCODE = 0
         & $env:GUARD
-        if ($LASTEXITCODE -ne 0) { $global:steps += 'stop' }
+        if ($LASTEXITCODE -eq 1) { $global:steps += 'stop' }
+        if ($env:PATH.StartsWith([IO.Path]::Combine($repoRoot,'.venv','Scripts') + ';')) { $global:steps += 'local' }
         $global:steps -join ','
     }
     Emit (ConvertTo-Json -InputObject $results -Compress)
     """
     cases = {
-        "plain": "",
-        "doctor": "",
-        "installed": "uv,bind,launch",
-        "module": "module,bind,launch",
-        "missing": "pip,module,bind,launch",
+        "plain": "continued",
+        "doctor": "continued",
+        "installed": "uv,bind,launch,continued,local",
+        "module": "module,bind,launch,continued,local",
+        "missing": "pip,module,bind,launch,continued,local",
+        "probe-error": "stop",
         "pip-error": "pip,stop",
         "sync-error": "module,stop",
         "wrong-root": "module,bind,stop",

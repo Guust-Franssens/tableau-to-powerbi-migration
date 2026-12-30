@@ -181,7 +181,7 @@ function Initialize-ToolkitPython {
     if ($LASTEXITCODE -ne 0) { throw 'The installed t2p is not bound to this checkout. Check its .venv.' }
     & (Join-Path $bin 't2p.exe') start --help > $null
     if ($LASTEXITCODE -ne 0) { throw 'The local t2p launcher failed. Check its .venv.' }
-    $env:Path = "$bin;$env:Path"
+    $env:PATH = "$bin;$env:PATH"
 }
 
 if ($DoctorDiagnostics) { $Update = $false }
