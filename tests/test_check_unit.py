@@ -5499,6 +5499,14 @@ def test_r2_engine_drift_stays_visible_without_blocking_complete(
     assert "receipt engine.version 2.368.0 is older than installed canonical engine 2.999.0" in cu.render(report)
 
 
+def test_r2_engine_drift_printed_before_a_checker_crash_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "engine-output-receipt.json").write_text(R2_DRIFTED_RECEIPT, encoding="utf-8")
+    drift = "WARN: x: receipt engine.version 2.300.0 is older than installed canonical engine 2.368.0\n"
+    crash = subprocess.CompletedProcess([], 1, stdout=drift, stderr="UnicodeEncodeError\n")
+    monkeypatch.setattr(cu, "_run_simple", lambda *_args: crash)
+    assert cu.check_engine_receipt(tmp_path)["status"] == "FINDINGS"
+
+
 R2_TOOLTIP_WORKBOOK = (
     "<workbook name='Book'><worksheets><worksheet name='Summary'><customized-tooltip><formatted-text>"
     '<run>&lt;Sheet name="Detail"&gt;</run></formatted-text></customized-tooltip></worksheet>'
@@ -5513,6 +5521,7 @@ R2_TOOLTIP_WORKBOOK = (
         ("hidden-tooltip", "unverified", 0),
         ("hidden-tooltip", "mismatch", 1),
         ("referenced-tooltip", "unverified", 2),
+        ("refused-tooltip", "unverified", 2),
         ("visible-tooltip", "unverified", 2),
         ("hidden-not-tooltip", "unverified", 2),
     ],
@@ -5542,13 +5551,14 @@ def test_r2_hidden_tooltip_page_without_reference_is_optional_but_stays_visible(
     spec = json.loads((package / "migration-spec.json").read_bytes())
     spec["worksheets"] = [{"id": "detail", "name": "Detail"}]
     _r2_put(package, "migration-spec.json", spec)
-    if case == "referenced-tooltip":
+    if case in ("referenced-tooltip", "refused-tooltip"):
         blob = valid_png(322, 240)
         _r2_put(package, "reference/tableau-Detail.png", blob)
         reference = json.loads((package / "reference/manifest.json").read_bytes())
         state = dict(reference["dashboards"][0]["states"][0], image="tableau-Detail.png", bytes=len(blob))
         state.update(sha256=hashlib.sha256(blob).hexdigest(), dimensions={"w": 322, "h": 240})
-        reference["dashboards"].append({"name": "Detail", "view_type": "worksheet", "states": [state]})
+        entry = {"name": "Detail", "view_type": "worksheet", "states": [state]}
+        reference["dashboards"] += [entry] * (2 if case == "refused-tooltip" else 1)
         _r2_put(package, "reference/manifest.json", reference)
         _r2_declare(package, "reference/manifest.json", "reference/tableau-Detail.png")
     _r2_declare(package, "migration-spec.json")
@@ -5557,11 +5567,14 @@ def test_r2_hidden_tooltip_page_without_reference_is_optional_but_stays_visible(
     coverage, comparison = _r2_check(report, "oracle-coverage"), _r2_check(report, "visual-comparison-done")
     assert report["exit_code"] == exit_code, cu.render(report)
     assert coverage["hidden_tooltips"] == (["Detail"] if case == "hidden-tooltip" else [])
-    assert comparison["status"] == {0: "PASS", 1: "FINDINGS", 2: "NOT_CHECKED"}[exit_code]
+    # A refused reference never reaches the receipt; oracle coverage alone keeps the page owed.
+    comparison_status = "PASS" if case == "refused-tooltip" else {0: "PASS", 1: "FINDINGS", 2: "NOT_CHECKED"}[exit_code]
+    assert comparison["status"] == comparison_status
     if case == "hidden-tooltip":
         assert coverage["pages"] == 1 and f"Detail: {crr.TOOLTIP_WARNING}" in cu.render(report)
     else:
         assert coverage["pages"] == 2 and coverage["visual_present"] == (2 if case == "referenced-tooltip" else 1)
+        assert bool(coverage["refused_evidence"]) is (case == "refused-tooltip")
 
 
 @pytest.mark.parametrize(

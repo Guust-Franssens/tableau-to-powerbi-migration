@@ -2517,8 +2517,8 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
     ``NOT_CHECKED``, never a PASS.
 
     Only a page whose omission a HUMAN accepted is removed from the denominator, plus a #930 hidden
-    tooltip worksheet (:func:`_hidden_tooltips`) with no visual oracle, which stays listed in
-    ``hidden_tooltips`` with the entry gate's warning. An engine-declared
+    tooltip worksheet (:func:`_hidden_tooltips`) offered no reference (none admitted or refused),
+    listed in ``hidden_tooltips`` with the entry gate's warning. An engine-declared
     omission is not: ``tier: "empty"`` reports what the engine did, and letting it shrink this
     denominator too meant a unit missing a page reported validation-grade coverage of everything it
     still had. A signed page-parity exemption is the only thing that takes a page out.
@@ -2547,7 +2547,7 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
     hidden = {(obj.kind, obj.name) for obj in _hidden_tooltips(target)}
     rows, optional = [], []
     for row in (_oracle_row(page, expectation["index"], evidence) for page in pages):
-        if (row["page"]["kind"], row["page"]["name"]) in hidden and not row["visual"]:
+        if (row["page"]["kind"], row["page"]["name"]) in hidden and not (row["visual"] or row["refusal"]):
             optional.append(row["page"]["name"])
         else:
             rows.append(row)
@@ -3633,8 +3633,8 @@ def check_engine_receipt(target: Path) -> dict[str, Any]:
     """Version drift is an advisory WARN: native exit 1 where every printed line is a version comparison.
 
     Drift cannot be cleared mid-migration, because an engine rerun is forbidden then. A missing,
-    unreadable or version-less receipt anywhere under the target, a checker crash and exit 2 (no
-    installed engine version to compare against) still block.
+    unreadable or version-less receipt anywhere under the target, a checker crash (any stderr) and
+    exit 2 (no installed engine version to compare against) still block.
     """
     receipt = target / "engine-output-receipt.json"
     if not receipt.is_file():
@@ -3644,7 +3644,7 @@ def check_engine_receipt(target: Path) -> dict[str, Any]:
         payload = _read_json(receipt)
     except (OSError, json.JSONDecodeError) as exc:
         return {"id": "engine-receipt", "status": STATUS_FINDINGS, "detail": f"unreadable receipt: {exc}"}
-    drift = proc.returncode == 1 and _ENGINE_DRIFT.fullmatch(proc.stdout)
+    drift = proc.returncode == 1 and not proc.stderr and _ENGINE_DRIFT.fullmatch(proc.stdout)
     return {
         "id": "engine-receipt",
         "status": STATUS_PASS if proc.returncode == 0 or drift else STATUS_FINDINGS,

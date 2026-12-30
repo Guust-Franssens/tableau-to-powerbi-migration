@@ -197,8 +197,8 @@ conflicting capture, or any other blocker gets no exception. Ordinary scans and
 
 The redacted page `warning` also appears in human output. At entry the unit retains `FINDINGS` and
 the worksheet remains `blind`, unscored and in the denominator (for example, **1/2**, not 2/2).
-`check_unit.py` reuses the same predicate at completion: while the worksheet has no visual oracle it
-leaves the oracle-coverage denominator and owes no receipt grade or `pass`, and the check output
+`check_unit.py` reuses the same predicate at completion: while the worksheet has no reference (none
+admitted or refused) it leaves the oracle-coverage denominator and owes no receipt grade or `pass`, and the check output
 still lists it with the same warning. A `mismatch` judgement on it still blocks.
 Carry the warning into the handoff as a limitation: neither the worksheet nor the tooltip
 interaction is verified. Package `START_READY` does not certify fidelity or completion.
