@@ -49,6 +49,7 @@ from test_package_role_identity import (  # noqa: E402
     WB_LUID,
     WB_UNIT,
     datasource_package as s2_datasource_package,
+    numeric_brief_text,
     seal,
     workbook_package as s2_workbook_package,
 )
@@ -99,11 +100,7 @@ def _complete_data_fixture(package: Path) -> Path:
             else {"class": "textscan", "powerbi_target": "flat_file"}
         )
     (package / "migration-spec.json").write_text(json.dumps(spec), encoding="utf-8")
-    (package / "migration-brief.md").write_text(
-        f'+++\nschema = "phase1-start-ready/v2"\nunit = "{unit}"\nscope = "{scope}"\n'
-        'fallback_authorization = "stop"\nnumeric_obligation = "required"\n+++\n',
-        encoding="utf-8",
-    )
+    (package / "migration-brief.md").write_bytes(numeric_brief_text(unit, scope, "required").encode())
     projection = {**LOCAL_PROJECTION, "effective_scope": scope}
     if published:
         projection.update(
@@ -351,11 +348,7 @@ def build_package(  # pylint: disable=too-many-locals
         encoding="utf-8",
     )
     (package / "migration-spec.schema.json").write_text(json.dumps({"$id": "migration-spec"}), encoding="utf-8")
-    (package / "migration-brief.md").write_text(
-        f'+++\nschema = "phase1-start-ready/v2"\nunit = "{unit}"\nscope = "model_and_report"\n'
-        'fallback_authorization = "stop"\nnumeric_obligation = "required"\n+++\n\nMigrate it.\n',
-        encoding="utf-8",
-    )
+    (package / "migration-brief.md").write_bytes(numeric_brief_text(unit, "model_and_report", "required").encode())
     (package / "data-access.json").write_text(json.dumps(LOCAL_PROJECTION), encoding="utf-8")
     _stamp_scope(package / "report.json", unit)
     _stamp_scope(package / "source-provenance.json", unit)
@@ -2580,8 +2573,6 @@ def test_published_authority_refuses_publicly_before_all_downstream_helpers(
     status: str,
     code: str,
 ) -> None:
-    # The fallback policy never softens the refusal; each status class runs under both policies.
-    fallback = "model_only_unvalidated" if fault in ("missing", "ambiguous", "sha") else "stop"
     _provider, consumer = _shared_source_pair(tmp_path / "packages")
     path = consumer / "source-provenance.json"
     provenance = json.loads(path.read_bytes())
@@ -2617,8 +2608,6 @@ def test_published_authority_refuses_publicly_before_all_downstream_helpers(
         authority["rows"][0]["candidate_count"] = True
     path.write_text(json.dumps(provenance), encoding="utf-8")
     (consumer / "migration-spec.json").write_text(json.dumps(spec), encoding="utf-8")
-    brief = consumer / "migration-brief.md"
-    brief.write_text(brief.read_text(encoding="utf-8").replace('"stop"', f'"{fallback}"'), encoding="utf-8")
     _reseal_start_fixture(consumer)
     _forbid_after(
         monkeypatch,
@@ -3140,24 +3129,31 @@ def test_start_ready_role_refusal_is_not_a_later_data_or_reference_failure(
     "damage,stage,code",
     [
         ("absent", "role_identity", "role_declaration_not_a_verified_file"),
-        ("legacy", "brief", "brief_numeric_obligation_unknown"),
-        ("plain", "brief", "brief_numeric_obligation_unknown"),
+        ("v1", "role_identity", "brief_repackage_required"),
+        ("v2", "role_identity", "brief_repackage_required"),
+        ("plain", "role_identity", "brief_repackage_required"),
         ("malformed", "role_identity", "brief_policy_invalid"),
         ("foreign", "role_identity", "brief_unit_mismatch"),
         ("scope", "role_identity", "brief_scope_mismatch"),
         ("stale", "integrity", "package_file_digest_mismatch"),
     ],
 )
-def test_start_ready_requires_current_package_bound_v2_before_source_reads(
+def test_start_ready_requires_current_package_bound_v3_before_source_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str, stage: str, code: str
 ) -> None:
+    """Stale or unsupported policy must stop entry before source checks."""
     root = _packaged_unit(tmp_path)
     path = root / "migration-brief.md"
     text = path.read_text(encoding="utf-8")
     if damage == "absent":
         path.unlink()
-    elif damage == "legacy":
-        path.write_text(text.replace("/v2", "/v1").replace('numeric_obligation = "required"\n', ""), encoding="utf-8")
+    elif damage in ("v1", "v2"):
+        text = text.replace("/v3", f"/{damage}").replace(
+            "numeric_obligation", 'fallback_authorization = "stop"\nnumeric_obligation'
+        )
+        if damage == "v1":
+            text = text.replace('numeric_obligation = "required"\n', "")
+        path.write_text(text, encoding="utf-8")
     elif damage == "plain":
         path.write_text("Migrate this unit.", encoding="utf-8")
     elif damage == "malformed":
@@ -3179,6 +3175,8 @@ def test_start_ready_requires_current_package_bound_v2_before_source_reads(
     assert report["status"] != "START_READY"
     assert report["package_readiness"][0]["failed_stage"] == stage
     assert code in report["package_readiness"][0]["codes"]
+    if damage != "stale":
+        assert "Repackage" in crr.render(report) and "fresh certification" in json.dumps(report)
 
 
 @pytest.mark.parametrize(
@@ -3189,6 +3187,8 @@ def test_start_ready_requires_current_package_bound_v2_before_source_reads(
         (b'{"schema":1,"schema":2}', "duplicate-key"),
         (json.dumps({**LOCAL_PROJECTION, "unexpected": "private-value"}).encode(), "unknown-field"),
         (json.dumps({**LOCAL_PROJECTION, "state": "future"}).encode(), "unknown-value"),
+        (json.dumps({**LOCAL_PROJECTION, "state": "live_data_ok"}).encode(), "unknown-value"),
+        (json.dumps({**LOCAL_PROJECTION, "state": "authorized_model_only"}).encode(), "unknown-value"),
     ],
 )
 def test_start_ready_strict_held_projection_refuses_before_reference(
@@ -3208,6 +3208,7 @@ def test_start_ready_strict_held_projection_refuses_before_reference(
         reason,
     )
     assert report["pages_expected"] == 0
+    assert "Repackage" in crr.render(report)
 
 
 @pytest.mark.parametrize(
@@ -3263,9 +3264,7 @@ def test_start_ready_rejects_copied_or_changed_issued_data_authority(
     if change in ("copy", "policy", "graft"):
         changes = {}
         if change == "policy":
-            changes["brief_policy"] = package_role_identity.BriefPolicy(
-                "model_and_report", "model_only_unvalidated", "required"
-            )
+            changes["brief_policy"] = package_role_identity.BriefPolicy("model_and_report", "none")
         if change == "graft":
             changes["verified"] = package_role_identity.verify_s1(root)
         checked = replace(checked, roles=replace(checked.roles, **changes))
@@ -3891,14 +3890,12 @@ def test_start_ready_stored_refusals_remain_the_canonical_refusal(
         ("missing-provider", "role_identity", "provider_missing"),
         ("wrong-model", "role_identity", "provider_binding_mismatch"),
         ("foreign-token", "data_access", "provider-foreign"),
-        ("model-only-provider", "data_access", "provider-model-only"),
+        ("retired-provider-state", "data_access", "projection-invalid"),
     ],
 )
 def test_start_ready_provider_refusals_use_existing_s2_and_canonical_owners(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str, stage: str, code: str
 ) -> None:
-    from test_package_start_handoffs import LIVE, MODEL_ONLY_PROJECTION, source_rows
-
     provider, consumer = _shared_source_pair(tmp_path / "packages")
     if fault == "wrong-model":
         path = consumer / "fabric" / f"{WB_UNIT}.Report" / "definition.pbir"
@@ -3912,17 +3909,12 @@ def test_start_ready_provider_refusals_use_existing_s2_and_canonical_owners(
         payload["provider_unit"] = "provider-ref:v1:sha256:" + "0" * 64
         path.write_text(json.dumps(payload), encoding="utf-8")
         _reseal_start_fixture(consumer)
-    elif fault == "model-only-provider":
-        path = provider / "migration-spec.json"
+    elif fault == "retired-provider-state":
+        path = consumer / "data-access.json"
         payload = json.loads(path.read_bytes())
-        payload["data_sources"][0].update(source_rows(LIVE)[0])
+        payload["provider_state"] = "live_data_ok"
         path.write_text(json.dumps(payload), encoding="utf-8")
-        (provider / "data-access.json").write_text(json.dumps(MODEL_ONLY_PROJECTION), encoding="utf-8")
-        brief = provider / "migration-brief.md"
-        brief.write_text(
-            brief.read_text(encoding="utf-8").replace('"stop"', '"model_only_unvalidated"'), encoding="utf-8"
-        )
-        _reseal_start_fixture(provider)
+        _reseal_start_fixture(consumer)
     checked = crr._precheck_cohort([consumer] if fault == "missing-provider" else [consumer, provider])[0]
     _forbid_after(monkeypatch, "_scan_safe_target", "_inspect_package")
     report = crr.scan(consumer, prechecked=checked)
@@ -4041,12 +4033,9 @@ def test_start_ready_each_conjunction_arm_has_an_independent_bypass_control(
         payload["artifacts"]["asset"] = None
         marker.write_text(json.dumps(payload), encoding="utf-8")
     elif arm == "brief":
-        path = root / "migration-brief.md"
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("/v2", "/v1").replace('numeric_obligation = "required"\n', ""),
-            encoding="utf-8",
-        )
-        _reseal_start_fixture(root)
+        # S2 now refuses legacy bytes itself. Exercise the independent consumer's typed-policy check.
+        missing_policy = replace(checked, roles=replace(checked.roles, brief_policy=None))
+        monkeypatch.setattr(crr, "_precheck", lambda *_args: missing_policy)
     elif arm == "source":
         monkeypatch.setattr(crr, "resolve_verified_package_source", lambda _value: source_refused)
     elif arm == "source-result":

@@ -528,7 +528,7 @@ def test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop() -
             "[<table> ...] --automatic-source-scope <expected-sources.json>",
             "live-source skill lost mandatory automatic source scope",
         ),
-        ("`fallback_authorization: model_only_unvalidated`", "live-source skill lost model-only source"),
+        ("Never downgrade a live source to model-only.", "live-source skill lost real-data requirement"),
     ]:
         assert needle in text, diagnostic
     for retired in ("probe_live_source", "probe_bundle", r"scripts\credential_gate.py", "authorize", "earned clear"):
@@ -539,18 +539,18 @@ def test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop() -
     assert not _table_row(SCRIPTS_README, "probe_live_source.py"), "script index routes to retired live probe"
 
 
-def test_host_refresh_contract_is_uia_default_with_operator_handoff() -> None:
+def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
     """One automated refresh (Desktop's own Refresh, then its guarded Save) plus a human handoff.
 
     The removed flags fail at argument parsing, so guidance that still teaches them is a guaranteed
     exit 2; the reload rule is the measured one (a dirty reload discards unsaved edits).
     """
     agents = " ".join(AGENTS_DOC.read_text(encoding="utf-8").split())
-    assert "refresh strategy (`uia` default or `operator` human handoff only)" in agents, "AGENTS lost uia default"
+    assert "Use Desktop UI Automation for refresh." in agents, "AGENTS lost uia default"
     runbook = " ".join(RUNBOOK.read_text(encoding="utf-8").split())
     for needle, diagnostic in (
-        ("`uia` (default automated route)", "runbook lost uia default"),
-        ("`operator` (human-driven Desktop handoff only)", "runbook lost operator handoff"),
+        ("Desktop UI Automation is the standard refresh route.", "runbook lost uia default"),
+        ("agents keep the two-step route", "runbook lost operator-only boundary"),
         ("REFRESH_STATUS", "runbook lost progress lines"),
         ("fail at argument parsing with exit 2", "runbook lost removed-flag exit"),
     ):
@@ -644,44 +644,44 @@ def test_host_refresh_contract_is_uia_default_with_operator_handoff() -> None:
         ),
         (
             AGENTS_DOC,
-            "refresh strategy (`uia` default",
-            "refresh strategy (`scripted` default",
-            test_host_refresh_contract_is_uia_default_with_operator_handoff,
+            "Use Desktop UI Automation for refresh.",
+            "Ask which refresh route to use.",
+            test_host_refresh_contract_is_uia_with_operator_safeguards,
             "AGENTS lost uia default",
         ),
         (
             RUNBOOK,
-            "`uia` (default automated route)",
-            "`scripted` (default automated route)",
-            test_host_refresh_contract_is_uia_default_with_operator_handoff,
+            "Desktop UI Automation is the standard refresh route.",
+            "Ask which refresh route to use.",
+            test_host_refresh_contract_is_uia_with_operator_safeguards,
             "runbook lost uia default",
         ),
         (
             PBIP_REFRESH_SKILL,
             "reports `hasUnsavedChanges: false`; otherwise stop for a human",
             "reports any state; reload anyway",
-            test_host_refresh_contract_is_uia_default_with_operator_handoff,
+            test_host_refresh_contract_is_uia_with_operator_safeguards,
             "refresh skill lost clean reload",
         ),
         (
             PBIP_REFRESH_SKILL,
             "A refresh without `--automatic-source-scope` is",
             "A refresh without `--automatic-source-scope` is not",
-            test_host_refresh_contract_is_uia_default_with_operator_handoff,
+            test_host_refresh_contract_is_uia_with_operator_safeguards,
             "refresh skill lost operator-only",
         ),
         (
             PBIP_REFRESH_SKILL,
             "`--verify-only` is read-only.",
             "`--verify-only` is read-only. Use `--calculate-only` after DAX edits.",
-            test_host_refresh_contract_is_uia_default_with_operator_handoff,
+            test_host_refresh_contract_is_uia_with_operator_safeguards,
             "refresh skill teaches removed machinery --calculate-only",
         ),
         (
             CAPABILITY_WIRING,
             "| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` is reached through `t2p refresh`. |",
             "",
-            test_host_refresh_contract_is_uia_default_with_operator_handoff,
+            test_host_refresh_contract_is_uia_with_operator_safeguards,
             "wiring lost open_desktop row",
         ),
     ],
@@ -713,4 +713,4 @@ def test_compact_contract_noop_control(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "read_text", original_read)
     test_credential_guidance_states_only_what_the_desktop_arbiter_establishes()
     test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop()
-    test_host_refresh_contract_is_uia_default_with_operator_handoff()
+    test_host_refresh_contract_is_uia_with_operator_safeguards()

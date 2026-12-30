@@ -78,10 +78,12 @@ LOCAL_PROJECTION = {
 }
 LIVE_PROJECTION = {
     **LOCAL_PROJECTION,
-    "state": "live_data_ok",
+    "state": "live_unproven",
     "source_keys": [LIVE_KEY],
-    "codes": ["probe-cleared", "probe-data-ok"],
+    "validation": "unvalidated",
+    "codes": ["live-unproven"],
 }
+# Stale negative control for consumers that previously accepted a fallback.
 MODEL_ONLY_PROJECTION = {
     **LIVE_PROJECTION,
     "state": "authorized_model_only",
@@ -94,7 +96,7 @@ INHERITED_PROJECTION = {
     **LIVE_PROJECTION,
     "state": "provider_inherited",
     "provider_unit": PROVIDER_REF,
-    "provider_state": "live_data_ok",
+    "provider_state": "live_unproven",
     "effective_scope": "report_only_shared_model",
     "codes": ["provider-exact"],
 }
@@ -556,7 +558,7 @@ def test_handoff_consistency_refusal_preserves_private_policy_and_public_shapes(
         "published_only",
         "refusal_code",
     )
-    object.__setattr__(result.brief_policy, "fallback_authorization", "HANDOFF_PRIVATE credential endpoint")
+    object.__setattr__(result.brief_policy, "numeric_obligation", "HANDOFF_PRIVATE credential endpoint")
     refused = result.data_access_handoff(package)
     assert_refusal(refused, "package_member_not_verified")
     assert result.as_dict() == public_role and result.verified.integrity.as_dict() == public_integrity
@@ -578,6 +580,7 @@ def test_published_identity_must_be_structurally_valid(published: object) -> Non
     [
         ("spec", "cannot_establish", "spec-unreadable"),
         ("identity", "cannot_establish", "source-key-invalid"),
+        ("retired-code", "cannot_establish", "projection-invalid"),
         ("review", "blocked", "unknown-target"),
         ("inapplicable", "cannot_establish", "projection-invalid"),
         ("published", "cannot_establish", "projection-invalid"),
@@ -586,16 +589,16 @@ def test_published_identity_must_be_structurally_valid(published: object) -> Non
         ("live-over-local", "cannot_establish", "source-key-set-changed"),
         ("scope-absent", "blocked", "authorization-mismatch"),
         ("scope-wrong", "blocked", "authorization-mismatch"),
-        ("fallback-absent", "blocked", "authorization-mismatch"),
-        ("model-only-stop", "blocked", "authorization-mismatch"),
         ("unexpected-provider", "cannot_establish", "provider-foreign"),
     ],
 )
 def test_reconcile_direct_consistency_refusals_use_existing_codes(fault: str, state: str, code: str) -> None:
     facts = pda.PackageSpecFacts((LIVE_KEY,), False, True, False, None)
-    payload, scope, fallback, provider = dict(LIVE_PROJECTION), "model_only", "stop", None
+    payload, scope, provider = dict(LIVE_PROJECTION), "model_only", None
     if fault in ("spec", "identity"):
         facts = facts._replace(refusal_code="spec-unreadable" if fault == "spec" else "source-key-invalid")
+    elif fault == "retired-code":
+        facts = facts._replace(refusal_code="forced-scope")
     elif fault == "review":
         facts = facts._replace(has_review=True)
     elif fault in ("inapplicable", "published"):
@@ -608,17 +611,11 @@ def test_reconcile_direct_consistency_refusals_use_existing_codes(fault: str, st
         facts = facts._replace(live_source_keys=())
     elif fault.startswith("scope-"):
         scope = None if fault == "scope-absent" else "model_and_report"
-    elif fault == "fallback-absent":
-        fallback = None
-    elif fault == "model-only-stop":
-        payload = dict(MODEL_ONLY_PROJECTION)
     else:
         provider = (PROVIDER_REF, pda.parse_data_access(json.dumps(LIVE_PROJECTION)))
     assessment = pda.parse_data_access(json.dumps(payload))
     assert assessment.state in pda.DIRECT_ACCEPTED_STATES, "this is a consistency test, not parser rejection"
-    result = pda.reconcile_package_data_access(
-        assessment, facts, requested_scope=scope, fallback_authorization=fallback, provider=provider
-    )
+    result = pda.reconcile_package_data_access(assessment, facts, requested_scope=scope, provider=provider)
     assert (result.state, result.codes, result.validation, result.max_phase2_claim) == (
         state,
         (code,),
@@ -639,12 +636,10 @@ def test_reconcile_direct_consistency_refusals_use_existing_codes(fault: str, st
         ("recursive", "cannot_establish", "provider-ambiguous"),
         ("provider-blocked", "cannot_establish", "provider-missing"),
         ("provider-cannot", "cannot_establish", "provider-missing"),
-        ("provider-model-only", "blocked", "provider-model-only"),
         ("direct-leg", "cannot_establish", "projection-invalid"),
         ("not-published", "cannot_establish", "projection-invalid"),
         ("review", "blocked", "unknown-target"),
         ("scope", "blocked", "authorization-mismatch"),
-        ("fallback-absent", "blocked", "authorization-mismatch"),
     ],
 )
 def test_reconcile_provider_consistency_refusals_never_strengthen_the_ceiling(
@@ -652,7 +647,7 @@ def test_reconcile_provider_consistency_refusals_never_strengthen_the_ceiling(
 ) -> None:
     facts = pda.PackageSpecFacts((), False, False, True, None)
     payload, supplied = dict(INHERITED_PROJECTION), dict(LIVE_PROJECTION)
-    reference, fallback = PROVIDER_REF, "stop"
+    reference = PROVIDER_REF
     if fault == "token":
         reference = "provider-ref:v1:sha256:" + "f" * 64
     elif fault == "provider-state":
@@ -670,8 +665,6 @@ def test_reconcile_provider_consistency_refusals_never_strengthen_the_ceiling(
             max_phase2_claim="none",
             codes=["probe-no-credential" if fault == "provider-blocked" else "audit-missing"],
         )
-    elif fault == "provider-model-only":
-        supplied = dict(MODEL_ONLY_PROJECTION)
     elif fault == "direct-leg":
         facts = facts._replace(live_source_keys=(LIVE_KEY,))
     elif fault == "not-published":
@@ -680,8 +673,6 @@ def test_reconcile_provider_consistency_refusals_never_strengthen_the_ceiling(
         facts = facts._replace(has_review=True)
     elif fault == "scope":
         payload["effective_scope"] = "model_only"
-    elif fault == "fallback-absent":
-        fallback = None
     provider = (reference, pda.parse_data_access(json.dumps(supplied)))
     if fault == "missing":
         provider = None
@@ -693,7 +684,6 @@ def test_reconcile_provider_consistency_refusals_never_strengthen_the_ceiling(
         assessment,
         facts,
         requested_scope=payload["effective_scope"],
-        fallback_authorization=fallback,
         provider=provider,
     )
     assert (result.state, result.codes) == (state, (code,))
@@ -712,7 +702,6 @@ def test_reconcile_has_no_filesystem_audit_classification_or_brief_parser_author
         "assessment",
         "facts",
         "requested_scope",
-        "fallback_authorization",
         "provider",
     )
 
@@ -730,13 +719,12 @@ def test_reconcile_has_no_filesystem_audit_classification_or_brief_parser_author
             assessment,
             facts,
             requested_scope="report_only_shared_model",
-            fallback_authorization="stop",
             provider=(PROVIDER_REF, supplied),
         )
     assert result is assessment
 
 
-@pytest.mark.parametrize("field,value", [("validation", "unvalidated")])
+@pytest.mark.parametrize("field,value", [("validation", "validated"), ("max_phase2_claim", "structural_only")])
 def test_reconcile_does_not_repair_an_illegal_assessment(field: str, value: str) -> None:
     parsed = pda.parse_data_access(json.dumps(LIVE_PROJECTION))
     invalid = parsed._replace(**{field: value})
@@ -744,7 +732,6 @@ def test_reconcile_does_not_repair_an_illegal_assessment(field: str, value: str)
         invalid,
         pda.PackageSpecFacts((LIVE_KEY,), False, True, False, None),
         requested_scope="model_only",
-        fallback_authorization="stop",
     )
     assert (result.state, result.codes) == ("cannot_establish", ("projection-invalid",))
     assert getattr(invalid, field) == value

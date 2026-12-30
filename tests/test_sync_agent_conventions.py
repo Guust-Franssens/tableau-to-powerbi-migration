@@ -369,7 +369,7 @@ def test_no_near_cap_warning_when_nothing_is_in_the_band(tmp_path: Path, caplog)
 # test would notice. That is the fail-open direction: a shorter AGENTS.md passes the gate harder.
 #
 # These are deliberately NOT a generalized documentation framework. They are a fixed anchor set of
-# the contracts a dispatcher executes: session timing, front door, intake, private brief, dispatch,
+# the contracts a dispatcher executes: session timing, front door, defaults, generated brief, dispatch,
 # Tableau comparison, and the live homes of moved safeguards. Anchors are semantic (a command, a decision
 # name, a link target), never a line number, and whitespace is normalized first so re-wrapping a
 # paragraph is not a failure. Prose around an anchor may be rewritten freely.
@@ -408,37 +408,34 @@ ROOT_CONTRACTS: dict[str, tuple[Path, tuple[str, ...]]] = {
             "**Expert/manual fallback:** local folders, `.twb/.twbx`, `.tds/.tdsx`",
         ),
     ),
-    "migration-brief-path": (
+    "generated-brief": (
         AGENTS_MD,
         (
-            "**Issue each unit's current v2 brief before packaging**",
-            r"`<absolute-run>\assessment\briefs\<exact-unit>\migration-brief.md`",
-            "The front door creates no brief draft or `dispatch.md`.",
+            "`package_unit.py` generates `<package>/migration-brief.md`",
+            "Never supply or edit it.",
+            "After packaging pass the generated brief with every delegation.",
         ),
     ),
-    "five-intake-decisions": (
+    "request-based-defaults": (
         AGENTS_MD,
         (
-            "**Ask once**, reusing answers: plan/order/destination",
-            "autonomy (`standard`)",
-            "fidelity bar including explicit numeric comparison `none|required`",
-            "Numeric scope has **no default**",
-            "stop-or-degrade policy",
-            "refresh strategy (`uia` default or `operator` human handoff only)",
+            "Decide and log reversible choices privately",
+            "Each selected workbook, in a batch too, defaults to one owned report/model.",
+            "Only explicitly requested shared delivery permits `--provider-package`.",
+            "Numeric comparison defaults to `none`; only an explicit request warrants `--require-numeric-comparison`.",
+            "`required` cannot reach COMPLETE today.",
+            "**numbers not compared with Tableau** (`numbers_not_compared`)",
         ),
     ),
-    "credential-stop-outranks-autonomy": (
+    "credential-stop": (
         OPERATOR_RUNBOOK_MD,
-        (
-            "| `autopilot` | decide, log it | decide, flag in the summary | **ask — always** |",
-            "No level clears the credential stop",
-        ),
+        ("A credential, sign-in or modal dialog always requires a human.",),
     ),
     "gate-b-one-block": (
         OPERATOR_RUNBOOK_MD,
         (
             "**Gate B — after parse + source checks, before building.**",
-            "**ONE block, not four serial stops**",
+            "Group only unresolved decisions",
             "1. Published datasources",
             "2. Unproven live sources",
             "3. Extract-only sources",
@@ -641,7 +638,10 @@ def test_the_project_targets_bind_before_the_hard_cap() -> None:
     assert PERSONA_SIZE_TARGET < sac.PROMPT_CHAR_LIMIT
 
 
-DISPATCH_LINE = "4. **Dispatch `@tableau-migrator` per unit via the task/subagent tool**; providers first only for commissioned shared work."
+DISPATCH_LINE = (
+    "4. **Dispatch `@tableau-migrator` per unit via the task/subagent tool**; "
+    "providers first only for commissioned shared work."
+)
 FIDELITY_LINE = "5. **Done includes independent fidelity comparison against Tableau** on the shipped working tree:"
 NO_PATCH_BULLET = (
     "- **Customer migration:** never silently patch toolkit/engine to clear a gate; stop, explain, "
@@ -650,17 +650,17 @@ NO_PATCH_BULLET = (
 )
 
 
-def test_the_opening_orders_front_door_intake_brief_dispatch_and_comparison() -> None:
+def test_the_opening_orders_front_door_delivery_check_dispatch_and_comparison() -> None:
     text = _normalized(AGENTS_MD).split("<!-- BEGIN:shared-conventions -->", 1)[0]
     steps = (
         r"1. **Start** `python scripts\start_migration.py`",
-        "2. **Ask once**",
-        "3. **Issue each unit's current v2 brief before packaging**",
+        "2. **Follow the request without a questionnaire.**",
+        "3. **Check delivery before packaging.**",
         DISPATCH_LINE,
         FIDELITY_LINE,
     )
     positions = [text.index(step) for step in steps]
-    assert positions == sorted(positions), "opening must route front door → intake → brief → dispatch → Tableau"
+    assert positions == sorted(positions), "opening must route front door → delivery check → dispatch → Tableau"
 
 
 def test_the_root_requires_task_dispatch_not_inline_substitution() -> None:

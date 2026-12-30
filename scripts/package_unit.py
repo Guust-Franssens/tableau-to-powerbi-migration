@@ -1,7 +1,7 @@
 """
 purpose: assemble ONE diagnostic, no-flags handover package per migration unit (report or datasource).
 usage:   python scripts/package_unit.py --bundle <bundle> --out <dir> [--unit NAME ...]
-                                        [--oracle <dir>] [--assets <dir>] [--brief <file>]
+                                        [--oracle <dir>] [--assets <dir>] [--require-numeric-comparison]
                                         [--provider-package <root> ...]
                                         [--assemble-only] [--json <file>] [--quiet]
 
@@ -170,11 +170,9 @@ actual spelling, held manifest and final integrity, with no competing transactio
 that is proven nondiscoverable may leave an ASSEMBLED candidate plus a cleanup finding; the finding
 keeps the command nonzero and never creates a second failure row. Native identity is invocation-local,
 not a Unicode casefold or resolved path string. No concurrent-writer or hard-kill recovery is claimed.
-An explicitly supplied brief that cannot serve the cohort is a modeled BLOCKED refusal (exit 5),
-not an argparse escape. A shared brief never broadcasts bytes; earlier identity reasons survive.
-Brief refusals create no package output, including the output root. An admitted --json still
-replaces the report; beneath --out, only an ordinary non-package reporting path may be created.
-Report aliases of the brief, output root, prospective package/transaction roots or existing package
+Each unit receives its own generated policy. Only explicitly supplied provider packages may serve
+shared consumers. Numeric comparison is requested for the selection, never inferred from evidence.
+Report aliases of the output root, prospective package/transaction roots or existing package
 trees are usage errors before writes. Unassessable identities and reparses are refused, not followed.
 Damaged marker entries still protect their package. Report paths beneath --out cannot contain a
 package-marker or reserved scratch segment, whether or not its unit is selected.
@@ -410,10 +408,7 @@ EXIT_CANNOT_ASSESS = 6
 #: its own digest, because it is written last and would otherwise never match itself.
 MANIFEST_NAME = "package-manifest.json"
 
-#: The one package-relative name the dispatcher's migration brief is copied to (#562 S2). A fixed
-#: role name, never a discovered `*.md`: "the brief is present" must not be satisfiable by any other
-#: Markdown file a package happens to carry.
-BRIEF_NAME = "migration-brief.md"
+BRIEF_NAME = pri.BRIEF_NAME
 DATA_ACCESS_NAME = "data-access.json"
 ASSEMBLY_MODE = "ASSEMBLE_ONLY"
 STATUS_ASSEMBLED = "ASSEMBLED"
@@ -472,7 +467,7 @@ _REASON_CODE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 class _InputDetail(NamedTuple):
     """A producer-selected input role, not a parsed exception message."""
 
-    role: Literal["report", "handover", "provenance", "receipt", "input_manifest", "source", "brief"]
+    role: Literal["report", "handover", "provenance", "receipt", "input_manifest", "source"]
     basename: str
 
 
@@ -2161,8 +2156,8 @@ Do not compute, discover or recover a token from package files, history, environ
 record. Tokenless all-scope is diagnostic CANNOT_ESTABLISH/nonzero; layer scopes never COMPLETE.
 Only the pinned all-scope checker can establish COMPLETE for that current package snapshot.
 It does not authenticate the token's producer, prove original commissioning or identify latest-ever
-history. Required/unknown numeric comparison remains CANNOT_ESTABLISH(NUMERIC); current strict v2
-numeric `none` waives only that comparison and the checker discloses it explicitly.
+history. Required or unknown numeric comparison remains CANNOT_ESTABLISH(NUMERIC).
+With the default `none`, the checker discloses that numbers were not compared with Tableau.
 `--force` conflicts with the token before any effects. A forced shipment records exactly:
 **PROMOTED unchecked; Phase-2 COMPLETE was not established.**
 Shipment containment/content/data/host-path/transaction guards still apply. Public evidence contract:
@@ -2187,7 +2182,7 @@ expected set is every dashboard PLUS every worksheet not placed on one.
 | `assets/` | the Tableau source this was built from |
 | `data/` | the rows the model imports, shipped with it (#461), reached through a `{package_root}` folder parameter in `expressions.tmdl` - see the binding command above. Absent when nothing was shipped - either the model imports nothing, or a source it names was unavailable when this was packaged, in which case that literal now reads `{unavailable}` rather than a path on the builder's machine and `package-manifest.json`'s `data_sources` says which, one line per source, repeated in `handover.md` as a `PACKAGE_NOTE`. |
 | `migration-spec.json` | the parsed source; the expected page set both gates grade against |
-| `migration-brief.md` | **what this migration is FOR**, copied from the dispatcher: scope, fidelity bar, autonomy, refresh strategy, and what was pre-authorized if we hit a wall. A copy, so it travels with the package; the dispatcher's own file stays authoritative and its path is deliberately not recorded here. Absent only when the packager was given none - `package-manifest.json`'s notes then say so. |
+| `migration-brief.md` | Generated unit, delivery scope and numeric comparison policy. Do not edit it. To change scope, preserve working edits, re-package and certify again. |
 | `data-access.json` | The strict nine-field authority projection, declared as `artifacts.data_access` and hashed in `contents.files`. Blocked/cannot-establish never mean ready; authorized model-only remains **UNVALIDATED**, with a structural-only ceiling. A live source ships as `live_unproven`: dispatchable but **UNVALIDATED** until `check_unit.py`'s `data-evidence` row proves real rows at sign-off. |
 | `migration-spec.schema.json` | the CONTRACT `validate_spec.py` enforces. Read it before appending a `limitations_encountered` entry: exactly `item`/`issue`/`severity`/`stage`, `additionalProperties: false`, so one invented field rejects every entry. |
 | `reference/` | explicitly supplied original Tableau screenshots plus their existing `manifest.json`; only manifest-declared image bytes are copied. The manifest's source/image hashes, provider, kind and capability ceiling are preserved rather than restamped. |
@@ -3693,57 +3688,23 @@ def _write_spec_schema(dest: Path) -> tuple[str | None, str | None]:
     return SPEC_SCHEMA.name, None
 
 
-def _brief_scope(bundle: Path, unit: str, assets_dir: Path | None) -> str:
-    """Derive the brief's unit scope from engine kind and the existing source parser."""
-    workbooks, datasources = engine_unit_names(read_json(bundle / "report.json"))
-    kind = unit_kind(unit, workbooks, datasources)
+def _write_brief(dest: Path, unit: str, kind: str, shared: bool, require_numeric_comparison: bool) -> str | None:
+    """Record the request, not an inferred permission to deliver a published dependency."""
     if kind == KIND_DATASOURCE:
         scope = "model_only"
     elif kind == KIND_WORKBOOK:
-        from parse_tableau import parse_workbook  # pylint: disable=import-outside-toplevel
-
-        resolved = resolve_asset(bundle, unit, read_json(bundle / "handover" / f"{unit}.json"), assets_dir)
-        assert_declared_digest(unit, resolved)
-        if resolved.path is None:
-            raise PackagingError("brief_scope_unassessable")
-        try:
-            spec = parse_workbook(resolved.path)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            raise PackagingError("brief_scope_unassessable") from exc
-        scope = pri.workbook_brief_scope(spec)
-        if scope is None:
-            raise PackagingError("brief_scope_unassessable")
+        scope = "model_and_report"
+        if shared and data_access.package_spec_facts(read_json(dest / pri.SPEC_NAME)).published_only:
+            scope = "report_only_shared_model"
     else:
-        raise PackagingError("brief_scope_unassessable")
-    return scope
-
-
-def _prepare_brief(bundle: Path, unit: str, assets_dir: Path | None, brief: Path | None) -> bytes | None:
-    """Read and validate the exact brief bytes before assembly; never return or echo its host path."""
-    if brief is None:
+        # Diagnostic packages may lack an engine classification. Never give them a policy.
         return None
-    try:
-        if not brief.is_file():
-            raise OSError("the supplied brief is not a regular file")
-        raw = brief.read_bytes()
-        text = raw.decode("utf-8")
-    except (OSError, ValueError) as exc:
-        raise PackagingError("brief_unreadable", inputs=[_InputDetail("brief", brief.name)]) from exc
-    code, _policy = pri.parse_brief_policy(text, unit, _brief_scope(bundle, unit, assets_dir))
+    raw = pri.render_brief(unit, scope, "required" if require_numeric_comparison else "none")
+    code, _ = pri.parse_brief_policy(raw.decode("utf-8"), unit, scope)
     if code is not None:
-        raise PackagingError(code, inputs=[_InputDetail("brief", brief.name)])
-    return raw
-
-
-def _write_brief(brief: bytes | None, dest: Path) -> tuple[str | None, str | None]:
-    """Copy only the immutable bytes validated before assembly, never reread the caller's file."""
-    if brief is None:
-        return None, (
-            f"no {BRIEF_NAME}: none was supplied, so this package does not carry the brief an agent "
-            "is expected to start from (pass --brief)"
-        )
-    (dest / BRIEF_NAME).write_bytes(brief)
-    return BRIEF_NAME, None
+        raise PackagingError(code)
+    (dest / BRIEF_NAME).write_bytes(raw)
+    return BRIEF_NAME
 
 
 def _attach_oracle(oracle_dir: Path | None, identity: dict[str, Any], dest: Path, unit: str = "") -> dict[str, Any]:
@@ -4322,7 +4283,7 @@ def package_unit(  # pylint: disable=too-many-arguments,too-many-locals,too-many
     *,
     oracle_dir: Path | None,
     assets_dir: Path | None,
-    brief: Path | None = None,
+    require_numeric_comparison: bool = False,
     gate_root: Path | None = None,
     provider_packages: Sequence[Path] = (),
     reference_dir: Path | None = None,
@@ -4407,7 +4368,6 @@ def package_unit(  # pylint: disable=too-many-arguments,too-many-locals,too-many
                 if unit not in workbooks:
                     raise PackagingError("reference_requires_one_workbook_unit")
                 reference = _read_reference(reference_dir)
-            prepared_brief = _prepare_brief(bundle, unit, assets_dir, brief)
             budget = path_budget(bundle, unit, out_root, limits=limits, assets_dir=assets_dir)
             if budget.refused:
                 raise PackagePathTooLong(budget)
@@ -4445,7 +4405,7 @@ def package_unit(  # pylint: disable=too-many-arguments,too-many-locals,too-many
                 oracle_dir=oracle_dir,
                 assets_dir=assets_dir,
                 reference=reference,
-                brief=prepared_brief,
+                require_numeric_comparison=require_numeric_comparison,
                 gate_root=gate_root,
                 provider_packages=_external_providers(provider_packages, out_root, [unit]),
             )
@@ -5593,7 +5553,6 @@ def _provider_projection(
         assessment,
         handoff.facts,
         requested_scope=policy.requested_scope if policy else None,
-        fallback_authorization=policy.fallback_authorization if policy else None,
     )
     if checked is not assessment:
         return None, "provider-ambiguous" if checked.codes == ("provider-ambiguous",) else "provider-foreign"
@@ -5652,7 +5611,8 @@ def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-
     notes = [f"DATA_ACCESS S2={','.join(current.codes())}"] if current.codes() else []
     policy = current.brief_policy
     if policy is None:
-        notes.append(f"DATA_ACCESS limitation={pri.LIMITATION_BRIEF_POLICY_UNPARSED}")
+        if pri.CODE_BRIEF_SCOPE in current.codes() and current.topology == pri.TOPOLOGY_PUBLISHED_CONSUMER:
+            notes.append("Published source cannot be integrated into an owned model. Stop before changing delivery.")
         return _cannot_data_access(), notes
     if current.verified is None or not current.verified.integrity.is_clean:
         return _cannot_data_access(), notes
@@ -5672,7 +5632,6 @@ def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-
             original_root,
             package_spec=deepcopy(spec),
             package_data_sources=deepcopy(inputs.localized),
-            fallback_authorization=policy.fallback_authorization,
             requested_scope=policy.requested_scope,
             provider=provider,
         )
@@ -5698,7 +5657,6 @@ def _assess_package_data_access(  # pylint: disable=too-many-arguments,too-many-
                 assessment,
                 facts,
                 requested_scope=policy.requested_scope,
-                fallback_authorization=policy.fallback_authorization,
                 provider=provider,
             )
         ), notes
@@ -5773,7 +5731,7 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
     oracle_dir: Path | None,
     assets_dir: Path | None,
     reference: dict[str, bytes] | None = None,
-    brief: bytes | None = None,
+    require_numeric_comparison: bool = False,
     gate_root: Path | None = None,
     provider_packages: Sequence[Path] = (),
 ) -> tuple[dict[str, Any], Callable[[], None]]:
@@ -5852,9 +5810,7 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
     schema, schema_note = _write_spec_schema(dest)
     if schema_note:
         notes.append(schema_note)
-    packaged_brief, brief_note = _write_brief(brief, dest)
-    if brief_note:
-        notes.append(brief_note)
+    packaged_brief = _write_brief(dest, unit, kind, bool(provider_packages), require_numeric_comparison)
     if redactions:
         notes.append(
             f"redacted {len(redactions)} absolute host path(s) from the handover slice: {', '.join(redactions[:5])}"
@@ -5916,13 +5872,10 @@ def _assemble_unit(  # pylint: disable=too-many-locals,too-many-arguments,too-ma
     policy = inputs.roles[-1].brief_policy if inputs.roles else None
     obligation = policy.numeric_obligation if policy is not None else None
     numeric_guidance = {
-        "none": (
-            "Numeric obligation: **none** in the explicit commissioned brief. Numeric comparison is optional "
-            "and does not block otherwise permitted layout/text work; this does not waive any other gate."
-        ),
+        "none": "Disclose `numbers_not_compared`: numbers were not compared with Tableau.",
         "required": (
-            "Numeric obligation: **required** in the explicit commissioned brief. Compare the applicable "
-            "numeric oracle before claiming completion; missing CSV evidence does not waive this obligation."
+            "Numeric obligation: **required**. Numeric comparison was requested. "
+            "The current checker cannot establish COMPLETE."
         ),
     }.get(
         obligation,
@@ -6283,7 +6236,6 @@ def _binding_access(
         assessment,
         handoff.facts,
         requested_scope=policy.requested_scope if policy else None,
-        fallback_authorization=policy.fallback_authorization if policy else None,
         provider=provider,
     )
     if reconciled.state in ("blocked", "cannot_establish"):
@@ -6969,8 +6921,7 @@ def _failure_details(failure: PackagingError) -> dict[str, Any]:
                 "role": item.role,
                 "basename": (
                     item.basename
-                    if item.role != "brief"
-                    and item.basename not in ("", ".", "..")
+                    if item.basename not in ("", ".", "..")
                     and len(item.basename) <= 160
                     and all(char.isalnum() or char in "._- " for char in item.basename)
                     else "<withheld>"
@@ -7059,21 +7010,21 @@ def _package_each(  # pylint: disable=too-many-arguments,too-many-positional-arg
     assets_dir: Path | None,
     reference_dir: Path | None,
     discard_edits: bool,
-    brief: Path | None = None,
+    require_numeric_comparison: bool = False,
     gate_root: Path | None = None,
     provider_packages: Sequence[Path] = (),
 ) -> None:
     """Attempt pending occurrences, datasources first, without an independently mutable result bucket.
 
     The constructor completes its slot before returning or raising. The fallbacks here only complete
-    an untouched slot; an interruption in caller/provider bookkeeping preserves the terminal outcome
+    an untouched slot; an interruption in caller bookkeeping preserves the terminal outcome
     and stops further attempts. SystemExit and hard process termination remain outside handled runs.
     """
     workbooks, datasources = engine_unit_names(read_json(bundle / "report.json"))
     ordered = sorted(
         slots, key=lambda slot: (unit_kind(slot.unit, workbooks, datasources) != KIND_DATASOURCE, slot.unit)
     )
-    providers = list(_external_providers(provider_packages, out_root, [slot.unit for slot in slots]))
+    providers = _external_providers(provider_packages, out_root, [slot.unit for slot in slots])
     identities: dict[tuple[int, int], _ConstructionSlot] = {}
     for slot in ordered:
         if slot.outcome is not None:
@@ -7088,9 +7039,9 @@ def _package_each(  # pylint: disable=too-many-arguments,too-many-positional-arg
                     oracle_dir=oracle_dir,
                     assets_dir=assets_dir,
                     reference_dir=reference_dir,
-                    brief=brief,
+                    require_numeric_comparison=require_numeric_comparison,
                     gate_root=gate_root,
-                    provider_packages=tuple(providers),
+                    provider_packages=providers,
                     discard_edits=discard_edits,
                     completion=slot,
                     identities=identities,
@@ -7101,10 +7052,6 @@ def _package_each(  # pylint: disable=too-many-arguments,too-many-positional-arg
             except Exception as error:  # pylint: disable=broad-exception-caught
                 crash = UnitCrashed(unit, error)
                 slot.complete(_ConstructionOutcome(None, crash))
-            # A cleanup exception cannot remove a provider whose terminal slot is already ASSEMBLED.
-            result = slot.outcome.result if slot.outcome is not None else None
-            if result is not None and result["kind"] == KIND_DATASOURCE and result["has_engine_working_copy"]:
-                providers.append(out_root / unit)
         except KeyboardInterrupt as error:
             slot.complete(_ConstructionOutcome(None, InterruptedUnit(unit, rollback_failed=False)))
             result = slot.outcome.result
@@ -7201,9 +7148,9 @@ def _admit_report_reference(report: Path, report_id: tuple[int, int] | None, ref
 
 
 def _admit_report_destination(
-    path: Path, out_root: Path, selected: Sequence[str], brief: Path | None, reference_dir: Path | None = None
+    path: Path, out_root: Path, selected: Sequence[str], reference_dir: Path | None = None
 ) -> Path:
-    """Keep reports outside brief/reference/package addresses before any input read or publication."""
+    """Keep reports outside reference/package addresses before any input read or publication."""
     report = _report_location(path)
     out_root = _report_location(out_root)
     report_id = _report_entry_identity(report)
@@ -7214,10 +7161,6 @@ def _admit_report_destination(
     if reserved or report == out_root or (report_id is not None and not stat.S_ISREG(report.lstat().st_mode)):
         raise ValueError("report_destination_unsafe")
     _admit_report_reference(report, report_id, reference_dir)
-    if brief is not None:
-        brief = _report_location(brief)
-        if report == brief or (report_id is not None and report_id == _report_entry_identity(brief)):
-            raise ValueError("report_destination_unsafe")
 
     roots = []
     for unit in selected:
@@ -7263,15 +7206,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="existing reference directory holding the current manifest.json and its declared original images",
     )
     parser.add_argument("--assets", type=Path, help="directory holding the harvested .twb/.twbx/.tds assets")
+    parser.add_argument("--brief", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--brief",
-        type=Path,
-        help=(
-            "the dispatcher's migration-brief.md for exactly one selected unit; repeat the command "
-            "per unit for a batch. Strict policy/unit/scope and whole-message privacy are checked before assembly. "
-            "Invalid/shared briefs produce BLOCKED outcomes (exit 5), with no package writes. "
-            "Its bytes travel, never its external path"
-        ),
+        "--require-numeric-comparison",
+        action="store_true",
+        help="record an explicit request to compare numbers with Tableau; COMPLETE is then unavailable",
     )
     parser.add_argument("--gate-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
@@ -7279,13 +7218,13 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         action="append",
         default=[],
-        help="exact previously published datasource package root (repeatable); no sibling/output discovery",
+        help="explicit shared delivery: exact existing datasource package root (repeatable); no discovery",
     )
     parser.add_argument(
         "--json",
         type=Path,
         help=(
-            "replace the construction report even on brief refusal; a reference/brief/output/package/transaction "
+            "replace the construction report; a reference/output/package/transaction "
             "collision "
             "or an unassessable alias is a usage error before writes. Package-marker and reserved scratch segments "
             "beneath --out are forbidden even for unselected units; ordinary reporting directories and "
@@ -7426,6 +7365,8 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     """Freeze requested occurrences, complete their slots, then serialize one construction verdict."""
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.brief is not None:
+        parser.error("--brief is retired. Re-package without it to generate the current policy and certify again.")
 
     if args.reference is not None:
         try:
@@ -7461,7 +7402,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
 
     if args.json is not None:
         try:
-            args.json = _admit_report_destination(args.json, args.out, units, args.brief, args.reference)
+            args.json = _admit_report_destination(args.json, args.out, units, args.reference)
         except (OSError, RuntimeError, ValueError, PackagingError):
             parser.error("--json destination is unsafe or unassessable; choose a separate ordinary report file")
 
@@ -7477,32 +7418,22 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     interruption: AssemblyInterrupted | None = None
     try:
         _identity_preflight(slots, workbooks, datasources, out_root)
-        if args.brief is not None and len(slots) != 1:
-            for slot in slots:
-                failure = PackagingError("brief_requires_one_unit")
-                failure.unit = slot.unit
-                slot.complete(_ConstructionOutcome(None, failure))
-        else:
-            # The constructor validates and holds a single brief before its first mkdir. Do not
-            # eagerly create --out here, or a refused brief would still leave package output.
-            if args.reference is not None:
-                out_root = args.out.absolute()
-            else:
-                out_root = args.out.resolve() if args.brief is not None else _prepare_out(args.out)
-            budgets = _measure_unit_budgets(bundle, slots, out_root, assets_dir)
-            _warn_shipping(budgets)
-            _package_each(
-                slots,
-                bundle,
-                out_root,
-                oracle_dir,
-                assets_dir,
-                args.reference,
-                args.discard_package_edits,
-                brief=args.brief,
-                gate_root=args.gate_root,
-                provider_packages=_external_providers(args.provider_package, out_root, requested),
-            )
+        if args.reference is None:
+            out_root = _prepare_out(args.out)
+        budgets = _measure_unit_budgets(bundle, slots, out_root, assets_dir)
+        _warn_shipping(budgets)
+        _package_each(
+            slots,
+            bundle,
+            out_root,
+            oracle_dir,
+            assets_dir,
+            args.reference,
+            args.discard_package_edits,
+            require_numeric_comparison=args.require_numeric_comparison,
+            gate_root=args.gate_root,
+            provider_packages=args.provider_package,
+        )
     except AssemblyInterrupted as error:
         interruption = error
     except KeyboardInterrupt:

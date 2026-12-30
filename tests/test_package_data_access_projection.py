@@ -104,14 +104,15 @@ def _trail(root: Path, *entries: tuple) -> None:
         _append_audit(root, action, detail, sources)
 
 
-def _assess(root: Path, spec: dict, local: dict | None = None, **kwargs) -> object:
+def _assess(
+    root: Path, spec: dict, local: dict | None = None, *, scope: str = "model_and_report", provider: object = None
+) -> pda.DataAccessAssessment:
     return pda.assess_data_access(
         root,
         package_spec=spec,
         package_data_sources=COMPLETE_LOCAL if local is None else local,
-        fallback_authorization=kwargs.pop("policy", "stop"),
-        requested_scope=kwargs.pop("scope", "model_and_report"),
-        provider=kwargs.pop("provider", None),
+        requested_scope=scope,
+        provider=provider,
     )
 
 
@@ -138,13 +139,12 @@ def test_the_assessor_never_writes_a_byte(tmp_path: Path) -> None:
 
     states = set()
     for scope in ("model_and_report", "model_only"):
-        for policy in ("stop", "model_only_unvalidated"):
-            states.add(_assess(root, _da_spec(LIVE_A), scope=scope, policy=policy).state)
+        states.add(_assess(root, _da_spec(LIVE_A), scope=scope).state)
     states.add(_assess(root, _da_spec(FLAT)).state)
     states.add(_assess(root, _da_spec(REVIEW)).state)
 
     assert _tree_snapshot(root) == before, "assess_data_access must not write, rename or truncate anything"
-    assert states == {"live_unproven", "authorized_model_only", "local_import_ready", "blocked"}
+    assert states == {"live_unproven", "local_import_ready", "blocked"}
     with (root / AUDIT).open("a", encoding="utf-8") as handle:
         handle.write("\n")
     assert _tree_snapshot(root) != before, "control: the snapshot must detect a one-byte append"
@@ -177,6 +177,7 @@ def test_an_unreadable_localization_record_is_cannot_establish_not_blocked(tmp_p
     ],
 )
 def test_an_unreadable_package_spec_is_cannot_establish(tmp_path: Path, spec: object) -> None:
+    """A malformed source list must not be treated as an empty one."""
     root = _da_root(tmp_path, "bad-spec", FLAT)
 
     result = _assess(root, spec)
@@ -199,14 +200,14 @@ OTHER_REF = pda.provider_reference("Other")
 UP_REF = pda.provider_reference("Up")
 
 PROVIDER_LIVE = pda.DataAccessAssessment(
-    state="live_data_ok",
+    state="live_unproven",
     source_keys=(KEY_A,),
     provider_unit=None,
     provider_state=None,
-    validation="validated",
-    effective_scope="model_and_report",
+    validation="unvalidated",
+    effective_scope="model_only",
     max_phase2_claim="data_validated",
-    codes=("probe-cleared", "probe-data-ok"),
+    codes=("live-unproven",),
 )
 PROVIDER_LOCAL = pda.DataAccessAssessment(
     state="local_import_ready",
@@ -217,16 +218,6 @@ PROVIDER_LOCAL = pda.DataAccessAssessment(
     effective_scope="model_and_report",
     max_phase2_claim="data_validated",
     codes=("all-flat-file", "package-self-contained"),
-)
-PROVIDER_AUTHORIZED = pda.DataAccessAssessment(
-    state="authorized_model_only",
-    source_keys=(KEY_A,),
-    provider_unit=None,
-    provider_state=None,
-    validation="unvalidated",
-    effective_scope="model_only",
-    max_phase2_claim="structural_only",
-    codes=("brief-model-only", "human-authorize"),
 )
 PROVIDER_BLOCKED = pda.DataAccessAssessment(
     state="blocked",
@@ -242,9 +233,9 @@ PROVIDER_RECURSIVE = pda.DataAccessAssessment(
     state="provider_inherited",
     source_keys=(KEY_A,),
     provider_unit=UPSTREAM_REF,
-    provider_state="live_data_ok",
-    validation="validated",
-    effective_scope="model_and_report",
+    provider_state="live_unproven",
+    validation="unvalidated",
+    effective_scope="report_only_shared_model",
     max_phase2_claim="data_validated",
     codes=("provider-exact",),
 )
@@ -259,6 +250,7 @@ PROVIDER_RECURSIVE = pda.DataAccessAssessment(
         ),
         pytest.param((UPSTREAM_REF, PROVIDER_RECURSIVE), "provider-ambiguous", id="recursive"),
         pytest.param((UPSTREAM_REF, PROVIDER_BLOCKED), "provider-missing", id="not-an-authority"),
+        pytest.param((UPSTREAM_REF, pda.EMBEDDED_SNAPSHOT), "provider-missing", id="snapshot-not-inheritable"),
         pytest.param([(UPSTREAM_REF, "not an assessment")], "provider-foreign", id="one-malformed-candidate"),
     ],
 )
@@ -277,7 +269,6 @@ def test_an_unusable_provider_is_named_rather_than_searched_for(
         root,
         package_spec=_da_spec(FLAT),
         package_data_sources=COMPLETE_LOCAL,
-        fallback_authorization="stop",
         requested_scope="report_only_shared_model",
         provider=provider,
     )
@@ -285,15 +276,11 @@ def test_an_unusable_provider_is_named_rather_than_searched_for(
     assert (result.state, result.codes) == ("cannot_establish", (expected,))
 
 
-@pytest.mark.parametrize("policy", ["stop"])
-@pytest.mark.parametrize("scope", ["report_only_shared_model"])
-def test_the_typed_inputs_are_a_closed_vocabulary(tmp_path: Path, policy: str, scope: str) -> None:
+def test_the_typed_inputs_are_a_closed_vocabulary(tmp_path: Path) -> None:
     """Accepted members must work; anything else is a CALLER bug and raises rather than degrading."""
-    root = _da_root(tmp_path, f"vocab-{policy}-{scope}", FLAT)
-    _assess(root, _da_spec(FLAT), policy=policy, scope=scope, provider=(pda.provider_reference("U"), PROVIDER_LOCAL))
+    root = _da_root(tmp_path, "vocab", FLAT)
+    assert _assess(root, _da_spec(FLAT), scope="model_only").state == "local_import_ready"
 
-    with pytest.raises(ValueError):
-        _assess(root, _da_spec(FLAT), policy="whatever")
     with pytest.raises(ValueError):
         _assess(root, _da_spec(FLAT), scope="everything")
 
@@ -301,14 +288,14 @@ def test_the_typed_inputs_are_a_closed_vocabulary(tmp_path: Path, policy: str, s
 def _projection(**overrides) -> dict:
     payload = {
         "schema": "phase1-data-access/v1",
-        "state": "live_data_ok",
+        "state": "live_unproven",
         "source_keys": [KEY_A],
         "provider_unit": None,
         "provider_state": None,
-        "validation": "validated",
+        "validation": "unvalidated",
         "effective_scope": "model_and_report",
         "max_phase2_claim": "data_validated",
-        "codes": ["probe-cleared", "probe-data-ok"],
+        "codes": ["live-unproven"],
     }
     payload.update(overrides)
     return payload
@@ -330,8 +317,8 @@ def _projection(**overrides) -> dict:
         pytest.param(_projection(provider_state="blocked"), "unknown-value", id="provider-state-not-direct"),
         pytest.param(_projection(source_keys="nope"), "bad-type", id="source-keys-not-a-list"),
         pytest.param(_projection(source_keys=[1]), "bad-type", id="source-key-not-a-string"),
-        pytest.param(_projection(codes=["probe-data-ok", "probe-cleared"]), "codes-unsorted", id="unsorted-codes"),
-        pytest.param(_projection(codes=["probe-cleared", "totally-fine"]), "unknown-value", id="unknown-code"),
+        pytest.param(_projection(codes=["provider-exact", "live-unproven"]), "codes-unsorted", id="unsorted-codes"),
+        pytest.param(_projection(codes=["live-unproven", "totally-fine"]), "unknown-value", id="unknown-code"),
     ],
 )
 def test_the_projection_parser_refuses_bad_fields_by_name(payload: dict, reason: str) -> None:
@@ -348,6 +335,7 @@ def test_the_projection_parser_refuses_bad_fields_by_name(payload: dict, reason:
         pytest.param(
             _projection(
                 state="local_import_ready",
+                validation="validated",
                 codes=["all-flat-file", "package-self-contained"],
             ),
             id="local-carrying-live-keys",
@@ -389,7 +377,7 @@ def test_the_projection_parser_refuses_bad_fields_by_name(payload: dict, reason:
                 source_keys=[],
                 codes=["provider-exact"],
                 provider_unit=UPSTREAM_REF,
-                provider_state="live_data_ok",
+                provider_state="live_unproven",
             ),
             id="inherited-live-provider-with-no-keys",
         ),
@@ -398,7 +386,7 @@ def test_the_projection_parser_refuses_bad_fields_by_name(payload: dict, reason:
                 state="provider_inherited",
                 codes=["provider-exact"],
                 provider_unit=None,
-                provider_state="live_data_ok",
+                provider_state="live_unproven",
             ),
             id="inherited-without-a-provider-unit",
         ),
@@ -427,18 +415,31 @@ def test_every_state_the_assessor_actually_produces_survives_the_strict_parser(t
     produced = [
         _assess(live, _da_spec(LIVE_A)),
         _assess(live, _da_spec(LIVE_A, REVIEW)),
-        _assess(live, _da_spec(LIVE_A), policy="model_only_unvalidated", scope="model_only"),
+        _assess(live, _da_spec(LIVE_A), scope="model_only"),
         _assess(flat, _da_spec(FLAT)),
         _assess(flat, _da_spec(REVIEW_UNSTABLE)),
         _assess(consumer, _da_spec(FLAT), scope="report_only_shared_model", provider=(UP_REF, PROVIDER_LIVE)),
     ]
 
-    assert {result.state for result in produced} == set(pda.DATA_ACCESS_STATES) - {"live_data_ok", "snapshot_ready"}, (
-        "cover every spec-only assessor state; live_data_ok is legacy and test_attributable_hyper_import_only "
+    assert {result.state for result in produced} == set(pda.DATA_ACCESS_STATES) - {"snapshot_ready"}, (
+        "cover every spec-only assessor state; test_attributable_hyper_import_only "
         "covers snapshot_ready through the package producer"
     )
     for result in produced:
         assert pda.parse_data_access(result.dumps()) == result, result.state
+
+
+def test_structural_ceiling_needs_held_snapshot_evidence() -> None:
+    """A frozen extract remains a structural draft; ordinary spec facts cannot attest it."""
+    snapshot = pda.parse_data_access(pda.EMBEDDED_SNAPSHOT.dumps())
+    evidence = pda._SnapshotFacts("a" * 64, "b" * 64)
+    accepted = pda.reconcile_package_data_access(snapshot, evidence, requested_scope="model_and_report")
+    assert accepted is snapshot
+    assert (accepted.validation, accepted.max_phase2_claim) == ("unvalidated", "structural_only")
+    refused = pda.reconcile_package_data_access(
+        snapshot, pda.package_spec_facts(_da_spec(FLAT)), requested_scope="model_and_report"
+    )
+    assert (refused.state, refused.codes) == ("cannot_establish", ("projection-invalid",))
 
 
 GATE_TRAILS = {
@@ -449,9 +450,9 @@ GATE_TRAILS = {
 
 @pytest.mark.parametrize("trail", ["armed", "earned"])
 @pytest.mark.parametrize("damage", [None, "malformed-audit"])
-@pytest.mark.parametrize(("policy", "scope"), [("stop", "model_and_report")])
+@pytest.mark.parametrize("scope", ["model_only", "model_and_report"])
 def test_the_gate_trail_never_moves_the_package_projection(
-    tmp_path: Path, trail: str, damage: str | None, policy: str, scope: str
+    tmp_path: Path, trail: str, damage: str | None, scope: str
 ) -> None:
     """S2: earned, armed or poisoned gate evidence is never read.
 
@@ -464,7 +465,7 @@ def test_the_gate_trail_never_moves_the_package_projection(
         with (root / AUDIT).open("a", encoding="utf-8") as handle:
             handle.write("{ not json\n")
 
-    result = _assess(root, _da_spec(LIVE_A), policy=policy, scope=scope)
+    result = _assess(root, _da_spec(LIVE_A), scope=scope)
 
     expected = ("live_unproven", ("live-unproven",), "unvalidated", "data_validated")
     assert (result.state, result.codes, result.validation, result.max_phase2_claim) == expected
@@ -502,21 +503,31 @@ def test_data_access_provider_assessment_must_already_be_strict(tmp_path: Path, 
     assert (result.state, result.codes) == ("cannot_establish", ("provider-foreign",))
 
 
-@pytest.mark.parametrize("scope", ["report_only_shared_model"])
-def test_data_access_inherited_authorization_cannot_expand_to_reports(tmp_path: Path, scope: str) -> None:
-    """Structural-only provider authority stays model-only in both producer and strict reader."""
-    root = _da_root(tmp_path, "scope-ceiling", FLAT)
-    result = _assess(root, _da_spec(FLAT), scope=scope, provider=(UP_REF, PROVIDER_AUTHORIZED))
-    assert (result.state, result.codes) == ("blocked", ("provider-model-only",))
-    payload = {
-        **PROVIDER_RECURSIVE.to_json(),
-        "provider_state": "authorized_model_only",
-        "validation": "unvalidated",
-        "max_phase2_claim": "structural_only",
-        "effective_scope": scope,
-    }
-    with pytest.raises(pda.DataAccessProjectionError, match="illegal-combination"):
-        pda.parse_data_access(json.dumps(payload))
+@pytest.mark.parametrize(
+    "code",
+    [
+        "probe-cleared",
+        "probe-data-ok",
+        "human-authorize",
+        "brief-model-only",
+        "provider-model-only",
+        "credential-present-only",
+        "stale-clear",
+        "live-probe-skipped",
+        "forced-scope",
+    ],
+)
+def test_retired_codes_cannot_survive_even_as_existing_refusals(code: str) -> None:
+    """Reconciliation must check legality before returning a supplied refusal unchanged."""
+    state = "cannot_establish" if code == "forced-scope" else "blocked"
+    stale = PROVIDER_BLOCKED._replace(state=state, codes=(code,))
+    with pytest.raises(pda.DataAccessProjectionError, match="re-package") as error:
+        pda.parse_data_access(stale.dumps())
+    assert error.value.reason == "unknown-value"
+    result = pda.reconcile_package_data_access(
+        stale, pda.package_spec_facts(_da_spec(FLAT)), requested_scope="model_only"
+    )
+    assert (result.state, result.codes) == ("cannot_establish", ("projection-invalid",))
 
 
 @pytest.mark.parametrize(

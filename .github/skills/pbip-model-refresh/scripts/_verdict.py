@@ -60,15 +60,15 @@ def _emit_data_verdict(
     results: list[tuple[str, int]],
     verdict: DataVerdict,
 ) -> int:
-    """Print the data/cache lines and the machine-readable verdict; return the process exit code.
+    """Print the cache line and the machine-readable verdict; return the process exit code.
 
+    Callers print the data lines as soon as the check ends, so a failed Save cannot hide them.
     The cache timestamp check is compatibility output only, never a persistence observation.
     `--save-only` earns `SAVE_OK`, never a claim of fresh source data.
     """
     after_stamp = cache.stat().st_mtime if cache and cache.exists() else 0.0
     persisted = cache is not None and after_stamp > before_stamp
 
-    _emit_data_lines(args, results)
     # An external timestamp change is not evidence of an unrequested save by this invocation.
     if args.verify_only:
         print("  cache  : persistence not requested (--verify-only; no refresh or save was run)")

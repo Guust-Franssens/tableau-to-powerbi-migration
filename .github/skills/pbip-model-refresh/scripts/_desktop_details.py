@@ -1,4 +1,4 @@
-"""purpose: click Power BI Desktop's own "Copy details" link in one error dialog and read what it copied.
+"""purpose: read Desktop's Refresh summary or collect its error dialog's "Copy details" text.
 usage:   python _desktop_details.py <pid> <dialog-hwnd>   (run by collect_command as a bounded child)
 internal: true
 internal-reason: Shared launch/refresh failure diagnostics and explicit collection; the native half runs
@@ -29,6 +29,9 @@ from _desktop_observer import observe, process_start, sanitize_title
 COLLECT_TIMEOUT_SECONDS = 30
 DETAILS_HELPER = Path(__file__)
 ERROR_CODE_LABEL = re.compile(r"(?:InnerException\d+\.)?PowerBINonFatalError_ErrorCode:")
+LOAD_ERROR = re.compile(
+    r"[1-9][\d., ]* of the loaded queries contained errors\.|[\d., ]+ rows? loaded\. [1-9][\d., ]* errors?\."
+)
 IE_CLASS = "Internet Explorer_Server"
 COPY_CLASS = "js-copyDetails"
 IID_IHTMLDOCUMENT2 = bytes.fromhex("20c56f621ea4cf11a73100a0c9082637")  # {626FC520-A41E-11CF-A731-00A0C9082637}
@@ -66,6 +69,33 @@ def emit_line(stream: TextIO, line: str) -> None:
     encoding = getattr(stream, "encoding", None) or "utf-8"
     safe_line = line.encode(encoding, errors="backslashreplace").decode(encoding)
     print(safe_line, file=stream, flush=True)
+
+
+def refresh_errors(pid: int, token: str, root: int, timeout: float) -> list[str]:
+    """Read only the English Refresh window under the held frame. No match never proves success."""
+    # The native popup can be untitled. Its UIA Window lives under the main frame, not the popup HWND.
+    script = f"""using namespace System.Windows.Automation
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$frame = [AutomationElement]::FromHandle([IntPtr]{root})
+if ($frame.Current.ProcessId -ne {pid}) {{ exit 1 }}
+$scope = [TreeScope]::Descendants
+$window = $frame.FindFirst($scope, [AndCondition]::new(
+    [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Window),
+    [PropertyCondition]::new([AutomationElement]::NameProperty, 'Refresh')))
+if ($window) {{
+    $text = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text)
+    ConvertTo-Json -Compress -InputObject @($window.FindAll($scope, $text) | ForEach-Object {{ $_.Current.Name }})
+}}"""
+    try:
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+        lines = json.loads(subprocess.check_output(command, stderr=subprocess.PIPE, timeout=timeout) or b"[]")
+        if any(LOAD_ERROR.fullmatch(line) for line in lines) and process_start(pid) == token:
+            return lines
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        pass  # An unreadable popup stays with the ordinary dialog wait and human stop.
+    return []
 
 
 class _Native:

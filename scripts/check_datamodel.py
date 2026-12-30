@@ -799,6 +799,34 @@ def _legacy_xls_findings(
     return findings
 
 
+def _warn_csv_culture(model_dir: Path) -> None:
+    tables = set()
+    for tmdl in sorted((model_dir / "definition" / "tables").glob("*.tmdl")):
+        for block, _, _ in _iter_m_blocks(tmdl):
+            executable = _m_code_without_strings((code := _m_code(block)).replace('#"', ' "'))  # also masks #"names"
+            cultures = {
+                "".join(_call_arguments(code, c.end())[2:3]).strip() for c in _TYPE_CONVERSION_RE.finditer(executable)
+            }
+            if re.search(r"(?<![\w.])Csv\.Document\s*\(", executable) and '"de-DE"' in cultures:
+                tables.add(tmdl.stem)
+    if not tables or len(assets := list((model_dir.parent.parent / "assets").glob("*"))) != 1:
+        return
+    try:
+        from parse_tableau import load_twb_root  # pylint: disable=import-outside-toplevel
+
+        locales = sorted(set(load_twb_root(assets[0])[0].xpath(".//columns/@locale")))
+    except Exception:  # pylint: disable=broad-exception-caught  # a damaged source must never fail the model gate
+        return
+    if locales and all(locale.lower().startswith("en") for locale in locales):
+        log.warning(
+            'CSV_CULTURE_MISMATCH: table(s) %s typed "de-DE" but the Tableau source declares only %s. A quoted '
+            'ddd,ddd value was likely sniffed as a comma decimal, so "512,300" can load as 512.3 with no error. '
+            "Confirm one source value before editing the culture in the working copy; do not rerun the engine.",
+            ", ".join(sorted(tables)),
+            ", ".join(locales),
+        )
+
+
 def check_model(model_dir: Path) -> list[Finding]:
     """Every M expression in one .SemanticModel."""
     return check_model_counted(model_dir)[0]
@@ -897,6 +925,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     advisory_total = 0
     for model in targets:
         m_findings, m_scanned, tmdl_findings, tmdl_scanned = check_datamodel(model)
+        _warn_csv_culture(model)
         m_scanned_total += m_scanned
         tmdl_scanned_total += tmdl_scanned
         if m_scanned == 0:

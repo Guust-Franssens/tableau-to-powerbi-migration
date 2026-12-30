@@ -105,10 +105,9 @@ not substitutes for this final verdict. Applicable folder binding must be curren
 binding `NOT_APPLICABLE` is earned by the inspector. Custom quoted folder parameters use the same
 existing use-based selector as assembly and binding (#616).
 
-The **current issued v2 brief** must match the package's exact unit and topology. Both
+The **current package-generated v3 brief** must match the package's exact unit and topology. Both
 `numeric_obligation = "none"` and `"required"` are accepted Phase-1 metadata; neither value
-establishes a numeric comparison or Phase-2 completion. Valid v1 retains the older producer/S2
-policy behavior but cannot supply this final v2 contract. Missing, legacy, malformed, mismatched
+establishes a numeric comparison or Phase-2 completion. Missing, legacy, malformed, mismatched
 or stale policy never becomes inferred permission.
 
 After construction and the original data proof have succeeded, bind separately, then check:
@@ -118,7 +117,7 @@ After construction and the original data proof have succeeded, bind separately, 
 python scripts\set_data_folder.py --package <absolute-package>
 python scripts\check_reference_readiness.py <package>
 
-# Shared model: construct each unit with its own brief; bind provider before consumer.
+# Explicitly requested shared model: bind provider before consumer.
 python scripts\set_data_folder.py --package <absolute-provider>
 python scripts\set_data_folder.py --package <absolute-consumer> --provider-package <absolute-provider>
 python scripts\check_reference_readiness.py <provider-package> <consumer-package>
@@ -171,8 +170,8 @@ contract: a shell may create or truncate its destination before the checker runs
 Ordinary-only invocations retain reference `READY`/`NOT_APPLICABLE`; mixed invocations check package
 members fully but **never** receive aggregate `START_READY`. Empty input is usage.
 
-**Ceilings are unchanged:** `BOUND` remains `UNVALIDATED`; explicit authorized model-only remains
-`unvalidated/structural_only` and cannot supply a report. Stored `data_validated` is not a new full
+**Ceilings are unchanged:** `BOUND` remains `UNVALIDATED`; `snapshot_ready` remains
+`unvalidated/structural_only` for frozen local review. Stored `data_validated` is not a new full
 model refresh. Reference readiness may remain layout/text grade. Preserve `limitations_encountered`
 and each reference provider's ceiling. No COMPLETE, fidelity PASS, sign-off, deployment, portability,
 transfer approval, anti-rollback history or permanent credential clearance is established.
@@ -205,7 +204,7 @@ interaction is verified. Package `START_READY` does not certify fidelity or comp
 
 **First package dispatch requires current `START_READY` and process exit 0.** A later integrity
 refusal still stands. To resume, the operator must know the original check returned both before
-authoring for this same run, exact package roots, provider/consumer cohort, unit, v2 brief and
+authoring for this same run, exact package roots, provider/consumer cohort, unit, v3 brief and
 original seal. Never infer admission from run status, redacted JSON, a stored flag or a new
 receipt. Unknown or different admission is a human stop.
 
@@ -597,62 +596,35 @@ missing files block. The renderer receives only the walk-produced `Path` with th
 package invocations do not reread evidence manifests or honor external `--reference`/`--oracle`
 overrides. Ordinary bundle handling is unchanged.
 
-**Earned limitations** do not convert a role state; they record why one is `not_applicable`:
-
-- `local_source_no_server_luid` — a genuinely local `.twb`/`.tds`: provenance SHA matches the held
-  bytes, the spec `file_name` names the held asset, and there is no server LUID to agree with;
-- `brief_policy_not_parsed` — the brief is absent, plain Markdown or legacy identity-only
-  frontmatter. No policy is inferred (not even `stop`); a missing brief also retains its blocking
-  role. The producer emits `cannot_establish/projection-invalid`.
-
-`package_unit.py --brief` accepts **exactly one selected unit**; package a batch with one invocation
-and one brief per unit rather than broadcasting one identity. Unit/scope are checked before assembly.
-The complete brief is checked with the existing host-location and credential containment functions,
-and unsafe text is refused without copying, redacting or echoing it. Only the bytes that passed
-validation are copied, preserving the source file and its original line endings.
-
-The **single** brief TOML parser returns a frozen, runtime-only
-`BriefPolicy(requested_scope, fallback_authorization, numeric_obligation=None)`. Existing two-argument
-construction and valid v1 Phase-1 behavior are unchanged. `None` means **UNKNOWN numeric authority**,
-not the explicit string `none`. A v1 policy header has exactly four string keys, with no extras or
-duplicates:
-
-```toml
-+++
-schema = "phase1-start-ready/v1"
-unit = "Exact_Unit"
-scope = "model_only"
-fallback_authorization = "model_only_unvalidated"
-+++
-```
+`local_source_no_server_luid` records why the server LUID is `not_applicable` for a genuinely
+local `.twb`/`.tds`: provenance SHA matches the held bytes, the spec `file_name` names the held
+asset, and there is no server LUID to agree with.
 
 ### Numeric-obligation authority
 
-✅ Schema `phase1-start-ready/v2` extends that same strict contract to **exactly five string keys**:
+`package_unit.py` generates `<package>/migration-brief.md` with exactly four TOML string keys.
+Example output, not a template to supply:
 
 ```toml
 +++
-schema = "phase1-start-ready/v2"
+schema = "phase1-start-ready/v3"
 unit = "Exact_Unit"
 scope = "model_and_report"
-fallback_authorization = "stop"
 numeric_obligation = "none"
 +++
 ```
 
-`numeric_obligation` is exactly `none` or `required`: respectively, an explicit commission without
-numeric comparison, or one that owes it. Neither value is a numeric result or a completion verdict.
-V2 requires the numeric field; v1 cannot acquire it as an extra field. No legacy package is upgraded
-automatically.
+`unit` comes from the engine classification. A datasource is `model_only`; a workbook defaults
+to `model_and_report`, including in a batch. Only explicitly commissioned shared delivery with
+`--provider-package` selects `report_only_shared_model`. Topology checks the request; it does
+not choose delivery. Owned integration of published sources is unsupported (#857).
 
-`unit` must match exactly; `scope` must match the S2 topology (`model_only` for a datasource,
-`model_and_report` for an owned workbook, `report_only_shared_model` for a consumer).
-`fallback_authorization` is exactly `stop` or `model_only_unvalidated`. Unknown keys/schema/enums,
-wrong types and incomplete explicit policy refuse before packaging. Plain/legacy text is not policy.
-The opening and closing lines must be exactly `+++`; LF and CRLF are accepted without changing
-the shipped brief bytes. Prefixes, suffixes, whitespace, missing or additional boundary forms
-return `brief_frontmatter_unparseable`, not inferred policy or a fallback to prose.
-The existing `brief_identity()` wrapper uses this same parser, not a second implementation.
+`numeric_obligation` defaults to `none` at construction. Always disclose `numbers_not_compared`
+when numbers were not compared with Tableau. Only an explicit request warrants
+`--require-numeric-comparison` (`required`); warn that COMPLETE is then unsupported.
+Unknown keys or values, wrong types, duplicate keys or boundaries, empty, prose, identity-only
+and v1/v2 briefs refuse. Preserve working edits, repackage affected units including providers and
+certify afresh: existing receipts pin the old bytes. Never edit the brief or reuse old receipts.
 
 **Current package read:** `package_role_identity.read_current_brief_policy(root)` takes only the
 package root, never a receipt/request scope label, supplied policy object or numeric override. It:
@@ -667,11 +639,8 @@ package root, never a receipt/request scope label, supplied policy object or num
 4. Cross-checks against the manifest's unit/kind and the **current, declared** `migration-spec.json`
    topology, using S2's existing dependency/topology rule, not a folder name or reviewer label.
 
-It returns `(None, policy)` only for a valid current v2 `none` or `required`; otherwise it returns a
-fixed refusal code and no policy. A valid v1 retains its Phase-1 fallback behavior, but this numeric
-reader returns `brief_numeric_obligation_unknown`. Identity-only, legacy and plain prose also have
-UNKNOWN numeric scope; absent, undeclared, malformed, mismatched or stale brief authority refuses.
-**None of those conditions can supply numeric `none`.**
+It returns `(None, policy)` only for a valid current v3 `none` or `required`; otherwise it returns a
+fixed refusal code and no policy. **A missing or invalid brief never supplies numeric `none`.**
 
 The read is deliberately **not** fresh whole-package S1 readiness: it rehashes the immutable brief,
 not unrelated model/report/spec working bytes. Their legitimate edits can stale the packaging
@@ -705,8 +674,7 @@ The public gate stops at **`role_identity` before source, data-access, reference
 | Missing, ambiguous, foreign, blocked, model-less or misbound provider | `FINDINGS / 1` | Existing named provider finding |
 
 **Any established S2 defect outranks a coexisting cannot-establish.** Neither verdict permits
-dispatch. Model-only fallback cannot authorize missing/unestablished P, and an authorized model-only
-provider still cannot serve a report-only consumer.
+dispatch. Missing or unestablished P cannot be bypassed.
 
 **Legacy published consumers must be reacquired/repackaged with current authority.** Reading a
 legacy file does not grant readiness. Do not stamp a guessed LUID or rename a provider to repair it.
@@ -770,37 +738,33 @@ Staged spec generation still uses the pure parser/schema validator in a bounded 
 Incomplete local bytes, unclassifiable source facts or absent policy never default to success.
 
 A published-only consumer inherits only the published assessment of **one exact S2-selected,
-S1/S2-clean direct provider**, supplied through `--provider-package` or published earlier in the
-same invocation. Provider keys, validation and ceiling are preserved. No re-assessment from the
+S1/S2-clean direct provider**, supplied through `--provider-package` for commissioned shared
+delivery. Provider keys, validation and ceiling are preserved. No re-assessment from the
 consumer's root, recursion or published-plus-direct aggregation is allowed. Every consumer row
 must remain a complete scalar `sqlproxy` reference with valid published dependency; malformed,
 mixed or nested direct connections cannot disappear from the denominator.
-`authorized_model_only` comes from the brief's `fallback_authorization = "model_only_unvalidated"`
-and `model_only` scope, remains unvalidated/structural-only, and cannot serve a report consumer.
-An owned workbook is never silently downgraded.
+An owned workbook is never silently downgraded. A datasource's `model_only` scope is not data proof.
 
 `package_unit.py` production/binding, `check_reference_readiness.py` and `check_unit.py` use
 `package_data_access`; `package_role_identity.py` carries its issued source/projection facts.
-`parse_data_access` retains strict parsing of stored legacy states/codes.
+`parse_data_access` refuses retired states and codes, including inherited ones.
 `reconcile_package_data_access` checks only the issued/parsed assessment, canonical source facts,
-brief scope/fallback and exact selected provider. Read-only readers never acquire gate/ledger
+brief scope and exact selected provider. Read-only readers never acquire gate/ledger
 authority, reclassify a source to earn proof, or write a projection. START_READY additionally checks
 current package/reference/binding evidence; it does not refresh the model or strengthen the stored
 state. `BOUND` remains `UNVALIDATED`.
 
 #### Data-access states
 
-The projection schema stays `phase1-data-access/v1`. The producer no longer reads the gate's audit
-trail or probe ledger, so no new package earns `live_data_ok` or a human-authorize code.
+The projection schema stays `phase1-data-access/v1`. Legacy `live_data_ok` and
+`authorized_model_only` do not qualify; repackage and certify afresh.
 
 | state | validation / ceiling | codes | meaning |
 |---|---|---|---|
 | `local_import_ready` | `validated` / `data_validated` | `all-flat-file`, `package-self-contained` | all sources are local and shipped |
 | `snapshot_ready` | `unvalidated` / `structural_only` | `embedded-snapshot` | one owned Hyper-only workbook, one attributable CSV; frozen local review only, no provider inheritance or upstream refresh proof |
 | `live_unproven` | `unvalidated` / `data_validated` | `live-unproven` | live direct source, local bytes complete; START_READY, but no data proof yet |
-| `authorized_model_only` | `unvalidated` / `structural_only` | `brief-model-only` (legacy: plus `human-authorize`) | brief `fallback_authorization = "model_only_unvalidated"` with `model_only` scope |
 | `provider_inherited` | the provider's | `provider-exact` | consumer of one exact provider, including a `live_unproven` provider |
-| `live_data_ok` | `validated` / `data_validated` | `probe-data-ok`, `probe-cleared` | **legacy only**: stored documents still parse and reconcile |
 | `blocked` / `cannot_establish` | `not_established` / `none` | refusal code | not dispatchable |
 
 ⚠️ `live_unproven` is never validated by itself. `check_unit.py` grants `current-source-data` PASS

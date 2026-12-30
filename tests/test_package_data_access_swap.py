@@ -1010,8 +1010,6 @@ def _construction_run(bundle: Path, out: Path, options: dict, report: Path) -> t
             str(options["oracle_dir"]),
             "--assets",
             str(options["assets_dir"]),
-            "--brief",
-            str(options["brief"]),
             "--json",
             str(report),
             "--quiet",

@@ -79,11 +79,8 @@ with its Desktop, bridge and client-library prerequisites; do not create a secon
   same-run PASS `data-evidence` row: full refresh, persisted, and named canaries that returned rows.
   Independent `@pbi-migration-validator` shipped-artifact fidelity sign-off remains mandatory;
   data proof alone is not a Tableau match or COMPLETE.
-- **Model-only work** is allowed only when the brief says `fallback_authorization: model_only_unvalidated`.
-  The result stays unvalidated and cannot serve a report as validated data.
+- **Never downgrade a live source to model-only.** A requested datasource model still owes
+  real-data proof. Stop dependent work until the source is verified.
 
-## Old run trees
-
-Historical write-deny remnants are handled only by the
-[disarm recovery instructions](../../../docs/operator-runbook.md#414-an-old-run-folder-refuses-writes-after-the-credential-gate-was-retired).
-Old markers and audit logs confer no current authority.
+If a run folder refuses writes, follow [runbook §4.14](../../../docs/operator-runbook.md#414-an-old-run-folder-refuses-writes-after-the-credential-gate-was-retired).
+Markers and audit logs do not prove live access.

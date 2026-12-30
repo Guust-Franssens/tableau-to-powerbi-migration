@@ -12,6 +12,7 @@ evidence grade, data-success judgment or COMPLETE authority. Contract: docs/refe
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sys
@@ -115,6 +116,8 @@ SOURCE_EXTENSIONS: dict[str, tuple[str, ...]] = {
 
 # Exact role names, never discovery.
 BRIEF_NAME = "migration-brief.md"
+BRIEF_SCHEMA = "phase1-start-ready/v3"
+REPACKAGE_GUIDANCE = "Repackage with the current toolkit and obtain fresh certification; do not edit the package."
 SPEC_NAME = "migration-spec.json"
 PROVENANCE_NAME = "source-provenance.json"
 DATA_ACCESS_NAME = "data-access.json"
@@ -128,8 +131,6 @@ TOPOLOGY_SCOPE = {
 
 # Limitations explain earned N/A; they never convert a blocking state.
 LIMITATION_LOCAL_SOURCE = "local_source_no_server_luid"
-#: Plain/legacy/missing briefs establish no typed policy. Markdown never authorizes a fallback.
-LIMITATION_BRIEF_POLICY_UNPARSED = "brief_policy_not_parsed"
 
 # Public codes contain no customer/host/exception text. Role paths are package-relative.
 CODE_NOT_A_PACKAGE = "package_boundary_not_declared"
@@ -169,7 +170,7 @@ CODE_BRIEF_UNIT = "brief_unit_mismatch"
 CODE_BRIEF_SCOPE = "brief_scope_mismatch"
 CODE_BRIEF_UNSAFE = "brief_contains_unsafe_text"
 CODE_BRIEF_POLICY = "brief_policy_invalid"
-CODE_BRIEF_NUMERIC_UNKNOWN = "brief_numeric_obligation_unknown"
+CODE_BRIEF_REPACKAGE = "brief_repackage_required"
 CODE_DEPENDENCY_IDENTITY = "published_dependency_identity_missing"
 CODE_DEPENDENCY_INVALID = "published_dependency_invalid"
 CODE_AUTHORITY_MISSING = "published_dependency_authority_missing"
@@ -195,8 +196,7 @@ class BriefPolicy:
     """The exact brief's explicit policy, not an inferred scope or an earned data-access verdict."""
 
     requested_scope: str
-    fallback_authorization: str
-    numeric_obligation: Literal["none", "required"] | None = None
+    numeric_obligation: Literal["none", "required"]
 
 
 @dataclass(frozen=True)
@@ -528,9 +528,7 @@ def _handoff_authority_state(result: Phase1RoleIdentityResult) -> tuple:
             )
             for row in result.dependencies
         ),
-        (policy.requested_scope, policy.fallback_authorization, policy.numeric_obligation)
-        if policy is not None
-        else None,
+        (policy.requested_scope, policy.numeric_obligation) if policy is not None else None,
         snapshot.declared,
         (snapshot.spec.relative_path, snapshot.spec.sha256, snapshot.spec.root_identity),
     )
@@ -788,12 +786,6 @@ def _spec_dependencies(spec: Any) -> tuple[DeclaredDependency, ...]:
     return tuple(found)
 
 
-def workbook_brief_scope(spec: Any) -> str | None:
-    """The brief scope a workbook spec implies, or None when a published row is invalid."""
-    dependencies = _spec_dependencies(spec)
-    return None if any(row.code for row in dependencies) else TOPOLOGY_SCOPE[_topology(KIND_WORKBOOK, dependencies)]
-
-
 def _role(role: str, state: str, cardinality: str, paths: Iterable[str] = (), code: str | None = None) -> RoleResult:
     return RoleResult(role=role, state=state, cardinality=cardinality, paths=tuple(sorted(paths)), code=code)
 
@@ -1013,12 +1005,17 @@ def _handover_role(facts: _Facts) -> RoleResult:
     return result
 
 
+def render_brief(unit: str, scope: str, numeric_obligation: str) -> bytes:
+    """Render the packager's deterministic policy as UTF-8 bytes, independent of host newlines."""
+    policy = {"schema": BRIEF_SCHEMA, "unit": unit, "scope": scope, "numeric_obligation": numeric_obligation}
+    body = "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in policy.items())
+    return f"+++\n{body}+++\n".encode("utf-8")
+
+
 def parse_brief_policy(  # pylint: disable=too-many-return-statements
     text: str, unit: str, scope: str
 ) -> tuple[str | None, BriefPolicy | None]:
-    """Strict TOML: v1's four policy fields, v2's five, or truthful legacy identity-only non-policy.
-    Invalid policy never becomes prose; v1 has no numeric authority.
-    """
+    """Accept only the generated v3 policy for this exact unit and topology."""
     env = tableau_env.resolve_env(_ENV_PATH)
     scrub = tableau_env.env_redactor(env, *(env.get(key, "") for key in sorted(tableau_env.DATASOURCE_CREDENTIAL_KEYS)))
     if discloses_host_location(text) or scrub(text) != text:
@@ -1026,44 +1023,23 @@ def parse_brief_policy(  # pylint: disable=too-many-return-statements
     lines = text.replace("\r\n", "\n").split("\n")
     first = next((line for line in lines if line.strip()), "")
     if "+++" not in first:
-        return None, None
+        return CODE_BRIEF_REPACKAGE, None
     closing = next((index for index in range(1, len(lines)) if lines[index] == "+++"), None)
-    if lines[0] != "+++" or closing is None or any("+++" in line for line in lines[closing + 1 :]):
+    if lines[0] != "+++" or closing is None or any(line.strip() for line in lines[closing + 1 :]):
         return CODE_BRIEF_FRONTMATTER, None
     try:
         front = tomllib.loads("\n".join(lines[1:closing]))
     except (tomllib.TOMLDecodeError, ValueError):
         return CODE_BRIEF_FRONTMATTER, None
-    if front.get("unit") != unit:
+    if front.get("schema") != BRIEF_SCHEMA or set(front) != {"schema", "unit", "scope", "numeric_obligation"}:
+        return CODE_BRIEF_REPACKAGE, None
+    if front["unit"] != unit:
         return CODE_BRIEF_UNIT, None
-    supplied_scope = front.get("scope")
-    if supplied_scope is not None and supplied_scope != scope:
+    if front["scope"] != scope or scope not in TOPOLOGY_SCOPE.values():
         return CODE_BRIEF_SCOPE, None
-    numeric_schema = front.get("schema") == "phase1-start-ready/v2"
-    allowed = {"schema", "unit", "scope", "fallback_authorization"}
-    if numeric_schema:
-        allowed.add("numeric_obligation")
-    if (
-        set(front) - allowed
-        or any(not isinstance(value, str) for value in front.values())
-        or ("schema" in front and front["schema"] not in ("phase1-start-ready/v1", "phase1-start-ready/v2"))
-    ):
+    if front["numeric_obligation"] not in ("none", "required"):
         return CODE_BRIEF_POLICY, None
-    if not numeric_schema and "fallback_authorization" not in front:
-        return None, None
-    if (
-        set(front) != allowed
-        or front["fallback_authorization"] not in ("stop", "model_only_unvalidated")
-        or (numeric_schema and front["numeric_obligation"] not in ("none", "required"))
-    ):
-        return CODE_BRIEF_POLICY, None
-    return None, BriefPolicy(supplied_scope, front["fallback_authorization"], front.get("numeric_obligation"))
-
-
-def brief_identity(text: str, unit: str, scope: str) -> tuple[str | None, bool]:
-    """Compatibility handoff: identity/policy refusal and whether policy remains unparsed."""
-    code, policy = parse_brief_policy(text, unit, scope)
-    return code, code is None and policy is None
+    return None, BriefPolicy(scope, front["numeric_obligation"])
 
 
 def _current_brief_role_path(artifacts: Any, walked: Mapping[str, Path], role_name: str, canonical_name: str) -> Path:
@@ -1126,33 +1102,28 @@ def read_current_brief_policy(  # pylint: disable=too-many-return-statements
         if hashlib.sha256(raw).hexdigest() != digests[BRIEF_NAME]:
             return pfs.CODE_DIGEST_MISMATCH, None
         unit, scope = _current_brief_context(manifest, walked)
-        code, policy = parse_brief_policy(raw.decode("utf-8"), unit, scope)
+        return parse_brief_policy(raw.decode("utf-8"), unit, scope)
     except _IdentityError as exc:
         return str(exc), None
     except (OSError, ValueError):
         return CODE_ROLE_NOT_VERIFIED, None
-    if code is not None:
-        return code, None
-    if policy is None or policy.numeric_obligation is None:
-        return CODE_BRIEF_NUMERIC_UNKNOWN, None
-    return None, policy
 
 
-def _brief_role(facts: _Facts, topology: str) -> tuple[RoleResult, list[str]]:
+def _brief_role(facts: _Facts, topology: str) -> RoleResult:
     """The declared brief's bytes must be safe to ship and identify this unit and topology."""
     declared = _declared_string(facts.artifacts, "migration_brief")
     candidates = [BRIEF_NAME] if BRIEF_NAME in facts.digests else []
     result = _declared_role(ROLE_MIGRATION_BRIEF, "1 file", declared, candidates, facts.digests)
     if result.blocks:
-        return result, [LIMITATION_BRIEF_POLICY_UNPARSED]
+        return result
     text = facts.text(declared)
     if text is None:
-        return _role(ROLE_MIGRATION_BRIEF, STATE_MISMATCH, "1 file", [BRIEF_NAME], CODE_ROLE_NOT_VERIFIED), []
+        return _role(ROLE_MIGRATION_BRIEF, STATE_MISMATCH, "1 file", [BRIEF_NAME], CODE_ROLE_NOT_VERIFIED)
     code, policy = parse_brief_policy(text, facts.unit, TOPOLOGY_SCOPE[topology])
-    if code is not None:
-        return _role(ROLE_MIGRATION_BRIEF, STATE_MISMATCH, "1 file", [BRIEF_NAME], code), []
+    if code is not None or policy is None:
+        return _role(ROLE_MIGRATION_BRIEF, STATE_MISMATCH, "1 file", [BRIEF_NAME], code or CODE_BRIEF_REPACKAGE)
     facts.brief_policy = policy
-    return result, [LIMITATION_BRIEF_POLICY_UNPARSED] if policy is None else []
+    return result
 
 
 def _evidence_role(  # pylint: disable=too-many-return-statements
@@ -1623,17 +1594,15 @@ def _assess_roles(facts: _Facts) -> None:
             facts.digests,
         ),
     ]
-    brief_role, limitations = _brief_role(facts, topology)
-    roles.append(brief_role)
+    roles.append(_brief_role(facts, topology))
     fabric_roles, required = _required_fabric(facts, topology)
     roles.extend(fabric_roles)
     roles.append(_receipt_role(facts, required))
     roles.extend(_evidence_and_handover_roles(facts, topology))
-    limitations.extend(
+    facts.limitations = [
         role.code for role in roles if role.state == STATE_NOT_APPLICABLE and role.code == LIMITATION_LOCAL_SOURCE
-    )
+    ]
     facts.roles = roles
-    facts.limitations = limitations
     if topology != TOPOLOGY_PUBLISHED_CONSUMER and any(
         row.role == ROLE_FABRIC_REPORT and row.state == STATE_RESOLVED for row in roles
     ):
