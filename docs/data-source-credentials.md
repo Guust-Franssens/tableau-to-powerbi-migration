@@ -19,9 +19,8 @@ missing, and what to do. It is grounded in a first-hand Databricks test (2026-07
    use the existing procedure, and stop for a human on an actual credential/dialog refusal.
    - **Local (Desktop, the iterative loop):** follow the
      [`live-source-reachability`](../.github/skills/live-source-reachability/SKILL.md) skill before builders
-     start. It delegates to `pbip-model-refresh`'s existing automatic-source procedure: shipped working
-     artifact, trusted engine-emission identities, `--automatic-source-scope` and named live canaries.
-     Any sign-in or other dialog stops the run; a human resolves it before a new qualified attempt.
+     start: `t2p refresh` on the shipped working artifact with named live canaries.
+     Any sign-in or other dialog stops the run; a human resolves it before a new attempt.
      A structural refusal is not proof of missing credentials. For a quick read-only check of an
      already loaded model, use
      `python .github/skills/pbip-model-refresh/scripts/probe_desktop_query.py --pid <pid> --canaries <live-tables>`
@@ -213,16 +212,13 @@ missing credentials nor source reachability.
 3. **Local:** before builders start, follow the canonical
    [`live-source-reachability` run order](../.github/skills/live-source-reachability/SKILL.md#run-order),
    including static checks and the shipped working artifact. It delegates refresh to
-   [`pbip-model-refresh`'s automatic-source procedure](../.github/skills/pbip-model-refresh/SKILL.md#automatic-callers---automatic-source-scope-780),
-   not an alternate probe/refresh route. Agent-directed refresh requires `--automatic-source-scope`
-   with independent trusted engine-emission identities, never identities derived from the current
-   model. No producer is bundled; unavailable trusted input is a stop, not permission to fabricate
-   it or drop qualification. Any credential or other dialog ends the attempt: ask the human once,
+   [`pbip-model-refresh`](../.github/skills/pbip-model-refresh/SKILL.md#one-step-open-refresh-save-close-863),
+   not an alternate probe/refresh route. Any credential or other dialog ends the attempt: ask the human once,
    never acquire/type/store credentials or click through prompts, and wait for human resolution.
    Structural refusal is not proof of missing credentials. `READY` is only a bounded observation.
    These stops are existing refresh CLI behaviour plus human instruction, not ACL/hook enforcement.
    An unnamed read earns at most `TABLE_OK`; even positive named-canary reads alone do not prove a
-   fresh persisted refresh. Keep the qualified refresh's output and named positive live canaries.
+   fresh persisted refresh. Keep the refresh output and named positive live canaries.
 4. **Cloud (only when separately authorized to publish):** the service check (`--model`, as above)
    is separate. Local proof establishes neither service credentials nor service refresh success.
    On `ModelRefreshFailed_CredentialsNotSpecified`, stop for the human to configure/bind credentials

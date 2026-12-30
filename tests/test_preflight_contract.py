@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -909,6 +910,88 @@ def test_the_desktop_pin_is_never_a_blocker() -> None:
         f"Add-Check '{DESKTOP_PIN_CHECK}' $pinVerdict.Tier $pinVerdict.Ok $pinVerdict.Detail $pinVerdict.Hint\n"
         in _preflight_source()
     ), "the pin check must not carry a doctor id"
+
+
+@pytest.mark.skipif(_PS is None, reason="no PowerShell on PATH")
+def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp_path: Path) -> None:
+    """Each known value moves to its target; anything unexpected leaves that entry alone and warns."""
+    nq, pl = "DisableNativeDbQueries", "GlobalPrivacyLevel"
+    wanted = "[ordered]@{ DisableNativeDbQueries = 'l1', 'l0'; GlobalPrivacyLevel = 'l0', 'l1', 'l2' }"
+
+    def settings(*entries: tuple[str, str] | str) -> bytes:
+        body = "".join(e if isinstance(e, str) else f'<Entry Type="{e[0]}" Value="{e[1]}" />' for e in entries)
+        return f'\ufeff<?xml version="1.0"?><UISettingsConfig><Entries>{body}</Entries></UISettingsConfig>'.encode()
+
+    others = {"[Content_Types].xml": b"<Types/>", "Credentials/Credentials.bin": bytes(range(256)) * 9}
+    reversed_nq = f'<Entry Value="l0" Type="{nq}" />'
+    cases = {  # name: (entries, outcome per type, entries after; None = file unchanged)
+        "kept": ([(nq, "l1"), (pl, "l0")], ["kept", "kept"], None),
+        "both": ([(nq, "l0"), (pl, "l2")], ["set", "set"], [(nq, "l1"), (pl, "l0")]),
+        "privacy-missing": ([(nq, "l0")], ["set", None], [(nq, "l1")]),
+        "duplicate": ([(nq, "l0"), (nq, "l0"), (pl, "l1")], [None, "set"], [(nq, "l0"), (nq, "l0"), (pl, "l0")]),
+        "other-shape": ([(nq, "l0"), reversed_nq, (pl, "l0")], [None, "kept"], None),
+        "unknown": ([(nq, "l1"), (pl, "l7")], ["kept", None], None),
+        "no-settings": (None, [None, None], None),
+        "torn": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # the temp copy differs after the copy
+        "race": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # Desktop rewrites the zip after the copy
+        "garbled": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # the temp copy is not a zip: the write fails
+        "held": ([(nq, "l0"), (pl, "l2")], ["set", "set"], [(nq, "l1"), (pl, "l0")]),  # held at the first replace
+        # Desktop writes during the retry wait; Linux renames past the hold, so no wait happens there.
+        "held-write": (
+            [(nq, "l0"), (pl, "l2")],
+            *([[None, None], None] if os.name == "nt" else [["set", "set"], [(nq, "l1"), (pl, "l0")]]),
+        ),
+    }
+    for name, (entries, _, _) in cases.items():
+        with zipfile.ZipFile(tmp_path / name, "w") as archive:
+            if entries is not None:
+                archive.writestr("UserInterface/Settings.xml", settings(*entries))
+            for other, data in others.items():
+                archive.writestr(other, data)
+    with zipfile.ZipFile(tmp_path / "concurrent", "w") as archive:
+        archive.writestr("UserInterface/Settings.xml", settings((nq, "l0"), (pl, "l2")))
+        archive.writestr("Credentials/Credentials.bin", b"written by Desktop meanwhile")
+    (tmp_path / "broken").write_bytes(b"not a zip")
+    names = [*cases, "broken", "absent"]
+    before = {name: (tmp_path / name).read_bytes() for name in [*names, "concurrent"] if (tmp_path / name).exists()}
+    actual = _ps_json(
+        "Read-ZipEntries,Set-DesktopSettings",
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        "function Copy-Item {\n"
+        "    Microsoft.PowerShell.Management\\Copy-Item @args\n"
+        "    $concurrent = [IO.File]::ReadAllBytes((Join-Path (Split-Path $args[1]) 'concurrent'))\n"
+        "    $target = @{ race = $args[1]; torn = $args[3]; garbled = $args[3] }[(Split-Path -Leaf $args[1])]\n"
+        "    if ($target -like '*garbled*') { $concurrent = [byte[]](1, 2, 3) }\n"
+        "    if ($target) { [IO.File]::WriteAllBytes($target, $concurrent) }\n"
+        "    if ((Split-Path -Leaf $args[1]) -like 'held*') { $global:held = [IO.File]::Open($args[1], 'Open', 'Read', 'Read'); $global:zip = $args[1] }\n"
+        "}\n"
+        "function Start-Sleep {  # the scanner lets go of 'held*'\n"
+        "    if ($global:held) { $global:held.Dispose(); $global:held = $null } else { Microsoft.PowerShell.Utility\\Start-Sleep @args }\n"
+        "    if ($global:zip -like '*held-write') { [IO.File]::WriteAllBytes($global:zip, [IO.File]::ReadAllBytes((Join-Path (Split-Path $global:zip) 'concurrent'))); $global:zip = $null }\n"
+        "}\n"
+        f"$out = @($inputData | ForEach-Object {{ Set-DesktopSettings $_ ({wanted}) }})\n"
+        "Emit (ConvertTo-Json -Compress -InputObject $out)\n",
+        [str(tmp_path / name) for name in names],
+    )
+
+    assert [[row[nq], row[pl]] for row in actual] == [outcome for _, outcome, _ in cases.values()] + [[None, None]] * 2
+    for name, (_, _, after) in cases.items():
+        if after is None:
+            assert (tmp_path / name).read_bytes() == before["concurrent" if name in ("race", "held-write") else name], (
+                name
+            )
+            continue
+        with zipfile.ZipFile(tmp_path / name) as archive:
+            assert archive.namelist() == ["UserInterface/Settings.xml", *others]
+            assert archive.read("UserInterface/Settings.xml") == settings(*after), name
+            assert {other: archive.read(other) for other in others} == others
+    assert (tmp_path / "broken").read_bytes() == before["broken"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(before)
+    source = _preflight_source()
+    store = "Set-DesktopSettings (Join-Path $HOME 'Microsoft\\Power BI Desktop Store App\\User.zip')"
+    assert f"if (-not $DoctorDiagnostics) {{\n    $desktopOptions = {store} `\n        ({wanted})\n" in source
+    assert "if ($desktopOptions[$row[0]] -eq 'set') { Add-Check $row[1] 'recommended' $true $row[2] }" in source
+    assert "elseif ($desktopOptions[$row[0]] -ne 'kept') { Add-Check $row[1] 'recommended' $false" in source
 
 
 @pytest.mark.skipif(
@@ -1958,8 +2041,10 @@ def test_doctor_actual_windows_child(tmp_path: Path, mode: str, ids: set) -> Non
     assert direct.returncode == child.returncode
     assert direct.stdout.count("[MISS]") == detail["critical_missing"]
     assert direct.stdout.startswith("Copilot home: ") and "== CRITICAL ==" in direct.stdout
-    assert ("3 recommended warning(s)" in direct.stdout) == (mode == "blocked")
-    assert ("1 recommended warning(s)" in direct.stdout) == (mode == "missing")
+    # Direct mode adds two WARNs that doctor mode skips: the synthetic profile has no Store User.zip.
+    assert "[WARN] Native-query approval" in direct.stdout and "[WARN] Privacy levels" in direct.stdout
+    assert "Native-query" not in child.stdout and "Privacy levels" not in child.stdout
+    assert re.search(rf"\b{detail['recommended_warnings'] + 2} recommended warning\(s\)", direct.stdout)
     assert [call[0] for call in direct_calls] == [call[0] for call in calls], "plain checks run once in both modes"
 
 

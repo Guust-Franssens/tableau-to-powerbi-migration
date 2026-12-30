@@ -383,6 +383,8 @@ def test_every_committed_state_holds_its_verdict(state: str, expected_exit: int)
     """Each committed state is inspectable by hand and pinned by exit code."""
     result = _cli(FIXTURE_DIR / state)
     assert result.returncode == expected_exit, result.stdout + result.stderr
+    if expected_exit == ccf.EXIT_DOWNGRADED:
+        assert "with `t2p refresh`; a sign-in dialog needs a human." in result.stdout
 
 
 def test_a_legitimate_flat_file_is_not_flagged_beside_a_measured_live_source() -> None:

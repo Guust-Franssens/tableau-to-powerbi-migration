@@ -25,7 +25,6 @@ import pytest
 
 import _desktop_actions as actions
 import _desktop_details as details
-import _source_scope as scope
 import _verdict
 import open_desktop
 import probe_desktop_query as query_probe
@@ -819,12 +818,6 @@ class _Command:  # pylint: disable=invalid-name,too-few-public-methods
             return _Reader([row[:2] for row in self.connection.tables])
         if "TMSCHEMA_PARTITIONS" in self.CommandText:
             return _Reader(self.connection.partitions)
-        if "TMSCHEMA_EXPRESSIONS" in self.CommandText and isinstance(self.connection.expressions, Exception):
-            raise self.connection.expressions
-        if "TMSCHEMA_EXPRESSIONS" in self.CommandText:
-            return _Reader(list(self.connection.expressions.items()))
-        if "TMSCHEMA_REFRESH_POLICIES" in self.CommandText:
-            return _Reader(self.connection.policies)
         raise AssertionError(f"unexpected metadata query: {self.CommandText}")
 
 
@@ -838,8 +831,6 @@ class _Connection:  # pylint: disable=invalid-name,too-few-public-methods
         self.tables = tables
         self.partitions = partitions
         self.default_mode = default_mode
-        self.expressions: dict[str, str] | Exception = {}
-        self.policies: list[tuple[object, ...]] = []
         self.Database = "00000000-0000-0000-0000-000000000001"
 
     def CreateCommand(self) -> _Command:
@@ -854,9 +845,8 @@ def _partition(  # pylint: disable=too-many-arguments
     kind: int = 4,
     mode: object = 0,
     refreshed: object = BASELINE,
-    query: object = "let Source = Csv.Document(...) in Source",
 ) -> tuple[object, ...]:
-    return (partition_id, table_id, state, kind, mode, refreshed, query)
+    return (partition_id, table_id, state, kind, mode, refreshed)
 
 
 def _snapshot(
@@ -1929,21 +1919,21 @@ MAIN
 
 
 @pytest.mark.parametrize(
-    ("table_mode", "partition_mode", "kind", "refreshed", "query"),
+    ("table_mode", "partition_mode", "kind", "refreshed"),
     [
-        (0, 99, 4, BASELINE, "Source"),
-        (0, 5, 4, BASELINE, "Source"),
-        (0, 0, 1, BASELINE, "Source"),
-        (0, 0, 4, None, "Source"),
-        (0, 0, 4, datetime(2026, 10, 28, 12, 0), "Source"),
+        (0, 99, 4, BASELINE),
+        (0, 5, 4, BASELINE),
+        (0, 0, 1, BASELINE),
+        (0, 0, 4, None),
+        (0, 0, 4, datetime(2026, 10, 28, 12, 0)),
     ],
 )
 def test_snapshot_refuses_unresolved_or_unsupported_source_metadata(
-    table_mode: object, partition_mode: object, kind: int, refreshed: object, query: object
+    table_mode: object, partition_mode: object, kind: int, refreshed: object
 ) -> None:
     connection = _Connection(
         tables=[(10, "Orders", table_mode)],
-        partitions=[_partition(kind=kind, mode=partition_mode, refreshed=refreshed, query=query)],
+        partitions=[_partition(kind=kind, mode=partition_mode, refreshed=refreshed)],
     )
 
     with pytest.raises(DesktopActionError):
@@ -2169,15 +2159,7 @@ def test_expired_action_deadline_refuses_before_starting_a_child(monkeypatch: py
     [
         (["--save-only", "--canaries", "Orders", "--no-save"], "--save-only cannot be combined with --no-save"),
         (["--save-only", "--canaries", "Orders", "--verify-only"], "--save-only cannot be combined with --verify-only"),
-        (
-            ["--save-only", "--canaries", "Orders", "--automatic-source-scope", "x.json"],
-            "--save-only cannot be combined with --automatic-source-scope",
-        ),
         (["--save-only"], "--save-only requires --canaries"),
-        (
-            ["--verify-only", "--automatic-source-scope", "x.json", "--canaries", "Orders"],
-            "--verify-only cannot be combined with --automatic-source-scope",
-        ),
     ],
 )
 def test_incompatible_arguments_refuse_before_any_desktop_contact(
@@ -2879,258 +2861,6 @@ def test_api_refusals_map_onto_the_observation_vocabulary(
     assert calls == ([] if stop == "dialog" else ["Refresh" if api == "refresh" else "Save"])
 
 
-# --- #780 automatic source scope -----------------------------------------------------------------
-
-_PARAM = '"{}" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]'
-_SQL_M = (
-    'let\n    Source = Sql.Database(#"Server", #"Database"),\n'
-    '    dbo_Orders = Source{[Schema="dbo",Item="Orders"]}[Data]\nin\n    dbo_Orders'
-)
-_SNOW_M = (
-    'let Source = Snowflake.Databases(#"SfServer", #"SfWarehouse"), Db = Source{[Name="DB",Kind="Database"]}[Data], '
-    'Sch = Db{[Name="PUB",Kind="Schema"]}[Data], T = Sch{[Name="FLIGHTS",Kind="Table"]}[Data] in T'
-)
-_DBX_M = (
-    'let Source = Databricks.Catalogs("host.example", "/sql/1.0/warehouses/x"), '
-    'C = Source{[Name="cat",Kind="Database"]}[Data], S = C{[Name="sch",Kind="Schema"]}[Data], '
-    'T = S{[Name="trips",Kind="Table"]}[Data] in T'
-)
-_VALUES = ("srv.example", "Sales", "acct.example", "COMPUTE_WH", "host.example", "/sql/1.0/warehouses/x")
-
-
-def _expressions() -> dict[str, str]:
-    names = ("Server", "Database", "SfServer", "SfWarehouse")
-    return {name: _PARAM.format(value) for name, value in zip(names, _VALUES)}
-
-
-def _sources() -> list[dict[str, object]]:
-    return [
-        {"table": "Orders", "connector": "Sql.Database", "server": "srv.example", "database": "Sales",
-         "navigation": [{"Schema": "dbo", "Item": "Orders"}]},
-        {"table": "Flights", "connector": "Snowflake.Databases", "server": "acct.example", "warehouse": "COMPUTE_WH",
-         "navigation": [{"Name": "DB", "Kind": "Database"}, {"Name": "PUB", "Kind": "Schema"},
-                        {"Name": "FLIGHTS", "Kind": "Table"}]},
-        {"table": "Trips", "connector": "Databricks.Catalogs", "server": "host.example",
-         "http_path": "/sql/1.0/warehouses/x",
-         "navigation": [{"Name": "cat", "Kind": "Database"}, {"Name": "sch", "Kind": "Schema"},
-                        {"Name": "trips", "Kind": "Table"}]},
-    ]  # fmt: skip
-
-
-def _scope_route(  # pylint: disable=too-many-arguments
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    *,
-    queries: dict[str, object] | None = None,
-    sources: object = None,
-    expressions: dict[str, str] | Exception | None = None,
-    policies: list[tuple[object, ...]] | None = None,
-    canaries: tuple[str, ...] = ("Orders",),
-    raw: str | None = None,
-):
-    """Wire the UI route over a fake live model; a None query is a calculated partition."""
-    context, args, calls = _wire_ui_route(monkeypatch)
-    queries = {"Orders": _SQL_M, "Flights": _SNOW_M, "Trips": _DBX_M, "Calc": None} if queries is None else queries
-    tables = [(10 + index, name, 0) for index, name in enumerate(queries)]
-    partitions = [
-        _partition(59 + index, table_id=10 + index, kind=2 if query is None else query[0], query=query[1])
-        if isinstance(query, tuple)
-        else _partition(59 + index, table_id=10 + index, kind=2 if query is None else 4, query=query)
-        for index, query in enumerate(queries.values())
-    ]
-    connection = _Connection(tables, partitions)
-    connection.expressions = _expressions() if expressions is None else expressions
-    connection.policies = policies or []
-    monkeypatch.setattr(actions, "bound_call", lambda _bound, read, **_kwargs: read(connection))
-    path = tmp_path / "expected-sources.json"
-    document = {"version": 1, "sources": _sources() if sources is None else sources}
-    path.write_text(json.dumps(document) if raw is None else raw, encoding="utf-8")
-    args.automatic_source_scope = str(path)
-    args.canaries = list(canaries)
-    return context, args, calls
-
-
-def _refusal(context, args, calls, capsys: pytest.CaptureFixture[str]) -> str:
-    assert refresh_pbip_model._ui_refresh_locked(context, Path("missing-cache.abf"), args) == 2
-    assert calls == [], "no Refresh, canary read or Save may run after a scope refusal"
-    out = capsys.readouterr().out
-    assert "REFRESH: UI_PREFLIGHT_REFUSED (DesktopActionError: automatic source scope: " in out
-    assert not [value for value in _VALUES if value in out], "refusal text must not carry source values"
-    return out
-
-
-@pytest.mark.parametrize(
-    "m_text,identity",
-    [
-        ('let Source = Oracle.Database(#"Server", [HierarchicalNavigation=false]), '
-         'S = Source{[Schema="HR"]}[Data], T = S{[Name="EMP"]}[Data] in T',
-         {"connector": "Oracle.Database", "server": 'srv"x', "navigation": [{"Schema": "HR"}, {"Name": "EMP"}]}),
-    ],
-)  # fmt: skip
-def test_scope_resolves_exact_engine_connector_identities(m_text: str, identity: dict[str, object]) -> None:
-    expressions = _expressions() | {"Server": _PARAM.format('srv""x')}
-
-    assert scope.resolve_partition_identity(m_text, expressions) == identity
-
-
-@pytest.mark.parametrize(
-    "m_text",
-    [
-        'let Source = Sql.Database("s", "d", [Query="SELECT 1"]), T = Source{[Item="t"]}[Data] in T',
-        'let Source = try Sql.Database("s", "d") otherwise null, T = Source{[Item="t"]}[Data] in T',
-        'let Source = Sql.Database("s", "d"), T = Source{[Item="t"]}[Data], U = T{[Item="u"]}[Data] in U'.replace(
-            "in U", ', V = U{[Item="v"]}[Data], W = V{[Item="w"]}[Data] in W'
-        ),
-        'let Source = Sql.Database(Missing, "d"), T = Source{[Item="t"]}[Data] in T',
-        'let Source = Sql.Database(Code, "d"), T = Source{[Item="t"]}[Data] in T',
-        'let Source = Sql.Database("s", "d"), T = Source{[Item="t"]}[Data] in Source',
-        'let Source = Sql.Database("s", "d"), T = Source{[Schema="dbo",Item="Orders"]}[Data] in T{[Item="Secret"]}[Data]',
-        'let Source = Oracle.Database("s", [HierarchicalNavigation=true]), T = Source{[Name="t"]}[Data] in T',
-        'let Source = Sql.Database("s", "d"), T = Source{[Item="t"]}[Data], T = T{[Item="u"]}[Data] in T',
-    ],
-)
-def test_scope_refuses_everything_outside_the_connector_template(m_text: str) -> None:
-    expressions = _expressions() | {"Code": 'Sql.Database("s", "d")', "T": '"a binding shadows this"'}
-
-    with pytest.raises(scope.SourceScopeError):
-        scope.resolve_partition_identity(m_text, expressions)
-
-
-@pytest.mark.parametrize("m_text", ['#"a#(tab)b"'])
-def test_scope_tokenizer_refuses_operators_and_unknown_punctuation(m_text: str) -> None:
-    with pytest.raises(scope.SourceScopeError, match="unsupported M token"):
-        scope.tokenize(m_text)
-
-
-@pytest.mark.parametrize(
-    "expression",
-    ['"a" "b"', '"a" meta [X=Code]', '"a" meta [X="y", X="z"]'],
-)
-def test_scope_parameter_is_exactly_one_literal_with_an_optional_literal_meta(expression: str) -> None:
-    assert scope.parameter_value(_PARAM.format('a""b')) == 'a"b'
-    with pytest.raises(scope.SourceScopeError):
-        scope.parameter_value(expression)
-
-
-def test_scope_refuses_a_table_with_two_m_partitions() -> None:
-    with pytest.raises(scope.SourceScopeError, match="Orders: partition is not one M partition"):
-        scope.check_source_scope([("Orders", "M", _SQL_M)] * 2, _expressions(), {}, [])
-
-
-def test_scope_admits_matching_models_and_reaches_one_refresh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    context, args, calls = _scope_route(monkeypatch, tmp_path, canaries=("Orders", "Flights"))
-
-    assert refresh_pbip_model._ui_refresh_locked(context, Path("missing-cache.abf"), args) == 0
-    assert calls == ["Refresh", "canaries", "Save"]
-
-
-def _set(entry: int, field: str, value: object):
-    def change(sources: list[dict[str, object]]) -> None:
-        sources[entry][field] = value
-
-    return change
-
-
-@pytest.mark.parametrize(
-    "change,clause",
-    [
-        (lambda sources: sources.append(dict(sources[0], table="Extra")), "Extra: missing"),
-        (_set(0, "server", "SRV.EXAMPLE"), "Orders: server"),
-    ],
-)  # fmt: skip
-def test_scope_refuses_any_expected_source_mismatch_naming_only_the_field(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], change, clause: str
-) -> None:
-    sources = _sources()
-    change(sources)
-    context, args, calls = _scope_route(monkeypatch, tmp_path, sources=sources)
-
-    assert f"automatic source scope: expected sources: {clause})" in _refusal(context, args, calls, capsys)
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        json.dumps({"version": 2, "sources": _sources()}),
-        json.dumps({"version": 1, "sources": [dict(_sources()[0], extra="x")]}),
-        json.dumps({"version": 1, "sources": [dict(_sources()[0], server=1)]}),
-        json.dumps({"version": 1.0, "sources": _sources()}),
-        json.dumps({"version": 1, "sources": _sources()})[:-3] + ', "table": "Trips"}]}',
-    ],
-)
-def test_scope_refuses_unreadable_or_malformed_expected_sources(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str | None
-) -> None:
-    context, args, calls = _scope_route(monkeypatch, tmp_path, raw=raw or "")
-    if raw is None:
-        args.automatic_source_scope = str(tmp_path / "absent.json")
-
-    assert "automatic source scope: expected sources: input)" in _refusal(context, args, calls, capsys)
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        ["--automatic-source-scope", "x.json"],
-        ["--automatic-source-scope", "--canaries", "Orders"],
-    ],
-)
-def test_scope_flag_requires_value_and_canaries_before_discovery(
-    arguments: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(refresh_pbip_model, "_ui_bridge_preflight", lambda *_args: pytest.fail("Desktop contact"))
-
-    assert refresh_pbip_model.main(["--pid", "123", *arguments]) == 2
-    assert "REFRESH: ERROR --automatic-source-scope requires a file value and --canaries" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    "case,clause",
-    [
-        ("custom_sql", "Orders: not the connector template"),
-        ("code_expression", "Code: expression is not a literal parameter"),
-        ("dynamic_reference", "Orders: unsupported M token"),
-        ("file_partition", "Orders: connector is not admitted"),
-        ("calculated_canary", "Calc: canary is not a connector table"),
-        ("policy_range", "Orders: partition is not one M partition"),
-        ("refresh_policy", "a refresh policy is present"),
-        ("dmv_error", "metadata read failed"),
-        ("unexpected_expression_shape", "shared expression name is unresolved"),
-    ],
-)
-def test_scope_negative_controls_refuse_before_any_action(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str, clause: str
-) -> None:
-    queries: dict[str, object] = {"Orders": _SQL_M, "Flights": _SNOW_M, "Trips": _DBX_M, "Calc": None}
-    expressions: dict[str, str] | Exception = _expressions()
-    options: dict[str, object] = {}
-    if case == "custom_sql":
-        queries["Orders"] = _SQL_M.replace("dbo_Orders = Source", 'dbo_Orders = Value.NativeQuery(Source, "x")')
-    elif case == "native_expression":
-        expressions["Native"] = 'Value.NativeQuery(Sql.Database("s", "d"), "SELECT 1")'
-    elif case == "code_expression":
-        expressions["Code"] = "let Source = #shared in Source"
-    elif case == "dynamic_reference":
-        queries["Orders"] = _SQL_M.replace("Sql.Database", 'Record.Field(#shared, "Sql.Database")')
-    elif case == "unknown_connector":
-        queries["Orders"] = _SQL_M.replace("Sql.Database", "Web.Database")
-    elif case == "file_partition":
-        queries["Orders"] = 'let Source = Csv.Document(File.Contents("\\\\share\\x.csv")) in Source'
-    elif case == "calculated_canary":
-        options["canaries"] = ("Orders", "Calc")
-    elif case == "policy_range":
-        queries["Orders"] = (6, _SQL_M)
-    elif case == "refresh_policy":
-        options["policies"] = [(10,)]
-    elif case == "dmv_error":
-        expressions = RuntimeError("cannot reach srv.example")
-    else:
-        expressions = {"": _PARAM.format("x")}
-    context, args, calls = _scope_route(monkeypatch, tmp_path, queries=queries, expressions=expressions, **options)
-
-    assert f"automatic source scope: {clause})" in _refusal(context, args, calls, capsys)
-
-
 @pytest.mark.parametrize("reason", ["named_control_missing", "ambiguous_named_control"])
 def test_ui_refusal_prints_the_observed_frame_and_hints_only_a_missing_control(
     ui_refresh_route, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], reason: str
@@ -3529,6 +3259,33 @@ def test_observed_load_errors_stop_before_canaries_save_and_close(
     output = capsys.readouterr()
     assert "REFRESH: DATA_ERRORS" in output.out and "PID 123 left open" in output.out
     assert output.err.splitlines() == [f"DESKTOP_DETAILS: {line}" for line in lines]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "3 queries are blocked by the following error:",
+        "12 queries are blocked by the following errors:",
+        "1 query is blocked by the following error:",
+        "1 query is blocked by the following errors:",
+    ],
+)
+def test_a_blocked_refresh_is_a_load_error(monkeypatch, header: str) -> None:
+    """Desktop's Refresh window after a cancelled native-query approval (Store Desktop, en-US)."""
+    reason = "EvaluateNativeQueryUnpermitted failure: the query 'SELECT 1 AS x' isn't approved for execution."
+    lines = [
+        "NQ",
+        header,
+        reason,
+        "Orders",
+        "Waiting for other queries...",
+        "Loading blocked by failures with other queries.",
+    ]
+    monkeypatch.setattr(details, "process_start", lambda _pid: "456")
+    monkeypatch.setattr(details.subprocess, "check_output", lambda *_a, **_k: json.dumps(lines))
+    assert details.refresh_errors(123, "456", 789, 1.0) == lines
+    lines.remove(header)
+    assert not details.refresh_errors(123, "456", 789, 1.0)
 
 
 @pytest.mark.parametrize("mode", ["one-step", "direct", "save-only", "verify-only"])

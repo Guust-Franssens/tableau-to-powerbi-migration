@@ -620,23 +620,76 @@ Add-Check 'Power BI Desktop' 'critical' ([bool]$desktop) `
 $pinVerdict = Get-DesktopPinVerdict -Configured $desktopPathConfigured -Valid $desktopPathValid
 Add-Check 'PBI_DESKTOP_PATH (optional Desktop pin)' $pinVerdict.Tier $pinVerdict.Ok $pinVerdict.Detail $pinVerdict.Hint
 
-# --- Privacy Levels: a MANUAL prerequisite this script cannot verify -------------------------------
-# Opening a model that spans more than one data source raises a modal ("Potential security risk: This
-# file uses multiple data sources...") BEFORE the model loads. Federated datasources are normal in real
-# Tableau workbooks, so most migrations hit it.
-#
-# It is worse for an agent than for a person: it blocks at LOAD, so it stalls before any refresh call
-# and no automation can dismiss it. Measured 2026-08-05, a run sat past 450s on this while
-# refresh_pbip_model.py's own refresh timeout never fired - that timeout covers the refresh, not the
-# open. To a supervising agent it looks like a hang with no error.
-#
-# This is stated rather than checked ON PURPOSE. Desktop ships as an MSIX package and keeps the setting
-# in the package's private settings.dat hive, which needs SeRestorePrivilege to load and is locked while
-# Desktop runs; there is no supported read path. Asserting a check we cannot actually perform would be
-# worse than an honest reminder.
-Add-Check 'Privacy Levels (manual)' 'optional' $true `
-    'VERIFY BY HAND: Options > Global > Privacy > "Always ignore Privacy Level settings"' `
-    'Without it, any MULTI-SOURCE model blocks on a modal at open and an unattended refresh hangs with no error.'
+# --- Desktop options (#950): set and announced, never a blocker ------------------------------------
+# Migrated custom SQL raises a native-query approval dialog, and a multi-source model raises a privacy
+# dialog at OPEN, before any refresh call (measured 2026-08-05: a run sat past 450s on it). Either stops
+# an agent until a human acts. Undocumented; measured on a Store Desktop only, in User.zip's
+# UserInterface/Settings.xml: Options > Global > Security "Require user approval for new native database
+# queries" is DisableNativeDbQueries (unticked l1, ticked l0), and Options > Global > Privacy is
+# GlobalPrivacyLevel (l2 always combine by each source's level, l1 by each file's level, the default,
+# l0 always ignore). Desktop writes both on OK and a running Desktop re-reads them. Only a known value of
+# exactly one entry is rewritten, every other entry (Credentials.bin too) must read back byte-identical
+# before an atomic replace, and anything else leaves that entry alone and warns.
+function Read-ZipEntries([string]$Zip) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        foreach ($e in $archive.Entries) {
+            $buffer = New-Object IO.MemoryStream; $s = $e.Open(); $s.CopyTo($buffer); $s.Dispose()
+            "$($e.FullName)=$([Convert]::ToBase64String($buffer.ToArray()))"
+        }
+    } finally { $archive.Dispose() }
+}
+function Set-DesktopSettings([string]$Zip, [Collections.IDictionary]$Wanted) {
+    # $Wanted maps an entry Type to its known values, target first. Returns Type -> kept, set or $null.
+    $result = [ordered]@{}
+    foreach ($type in $Wanted.Keys) { $result[$type] = $null }
+    $tmp = "$Zip.t2p-tmp"
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $name = 'UserInterface/Settings.xml'
+        $before = @(Read-ZipEntries $Zip)
+        $settings = @($before | Where-Object { $_.StartsWith("$name=") })
+        if ($settings.Count -ne 1) { return $result }
+        $latin1 = [Text.Encoding]::GetEncoding(28591)  # one char per byte: every other byte round-trips
+        $text = $latin1.GetString([Convert]::FromBase64String($settings[0].Substring($name.Length + 1)))
+        $edited = @()
+        foreach ($type in $Wanted.Keys) {
+            $hits = [regex]::Matches($text, "Type=`"$type`" Value=`"([^`"]*)`"")
+            if ($hits.Count -ne 1 -or [regex]::Matches($text, $type).Count -ne 1) { continue }
+            $value = $hits[0].Groups[1].Value
+            if ($value -ceq $Wanted[$type][0]) { $result[$type] = 'kept' }
+            elseif ($Wanted[$type] -ccontains $value) {
+                # The type occurs once, so this replaces exactly its own entry.
+                $text = $text.Replace($hits[0].Value, "Type=`"$type`" Value=`"$($Wanted[$type][0])`"")
+                $edited += $type
+            }
+        }
+        if (-not $edited) { return $result }
+        $new = $latin1.GetBytes($text)
+        Copy-Item -LiteralPath $Zip -Destination $tmp -Force -ErrorAction Stop
+        $archive = [IO.Compression.ZipFile]::Open($tmp, 'Update')
+        try { $s = $archive.GetEntry($name).Open(); $s.SetLength(0); $s.Write($new, 0, $new.Length); $s.Dispose() }
+        finally { $archive.Dispose() }
+        $expected = $before | ForEach-Object { if ($_ -ceq $settings[0]) { "$name=$([Convert]::ToBase64String($new))" } else { $_ } }
+        if ((@(Read-ZipEntries $tmp) -join "`n") -cne ($expected -join "`n")) { return $result }
+        foreach ($wait in 500, 2000, 0) {  # a virus scanner can hold the zip briefly; Replace then fails changing neither file
+            if ((@(Read-ZipEntries $Zip) -join "`n") -cne ($before -join "`n")) { return $result }  # Desktop wrote meanwhile
+            try { [IO.File]::Replace($tmp, $Zip, [NullString]::Value); foreach ($type in $edited) { $result[$type] = 'set' }; return $result }
+            catch { Start-Sleep -Milliseconds $wait }
+        }
+        return $result
+    } catch { return $result } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+}
+if (-not $DoctorDiagnostics) {
+    $desktopOptions = Set-DesktopSettings (Join-Path $HOME 'Microsoft\Power BI Desktop Store App\User.zip') `
+        ([ordered]@{ DisableNativeDbQueries = 'l1', 'l0'; GlobalPrivacyLevel = 'l0', 'l1', 'l2' })
+    foreach ($row in @(
+            @('DisableNativeDbQueries', 'Native-query approval', "Switched off Power BI Desktop's native-query approval prompt so migrated custom SQL does not stop agent refreshes; undo in File > Options and settings > Options > Global > Security.", "Preflight could not confirm or switch off Power BI Desktop's native-query approval; while it is on, migrated custom SQL stops agent refreshes on a dialog. Switch off File > Options and settings > Options > Global > Security > 'Require user approval for new native database queries' once."),
+            @('GlobalPrivacyLevel', 'Privacy levels', "Set Power BI Desktop to always ignore privacy levels, so sources combine without isolation in all your Desktop files; change it back under File > Options and settings > Options > Global > Privacy.", "Preflight could not confirm or set Power BI Desktop to ignore privacy levels; a multi-source model then stops at open on a privacy dialog. Choose File > Options and settings > Options > Global > Privacy > 'Always ignore Privacy Level settings' if combining sources without isolation is acceptable."))) {
+        if ($desktopOptions[$row[0]] -eq 'set') { Add-Check $row[1] 'recommended' $true $row[2] }
+        elseif ($desktopOptions[$row[0]] -ne 'kept') { Add-Check $row[1] 'recommended' $false 'not confirmed' $row[3] }
+    }
+}
 
 # --- .NET SDK (builds tools/tmdl_oracle, the TMDL gate's parser) ---
 # NOTE: this replaced an older check for Microsoft.AnalysisServices.Tabular.dll under

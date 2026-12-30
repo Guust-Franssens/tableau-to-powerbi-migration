@@ -32,6 +32,7 @@ SHARED = (
     "git check-ignore",
     "Stop only the literal PID you opened; never sweep by name",
     "leaves it open; never dismiss, approve, type into or resume past it.",
+    "a dialog that still appears stays a human stop.",
     "Package (`<package>/fabric/`) edits are never bundle-declared",
     "Close a Desktop you opened as soon as your step no longer needs it, unless you hand it over",
     "Check free RAM before opening another Desktop.",
@@ -92,16 +93,14 @@ PER_PERSONA = {
         "TMDL (bundle: a declared `_build/` replay), including replacing `_Measures.tmdl` stubs",
         "The initial model check is diagnostic",
         "No self-issued AI-ready, fidelity or COMPLETE",
-        'stage: "semantic_build"',
         "Your own code is the last resort",
         "(1) `powerbi-modeling-mcp`",
         "AI instructions, which MCP cannot write",
-        "Any refresh without `--automatic-source-scope` (including `t2p refresh` and MCP Refresh) is operator-only",
-        "on a scope refusal, stop and ask the operator",
+        "Run `t2p refresh <pbip>` whenever you judge a refresh necessary, for any source",
         REFUSAL_IS_NOT_A_GAP,
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
-        "A recorded limitation is only a proposal until the human approves it.",
+        "never edit the sealed packaged spec.",
     ),
 }
 
@@ -122,6 +121,11 @@ CASES = [(name, needle) for name in PER_PERSONA for needle in (*SHARED, *PER_PER
 @pytest.mark.parametrize(("name", "needle"), CASES)
 def test_persona_keeps_its_boundary_sentence(name: str, needle: str) -> None:
     assert _flat(needle) in _flat(_read(name)), f"{name} lost: {needle}"
+
+
+def test_refresh_is_not_operator_only_again() -> None:
+    persona = _read("pbi-semantic-builder")
+    assert "operator-only" not in persona and "--automatic-source-scope" not in persona
 
 
 @pytest.mark.parametrize("needle", SHARED)
