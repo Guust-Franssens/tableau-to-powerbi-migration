@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -837,6 +838,124 @@ def test_front_door_guard_refusal_never_offers_harvest_override(guard_repo, caps
     assert "--allow-unignored-out" not in out + err + caplog.text
 
 
+@pytest.mark.parametrize(
+    "conflict", ["--file=other.twb", "--workbook=Sales", "--project=X", "--env=.env", "--assess-only"]
+)
+def test_file_selection_cannot_be_widened(monkeypatch, tmp_path, conflict):
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    monkeypatch.setattr(frontdoor, "resolve_env", lambda *_: pytest.fail("live configuration"))
+    with pytest.raises(SystemExit) as error:
+        frontdoor.main(["--runs-parent", str(tmp_path), "--file", str(source), conflict])
+    assert error.value.code == 2 and not (tmp_path / "_runs").exists()
+
+
+def test_file_requires_one_workbook_before_allocation(monkeypatch, tmp_path):
+    monkeypatch.setattr(frontdoor, "resolve_env", lambda *_: pytest.fail("live configuration"))
+    archive = tmp_path / "multiple.twbx"
+    with zipfile.ZipFile(archive, "w") as book:
+        for name in ("A.twb", "B.twb"):
+            book.writestr(name, "<workbook/>")
+    damaged = tmp_path / "damaged.twbx"
+    with zipfile.ZipFile(damaged, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr("A.twb", "<workbook/>")
+    with damaged.open("r+b") as stream:
+        stream.seek(30 + len("A.twb"))  # First compressed block, reserved DEFLATE block type.
+        stream.write(b"\x07")
+    for bad in ("wrong.tds", "invalid.twbx", "not-a-book.twb"):
+        (tmp_path / bad).write_bytes(b"<datasource/>")
+    for path in [tmp_path, tmp_path / "missing.twb", *tmp_path.iterdir()]:
+        assert frontdoor.main(["--runs-parent", str(tmp_path), "--file", str(path)]) == 1
+    assert not (tmp_path / "_runs").exists()
+
+
+def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert not (guard_repo / "_runs").exists()
+    ignore = guard_repo / ".gitignore"
+    ignore.write_text(
+        "/_runs/*/run.json\n/_runs/*/unit-index.json\n/_runs/*/assets/Sales.twb\n"
+        "/_runs/*/bundle/report.json\n/_runs/*/bundle/source-provenance.json\n",
+        encoding="utf-8",
+    )
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert not (guard_repo / "_runs").exists()
+
+    ignore.write_text("/_runs/*\n!/_runs/001-sales/\n", encoding="utf-8")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert not (guard_repo / "_runs" / "001-sales").exists()
+    assert "preflight failed" not in capsys.readouterr().err
+
+    ignore.write_text("/_runs/*\n", encoding="utf-8")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert "preflight failed (exit=7)" in capsys.readouterr().err
+    assert (guard_repo / "_runs" / "002-sales" / "run.json").is_file()
+    assert frontdoor.main(["--file", str(source), "--runs-parent", str(tmp_path)]) == 1
+    assert "preflight failed (exit=7)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("exposed", ["run.json", "assets/Sales.twb", "engine-input/u0001.twb"])
+def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo, tmp_path, exposed):
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    run = "_runs/001-sales"
+    rules = f"/_runs/*\n!/{run}/\n/{run}/**\n"
+    if "/" in exposed:
+        rules += f"!/{run}/{exposed.split('/')[0]}/\n"
+    (guard_repo / ".gitignore").write_text(rules + f"!/{run}/{exposed}\n", encoding="utf-8")
+    assert subprocess.run(["git", "check-ignore", "-q", "--", f"{run}/{exposed}"], cwd=guard_repo).returncode == 1
+
+    events = []
+    assert frontdoor.main(["--file", str(source)], observer=events.append) == 1
+    assert {"event": "output_guard", "state": "blocked"} in events
+    assert (guard_repo / "_runs" / ".run-number-reservations" / "001").is_dir()
+    assert not (guard_repo / run / exposed).exists()
+    assert not (guard_repo / run / "assets" / source.name).exists()
+    if exposed == "run.json":
+        assert not (guard_repo / run).exists()
+
+
+def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch):
+    from test_harvest_output_guard import _link_dir, _unlink_dir
+
+    # Keep the target outside Git even when pytest's base directory is under the toolkit checkout.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = guard_repo / "link"
+    _link_dir(link, outside)
+    try:
+        assert not frontdoor.harvest.refuse_unignored_output(link.resolve() / "_runs", None, artifacts=("001-sales",))
+        assert frontdoor.main(["--file", str(source), "--runs-parent", str(link)]) == 1
+        assert not (outside / "_runs").exists()
+    finally:
+        _unlink_dir(link)
+
+
+@pytest.mark.parametrize("native,expected", [(10, 1), (11, 1), (130, 130), (0, 3)])
+def test_file_bundle_failure_or_missing_stamp_never_claims_success(monkeypatch, tmp_path, capsys, native, expected):
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys, exit_codes={"run_estate.py": native}, bridge=None)
+    source = tmp_path / "Inventory.twb"
+    source.write_bytes(b"<workbook/>")
+    args = ["--file", str(source), "--storage-decision", "policy.json", "--session-id", SESSION]
+    # The synthetic producer supplies report.json but no local provenance.
+    assert frontdoor.main(args) == expected
+    out, _ = _captured(capsys, pipeline)
+    assert "BUNDLE + REFERENCES CAPTURED" not in out
+    assert len(pipeline.commands) == 1 and "--storage-decision" in pipeline.commands[0]
+    run = next(work_dirs.runs_root(pipeline.root).glob("001-*"))
+    manifest = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    assert manifest["front_door"] == {"storage_decision": str(pipeline.root / "policy.json")}
+    assert manifest["attribution"] == {"driver": "copilot", "session_id": SESSION}
+    if native == 10:
+        retry = next(line for line in out.splitlines() if "PATH CEILING:" in line)
+        assert "--file" in retry and str(run / "assets" / source.name) in retry and "--env" not in retry
+
+
 def test_site_run_streams_children_allocates_under_toolkit_and_has_honest_handoff(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("COPILOT_AGENT_SESSION_ID", raising=False)
     unrelated_cwd = tmp_path / "caller-cwd"
@@ -859,6 +978,7 @@ def test_site_run_streams_children_allocates_under_toolkit_and_has_honest_handof
     assert "[1/5] survey - running elapsed=16s" in pipeline.before_exit[0].out
     assert all(entry["stdout"] is None and entry["stderr"] is None for entry in pipeline.options)
     assert all(command[1:3] == ["-u", "-B"] for command in pipeline.commands)
+    assert "--tableau-live-lookup" in pipeline.commands[-1]
     assert all(entry["env"]["PYTHONUNBUFFERED"] == "1" for entry in pipeline.options)
     assert pipeline.preflight[0][0] == [
         "powershell",

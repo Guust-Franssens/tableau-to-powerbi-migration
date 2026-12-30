@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -964,6 +965,84 @@ def test_real_package_producer_oracle_contract_reaches_both_renderers(tmp_path: 
     assert "complete" not in reference["status"]
 
 
+def _manual_run(tmp_path: Path) -> Path:
+    from test_package_unit import LOCAL_ONLY, _fresh_reference_package  # pylint: disable=import-outside-toplevel
+
+    run = _run(tmp_path)
+    _report(run)
+    package = _fresh_reference_package(
+        tmp_path,
+        bundle_options={"asset_prefix": None, "local_provenance": {"phase": LOCAL_ONLY, "inputs": [{}]}},
+    )
+    shutil.copytree(package, run / "packages" / "Book")
+    return run
+
+
+def test_manual_package_is_recorded_without_certifying(tmp_path: Path) -> None:
+    import check_reference_readiness as readiness  # pylint: disable=import-outside-toplevel
+
+    run = _manual_run(tmp_path)
+    root = run / "packages" / "Book"
+    scan = readiness.scan(root)
+    assert scan["status"] == "START_READY" and scan["pages_ready"] == 1 and not scan["all_evidence_validation_grade"]
+    before = _hash_tree(run)
+    status = _both(run, 0)
+    assert before == _hash_tree(run)
+    reference = status["units"][0]["package"]["reference"]
+    assert (reference["status"], reference["images"]) == ("recorded_present", 1)
+    assert not status["findings"] and status["next_action"]["gate"] == "START_READY"
+    assert status["units"][0]["current_certification"] == "NOT_CHECKED"
+
+    marker = root / "package-manifest.json"
+    manifest = json.loads(marker.read_bytes())
+    manifest["oracle"]["omissions"] = [{"reason": "missing view"}]
+    _write_json(marker, manifest)
+    status, _ = rs.build_status(run)
+    assert status["units"][0]["package"]["reference"]["status"] == "recorded_partial"
+    assert status["next_action"]["gate"] == "reference_readiness"
+
+    (root / "reference" / "tableau-Sales.png").unlink()
+    status, _ = rs.build_status(run)
+    assert status["units"][0]["package"]["reference"]["images"] == 0
+    assert status["next_action"]["gate"] == "package_integrity"
+
+
+def test_failed_unit_allows_only_independent_inspection(tmp_path: Path) -> None:
+    run = _manual_run(tmp_path)
+    report = _report(run, ("Book", "Consumer"))
+    report["workbooks"].append({"name": "Broken", "pbip_status": "failed"})
+    _write_json(run / "bundle" / "report.json", report)
+    consumer = run / "packages" / "Consumer"
+    manifest = _package(consumer, "Consumer", self_contained=True, data_sources={"binding": None})
+    inherited = (
+        rs.data_access.DataAccessAssessment(
+            "provider_inherited",
+            (),
+            rs.data_access.provider_reference("Shared"),
+            "local_import_ready",
+            "validated",
+            "report_only_shared_model",
+            "data_validated",
+            ("provider-exact",),
+        )
+        .dumps()
+        .encode()
+    )
+    (consumer / "data-access.json").write_bytes(inherited)
+    manifest["contents"]["files"]["data-access.json"] = hashlib.sha256(inherited).hexdigest()
+    _write_json(consumer / "package-manifest.json", manifest)
+    status, code = rs.build_status(run)
+    action = status["next_action"]
+    assert code == 0 and action["affected_units"] == ["Broken"]
+    assert action["kind"] == "agent" and action["gate"] == "engine_run" and action["command"] is None
+    assert "Book" in action["headline"] and "Consumer" not in action["headline"]
+    assert status["findings"][0]["code"] == "ENGINE_UNIT_FAILED"
+
+    _write_json(run / "bundle" / "phase-timings.json", {"phases": [{"phase": "engine_run", "exit_code": 1}]})
+    status, _ = rs.build_status(run)
+    assert status["recorded_failures"] and "parallel" not in status["next_action"]["headline"]
+
+
 def test_real_datasource_package_has_legitimate_reference_not_applicable(tmp_path: Path) -> None:
     import package_unit as producer  # pylint: disable=import-outside-toplevel
     from test_package_unit_gates import DS_UNIT, _bundle  # pylint: disable=import-outside-toplevel
@@ -1065,7 +1144,8 @@ def test_known_pending_or_changed_work_remains_actionable_without_certification(
     if condition == "unbound":
         assert "set_data_folder.py --package <absolute-package>" in action["headline"]
     elif condition == "references":
-        assert "check_reference_readiness.py <provider-package> <consumer-package>" in action["headline"]
+        assert action["kind"] == "agent" and action["owner"] == "check_reference_readiness.py"
+        assert "Book" in action["headline"] and "provider-package" not in action["headline"]
     else:
         codes = {"package_file_digest_mismatch"}
         if condition == "edited_with_evidence":
@@ -1445,6 +1525,72 @@ def test_path_ceiling_failure_offers_the_front_door_rerun(tmp_path: Path) -> Non
     assert "check both" in rerun["note"]
 
 
+def test_file_retry_requires_exact_retained_bytes_and_file_front_door(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import start_migration  # pylint: disable=import-outside-toplevel
+
+    run = _run(tmp_path)
+    decision = tmp_path / "storage.json"
+    _path_failure(run, {"storage_decision": str(decision)})
+    record = json.loads((run / "run.json").read_bytes())
+    source = run / "assets" / "One Book.twbx"
+    source.write_bytes(b"original")
+    selection = {"file": "assets/One Book.twbx", "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+    record["scope"] = {"kind": "file", "display": source.name, "selection": selection}
+    _write_json(run / "run.json", record)
+
+    def check_refusal(reason: str) -> None:
+        status, _ = rs.build_status(run)
+        retry = status["path_budget"]["rerun"]
+        action = status["next_action"]
+        assert retry["command"] is action["command"] is None and not retry["authoritative"]
+        assert retry["reason"] == reason and reason in action["headline"] and action["kind"] == "agent"
+
+    monkeypatch.setattr(start_migration, "_front_door_command", lambda *_: "start --env site.env")
+    check_refusal("file_rerun_unsupported")
+    monkeypatch.setattr(
+        start_migration,
+        "_front_door_command",
+        lambda args, *_: f'start --file "{args.file}" --storage-decision "{args.storage_decision}"',
+    )
+    status, _ = rs.build_status(run)
+    assert status["next_action"]["command"] == f'start --file "{source}" --storage-decision "{decision}"'
+    source.write_bytes(b"changed")
+    check_refusal("retained_file_digest_mismatch")
+    source.unlink()
+    check_refusal("retained_file_missing_or_unsafe")
+    for invalid in (
+        None,
+        {},
+        {**selection, "sha256": "A" * 64},
+        {"file": "../One Book.twbx", "sha256": selection["sha256"]},
+        {**selection, "project": "X"},
+    ):
+        record["scope"]["selection"] = invalid
+        _write_json(run / "run.json", record)
+        check_refusal("invalid_file_selection")
+
+
+def test_only_explicit_site_selection_allows_a_site_retry(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+    _path_failure(run, {"env": "site.env"})
+    record = json.loads((run / "run.json").read_bytes())
+    selection = {"project": None, "workbook": None}
+    for scope in (
+        None,
+        {"selection": selection},
+        {"kind": "workbook", "selection": selection},
+        {"kind": "site", "selection": {"file": "assets/Book.twb"}},
+    ):
+        retry = rs._rerun(run, {**record, "scope": scope})
+        assert retry["command"] is None and not retry["authoritative"]
+    record["scope"] = {"kind": "site", "selection": selection}
+    assert "--env" in rs._rerun(run, record)["command"]
+    record["scope"] = {"kind": "workbook", "selection": {"project": "Finance", "workbook": "Sales"}}
+    assert "--project Finance --workbook Sales" in rs._rerun(run, record)["command"]
+
+
 def _bridge(run: Path, occurrences: list[dict], issues: list | None = None) -> bytes:
     manifest = {
         "scope_bridge": {
@@ -1520,4 +1666,10 @@ def test_path_budget_measures_live_paths_and_offers_rerun_when_over(
     monkeypatch.setattr(rs.ceiling, "FILE_CEILING", longest - 5)
     payload, _code = rs.build_status(str(run))
     assert payload["path_budget"]["file"]["remaining"] == -5
-    assert (payload["path_budget"]["rerun"] or {}).get("command"), "an over-budget run names the front door rerun"
+    retry = payload["path_budget"]["rerun"]
+    assert retry["command"] is None and retry["reason"] == "invalid_run_selection", "unknown scope is not the site"
+    record = json.loads((run / "run.json").read_bytes())
+    record["scope"] = {"kind": "project", "selection": {"project": "Finance", "workbook": None}}
+    _write_json(run / "run.json", record)
+    payload, _code = rs.build_status(run)
+    assert "--project Finance" in payload["path_budget"]["rerun"]["command"]

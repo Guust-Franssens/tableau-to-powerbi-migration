@@ -579,6 +579,7 @@ _VIEW_TYPES: tuple[_Typed, ...] = (
     _Typed("workbook_name", str),
     _Typed("view_name", str),
     _Typed("view_type", str),
+    _Typed("flags", list, items=str),
     _Typed("captured_at", str),
     _Typed("updated_at", str),
 )
@@ -750,7 +751,13 @@ def _validate_manifest(path: Path, payload: Any) -> dict[str, Any]:
     _refuse_untyped_views(path, views)
     if "captured_at" in payload:
         payload["captured_at"] = _normalize_timestamp(path, "manifest 'captured_at'", payload["captured_at"])
+    # Check each batch before merging: another view's render requests must not apply here.
+    requested = () if "recovery" in payload else payload.get("requested_renders") or ()
     for index, view in enumerate(views):
+        if tableau_oracle_manifest.FLAG_DATA_NOT_REQUESTED in (view.get("flags") or []):
+            for leg, kind in tableau_oracle_manifest.LEG_TO_KIND.items():
+                if kind in requested and not (view.get(leg) or {}).get("status"):
+                    raise MalformedCaptureManifest(f"{path}: view {index} lacks a requested {kind} status.")
         for field in ("captured_at", "updated_at"):
             if field in view:
                 view[field] = _normalize_timestamp(path, f"view {index}'s {field!r}", view[field])
@@ -963,6 +970,30 @@ def _resolve_leg(
 STALE_REVISION_STATUS = "stale_revision"
 
 
+def _merge_data_intent(merged: dict[str, Any], eligible: list[tuple[_Batch, dict[str, Any]]]) -> None:
+    """A render-only retry preserves visual intent; it cannot cancel a numeric request."""
+    flag = tableau_oracle_manifest.FLAG_DATA_NOT_REQUESTED
+    ordinary = [view for batch, view in eligible if "recovery" not in batch.manifest]
+    if not any(flag in (view.get("flags") or []) for view in ordinary):
+        return
+
+    def render_only(batch: _Batch, view: dict[str, Any]) -> bool:
+        if "recovery" not in batch.manifest:
+            return flag in (view.get("flags") or [])
+        recovery = batch.manifest["recovery"]
+        selected = recovery.get("selected_legs_by_view") if isinstance(recovery, dict) else None
+        legs = selected.get(view["view_luid"]) if isinstance(selected, dict) else None
+        return isinstance(legs, list) and bool(legs) and all(leg in ("image", "svg", "pdf") for leg in legs)
+
+    flags = [value for value in merged.get("flags") or [] if value != flag]
+    if "data" not in merged and all(render_only(batch, view) for batch, view in eligible):
+        flags.append(flag)
+    if flags:
+        merged["flags"] = flags
+    else:
+        merged.pop("flags", None)
+
+
 def _merge_one_view(  # pylint: disable=too-many-locals
     candidates: list[tuple[_Batch, dict[str, Any]]], roots: dict[str, Path]
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1044,6 +1075,7 @@ def _merge_one_view(  # pylint: disable=too-many-locals
         # Recovery cannot reconstruct this from the unrelated newest batch's top-level metadata.
         if merged[kind].get("rest_api_version") is None:
             merged[kind].update(tableau_oracle_manifest.capture_api_policy(batch.manifest, kind))
+    _merge_data_intent(merged, eligible)
     return merged, ties, stale
 
 
@@ -1289,23 +1321,25 @@ def subset_manifest(manifest: dict[str, Any], workbook: str, views: list[dict[st
     than inferring it from which files happen to exist.
     """
 
-    def status_of(view: dict[str, Any], kind: str, default: str | None = None) -> str | None:
-        return (view.get(kind) or ({"status": default} if default else {})).get("status")
+    def status_of(view: dict[str, Any], kind: str) -> str | None:
+        return (view.get(kind) or {}).get("status")
 
     render_kinds = [kind for kind, _ in RENDER_LEGS if kind != "data"]
 
-    def render_statuses(view: dict[str, Any], default: str | None = None) -> list[str | None]:
-        return [status_of(view, kind, default) for kind in render_kinds]
+    def failed_view(view: dict[str, Any]) -> bool:
+        images_only = "data" not in view and tableau_oracle_manifest.FLAG_DATA_NOT_REQUESTED in (
+            view.get("flags") or []
+        )
+        required = "image" if images_only else "data"
+        return any(
+            status_of(view, kind) not in {"ok", "source_credential"}
+            for kind, _ in RENDER_LEGS
+            if kind == required or view.get(kind)
+        )
 
     ok = [v for v in views if status_of(v, "data") == "ok"]
-    blocked = [v for v in views if "source_credential" in {status_of(v, "data"), *render_statuses(v)}]
-    failed = [
-        v
-        for v in views
-        if any(
-            status not in {"ok", "source_credential"} for status in (status_of(v, "data"), *render_statuses(v, "ok"))
-        )
-    ]
+    blocked = [v for v in views if any(status_of(v, kind) == "source_credential" for kind, _ in RENDER_LEGS)]
+    failed = [v for v in views if failed_view(v)]
     not_copied = sum(1 for v in views for kind, _ in RENDER_LEGS if status_of(v, kind) == NOT_COPIED_STATUS)
     # ⚠️ Recomputed over the GROUPED views, not carried from the capture (#423). This is the manifest
     # a fidelity review reads, and it must answer "for which pages of THIS workbook can no visual

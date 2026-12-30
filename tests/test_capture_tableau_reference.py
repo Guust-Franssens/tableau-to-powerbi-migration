@@ -20,7 +20,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import capture_tableau_reference as capture  # noqa: E402  # pylint: disable=wrong-import-position
-from test_check_reference_readiness import write_png, write_workbook  # noqa: E402  # pylint: disable=wrong-import-position
+import check_reference_readiness as readiness  # noqa: E402  # pylint: disable=wrong-import-position
+from test_check_reference_readiness import (  # noqa: E402  # pylint: disable=wrong-import-position
+    UNIT_LUID,
+    build_unit,
+    write_oracle,
+    write_png,
+    write_reference,
+    write_report,
+    write_workbook,
+)
 
 
 def _png(path: Path, width: int = 1440, height: int = 900, payload: int = 900) -> Path:
@@ -178,20 +187,168 @@ def test_a_small_but_valid_screenshot_is_adopted_and_never_silently_dropped(tmp_
     assert state["image"] == "tableau-Detail.png"
 
 
-def test_existing_manifest_noop_does_not_admit_a_new_manual_image(tmp_path: Path) -> None:
-    """Exit 0 from the cache guard preserves prior evidence; it is not proof a new attachment was adopted."""
-    slug_dir = tmp_path / "workbook"
-    _spec(slug_dir, dashboards=("Detail", "New"))
-    _png(slug_dir / "reference" / "tableau-Detail.png")
-    assert capture.main([str(slug_dir)]) == 0
-    manifest_path = slug_dir / "reference" / "manifest.json"
-    prior = manifest_path.read_bytes()
-    _png(slug_dir / "reference" / "tableau-New.png")
+def test_request_only_missing_visible_pages_and_refresh_manual_files(tmp_path: Path, caplog, monkeypatch) -> None:
+    """Two of five visible pages already have evidence. Keep both providers untouched on reruns."""
+    bundle = tmp_path / "bundle"
+    digest = build_unit(
+        bundle,
+        "Book",
+        dashboards={"Public": ["Placed"], "Oracle": [], " Detail": []},
+        worksheets=["Placed", "Trend", "Notes", "Hidden"],
+    )
+    hidden = readiness.engine_page_id("page-ws-Hidden")
+    page = bundle / "pbip" / "Book" / "Book.Report" / "definition" / "pages" / hidden / "page.json"
+    page.write_text(json.dumps({"name": hidden, "visibility": "HiddenInViewMode"}), encoding="utf-8")
+    reference = write_reference(
+        tmp_path,
+        [("Public", "public_playwright", ["layout_grade", "text_readable"])],
+        source_sha=digest,
+        workbook_luid=UNIT_LUID,
+    )
+    oracle = write_oracle(bundle, [{"view_name": "Oracle", "view_type": "dashboard", "workbook_luid": UNIT_LUID}])
+    original = {p: p.read_bytes() for p in [reference / "shot-0.png", oracle / "oracle-manifest.json"]}
+    path = reference / "manifest.json"
+    prior = path.read_bytes()
+    args = [str(tmp_path), "--bundle", str(bundle), "--source", str(tmp_path / "assets" / "Book.twb")]
+    monkeypatch.setattr(capture, "_run_providers", lambda *_: pytest.fail("Do not regenerate existing evidence"))
+    assert capture.main(args) == 0
+    assert caplog.text.count("Please save") == 1
+    assert '1. " Detail"\n2. "Trend"\n3. "Notes"' in caplog.text
+    assert '4. "' not in caplog.text and "Server" not in caplog.text and "tableau-<page>" not in caplog.text
+    assert path.read_bytes() == prior
 
-    assert capture.main([str(slug_dir)]) == 0
-    assert manifest_path.read_bytes() == prior
-    recorded = json.loads(prior)
-    assert [row["name"] for row in recorded["dashboards"]] == ["tableau-Detail"]
+    caplog.clear()
+    write_png(reference / "Public.png")
+    write_png(reference / "Oracle.png")
+    write_png(reference / "powerbi-Notes.png")
+    added = write_png(reference / "detail.png")
+    assert capture.main(args) == 0
+    assert '1. "Trend"\n2. "Notes"' in caplog.text
+    recorded = json.loads(path.read_bytes())
+    assert recorded["dashboards"][1]["name"] == " Detail"
+    assert recorded["dashboards"][1]["states"][0]["image"] == "detail.png"
+    assert recorded["dashboards"][0] == json.loads(prior)["dashboards"][0]
+    assert recorded["workbook_luid"] == UNIT_LUID
+    assert all(p.read_bytes() == data for p, data in original.items())
+
+    write_png(added, width=450)
+    assert capture.main(args) == 0
+    recorded = json.loads(path.read_bytes())["dashboards"][1]["states"][0]
+    assert recorded["sha256"] == hashlib.sha256(added.read_bytes()).hexdigest()
+    assert recorded["dimensions"]["w"] == 450
+    caplog.clear()
+    added.unlink()
+    assert capture.main(args) == 0
+    assert '1. " Detail"' in caplog.text
+    assert json.loads(path.read_bytes()) == json.loads(prior)
+
+
+def test_bare_name_is_ready_without_renaming_and_a_competing_drop_needs_mapping(tmp_path: Path, caplog) -> None:
+    """A second spelling cannot replace a valid assignment or cause another screenshot request."""
+    bundle = tmp_path / "bundle"
+    build_unit(bundle, "Book", worksheets=["Sales"])
+    source = tmp_path / "assets" / "Book.twb"
+    args = [str(tmp_path), "--bundle", str(bundle), "--source", str(source)]
+    image = write_png(tmp_path / "reference" / "Sales.png")
+    original = image.read_bytes()
+    assert capture.main(args) == 0
+    assert readiness.scan(bundle, explicit_source=source)["pages_ready"] == 1
+    assert image.read_bytes() == original
+    assert "Which Tableau page" not in caplog.text and "Please save" not in caplog.text
+    write_png(image.parent / "tableau-Sales.png")
+    assert capture.main(args) == 0
+    assert "Which Tableau page" in caplog.text and "tableau-Sales.png" in caplog.text
+    assert "Please save" not in caplog.text
+    assert readiness.scan(bundle, explicit_source=source)["pages_ready"] == 1
+
+
+def test_resolve_unmapped_screenshots_before_requesting_more(tmp_path: Path, caplog) -> None:
+    """Replacing an explicitly mapped image must not silently reassign it by filename."""
+    bundle = tmp_path / "bundle"
+    build_unit(bundle, "Book", worksheets=["Sales", "tableau-Sales", "Trend", "Detail"])
+    args = [str(tmp_path), "--bundle", str(bundle), "--source", str(tmp_path / "assets" / "Book.twb")]
+    shot = write_png(tmp_path / "reference" / "Other.png")
+    assert capture.main(args) == 0
+    assert "Which Tableau page" in caplog.text and "Please save" not in caplog.text
+
+    path = shot.parent / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    shot = shot.rename(shot.with_name("Detail.png"))
+    entry = manifest["dashboards"][0]
+    entry["states"][0].update(image=shot.name, view_type="worksheet")
+    for name in ("Nonexistent", "tableau-Sales"):
+        entry["name"] = name
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        caplog.clear()
+        assert capture.main(args) == 0
+        assert "Which Tableau page" in caplog.text and "Please save" not in caplog.text
+
+    entry["name"] = "Trend"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    if shot == shot.with_suffix(".PNG"):
+        shot = shot.rename(shot.with_suffix(".PNG"))
+        entry["states"][0]["image"] = shot.name
+    caplog.clear()
+    assert capture.main(args) == 0
+    assert '1. "Sales"' in caplog.text and "Which Tableau page" not in caplog.text
+    assert json.loads(path.read_bytes()) == manifest
+    caplog.clear()
+    write_png(shot, width=450)
+    assert capture.main(args) == 2
+    assert "Which Tableau page" in caplog.text
+    assert json.loads(path.read_bytes()) == manifest
+
+
+def test_tooltip_request_needs_actual_visibility(tmp_path: Path, caplog) -> None:
+    """A visible tooltip is still a page. Placed and un-emitted sheets are not screenshot requests."""
+    source = write_workbook(tmp_path / "source" / "Book.twb", worksheets=["Owner", "Tip", "Dropped"])
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            "<worksheet name='Owner' />",
+            '<worksheet name="Owner"><customized-tooltip><formatted-text>'
+            '<run>&lt;Sheet name="Tip" maxwidth="420" maxheight="300" filter="&lt;All Fields&gt;"&gt;</run>'
+            "</formatted-text></customized-tooltip></worksheet>",
+        ),
+        encoding="utf-8",
+    )
+    assert readiness.source_objects(source)[1].is_tooltip
+    assert capture.main([str(tmp_path)]) == 1
+    assert "Please save" not in caplog.text
+    bundle = tmp_path / "bundle"
+    write_report(bundle, "Book", [readiness.engine_page_id("page-ws-Tip")])
+    args = [str(tmp_path), "--bundle", str(bundle)]
+    assert capture.main(args) == 1
+    assert '1. "Tip"' in caplog.text and '2. "' not in caplog.text
+    caplog.clear()
+    write_report(bundle, "Other", [readiness.engine_page_id("page-ws-Other")])
+    assert capture.main(args) == 1
+    assert "Please save" not in caplog.text and "Cannot identify" in caplog.text
+
+
+@pytest.mark.parametrize("image", ["tableau-Sales.png", "tableau-tableau-Sales.png"])
+def test_prefix_alias_never_assigns_one_image_to_two_pages(tmp_path: Path, caplog, image: str) -> None:
+    """The original stem and the new exact spelling both go through the reader's prefix rule."""
+    bundle = tmp_path / "bundle"
+    build_unit(bundle, "Book", worksheets=["Sales", "tableau-Sales"])
+    source = tmp_path / "assets" / "Book.twb"
+    write_png(tmp_path / "reference" / image)
+    assert capture.main([str(tmp_path), "--bundle", str(bundle), "--source", str(source)]) == 0
+    assert "Which Tableau page" in caplog.text and image in caplog.text
+    assert "Please save" not in caplog.text
+    report = readiness.scan(bundle, explicit_source=source)
+    assert report["pages_ready"] == 0 and report["evidence_untyped"] == 1
+
+
+def test_never_rebind_existing_references_to_a_different_workbook(tmp_path: Path) -> None:
+    """A new source cannot silently make an old image current."""
+    source = write_workbook(tmp_path / "source" / "Book.twb", worksheets=["Sales"])
+    write_png(tmp_path / "reference" / "tableau-Sales.png")
+    assert capture.main([str(tmp_path)]) == 0
+    path = tmp_path / "reference" / "manifest.json"
+    prior = path.read_bytes()
+    write_workbook(source, worksheets=["Sales", "Other"])
+    assert capture.main([str(tmp_path)]) == 2
+    assert path.read_bytes() == prior
 
 
 def test_manual_capture_keeps_original_bytes_source_identity_and_grade_ceiling(tmp_path: Path) -> None:
@@ -308,16 +465,24 @@ def test_an_object_type_can_be_declared_when_the_name_does_not_match(tmp_path: P
     """The escape hatch for a screenshot whose filename cannot carry the exact source object name."""
     slug_dir = tmp_path / "workbook"
     _spec(slug_dir, dashboards=("Detail",))
-    _png(slug_dir / "reference" / "tableau-whatever.png")
+    shot = _png(slug_dir / "reference" / "tableau-whatever.png")
 
-    assert capture.main([str(slug_dir), "--manual-object-type", "dashboard"]) == 0
+    args = [str(slug_dir), "--manual-object-type", "dashboard"]
+    assert capture.main(args) == 0
+    _png(shot, width=1350)
+    assert capture.main(args) == 0
     manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["dashboards"][0]["states"][0]["view_type"] == "dashboard"
+    assert manifest["dashboards"][0]["states"][0]["dimensions"]["w"] == 1350
 
 
-def test_an_ambiguous_name_is_refused_rather_than_guessed(tmp_path: Path) -> None:
+def test_an_ambiguous_name_is_refused_rather_than_guessed(tmp_path: Path, caplog) -> None:
     """A name claimed by two kinds must not silently pick a winner."""
     slug_dir = tmp_path / "workbook"
     _spec(slug_dir, dashboards=("Ops",), worksheets=("Ops",))
 
-    assert capture.object_kinds(slug_dir) == {}
+    write_png(slug_dir / "reference" / "tableau-Ops.png")
+    assert capture.main([str(slug_dir)]) == 0
+    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_bytes())
+    assert "view_type" not in manifest["dashboards"][0]["states"][0]
+    assert "Which Tableau page" in caplog.text

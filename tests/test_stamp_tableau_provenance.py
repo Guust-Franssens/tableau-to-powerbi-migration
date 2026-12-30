@@ -178,7 +178,7 @@ def test_a_dead_sign_in_transport_degrades_to_fingerprints_without_the_pat(tmp_p
             raise urllib.error.URLError(f"refused {LIVE_ENV['TABLEAU_PAT_SECRET']}")
 
     monkeypatch.setattr(prov.urllib.request, "build_opener", lambda *_handlers: DeadOpener())
-    result = prov.build(tmp_path, LIVE_ENV)
+    result = prov.build(tmp_path, LIVE_ENV, live_lookup=True)
     assert result["inputs"][0]["input"]["sha256"]
     assert result["phase"]["status"] == "partial"
     assert result["phase"]["errors"] == [
@@ -278,10 +278,12 @@ def test_live_origin_fields_are_scrubbed_before_the_manifest_sink(tmp_path, monk
     assert secret not in live_redactor.redact_text(f"echo {secret}")
 
     monkeypatch.setattr(prov, "TableauLookup", ReflectingLookup)
-    assert secret not in json.dumps(prov.build(tmp_path, env))
+    assert secret not in json.dumps(prov.build(tmp_path, env, live_lookup=True))
 
     monkeypatch.setattr(prov, "scrub_tree", lambda value, _redactor: (value, []))
-    assert secret in json.dumps(prov.build(tmp_path, env)), "the production scrub mutation did not reopen the sink"
+    assert secret in json.dumps(prov.build(tmp_path, env, live_lookup=True)), (
+        "the production scrub mutation did not reopen the sink"
+    )
 
 
 def test_live_lookup_errors_are_scrubbed_before_the_manifest_sink(tmp_path, monkeypatch):
@@ -309,7 +311,7 @@ def test_live_lookup_errors_are_scrubbed_before_the_manifest_sink(tmp_path, monk
         "TABLEAU_PAT_NAME": "pat",
         "TABLEAU_PAT_SECRET": secret,
     }
-    result = prov.build(tmp_path, env)
+    result = prov.build(tmp_path, env, live_lookup=True)
     assert secret not in json.dumps(result)
     assert result["inputs"][0]["lookup_error"] == {
         "code": "live-lookup-failed",
@@ -459,7 +461,7 @@ def test_one_downloaded_payload_feeds_both_the_raw_sha_and_the_revision_key(tmp_
     inventory = _harvested(tmp_path, 1)
     site = _install(monkeypatch, RecordingSite(LIVE_ENV, workbooks=inventory))
 
-    origin = prov.build(tmp_path, LIVE_ENV)["inputs"][0]["origin"]
+    origin = prov.build(tmp_path, LIVE_ENV, live_lookup=True)["inputs"][0]["origin"]
 
     luid = inventory[0]["id"]
     assert site.count("content") == 1
@@ -482,7 +484,7 @@ def test_a_dead_inventory_is_asked_once_and_every_input_keeps_its_fingerprint(tm
     site = _install(monkeypatch, RecordingSite(LIVE_ENV, **kwargs))
     reporter = RecordingReporter()
 
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
 
     assert site.count("inventory") == 1
     assert site.count("content") == 0
@@ -507,7 +509,7 @@ def test_a_dead_content_call_latches_that_luid_only(tmp_path, monkeypatch):
     inventory = [{"id": dead, "name": "Dead"}, {"id": alive, "name": "Alive"}]
     site = _install(monkeypatch, RecordingSite(LIVE_ENV, workbooks=inventory, content_errors=[dead]))
 
-    records = prov.build(tmp_path, LIVE_ENV)["inputs"]
+    records = prov.build(tmp_path, LIVE_ENV, live_lookup=True)["inputs"]
 
     assert site.count("content") == 2, "one attempt for the dead LUID, one download for the healthy one"
     dead_records = [r for r in records if r["input"]["file"].startswith(dead)]
@@ -545,7 +547,7 @@ def test_the_completed_result_survives_a_signout_that_raises_outright(tmp_path, 
 
     _install(monkeypatch, HostileSignOut(LIVE_ENV, workbooks=inventory))
 
-    result = prov.build(tmp_path, LIVE_ENV)
+    result = prov.build(tmp_path, LIVE_ENV, live_lookup=True)
 
     assert result["input_count"] == 2
     assert sum(1 for record in result["inputs"] if record.get("origin")) == 2
@@ -587,7 +589,7 @@ def test_a_scrub_failure_still_redacts_the_local_strings_it_keeps(tmp_path, monk
         return real_scrub(value, redactor)
 
     monkeypatch.setattr(prov, "scrub_tree", fails_once_on_the_live_tree)
-    result = prov.build(tmp_path, env)
+    result = prov.build(tmp_path, env, live_lookup=True)
 
     record = result["inputs"][0]
     assert secret not in json.dumps(result)
@@ -608,7 +610,7 @@ def test_an_unusable_redactor_keeps_only_derived_evidence(tmp_path, monkeypatch)
             raise RuntimeError("the redactor is broken")
 
     site = _install(monkeypatch, UnusableRedactor(env, workbooks=[]))
-    result = prov.build(tmp_path, env)
+    result = prov.build(tmp_path, env, live_lookup=True)
 
     text = json.dumps(result)
     for credential in (secret, pat_name, token):
@@ -636,7 +638,7 @@ def test_an_unreadable_site_copy_is_unavailable_not_a_byte_difference(tmp_path, 
     inventory = [{"id": luid, "name": "Refused"}, {"id": healthy, "name": "Healthy"}]
     site = _install(monkeypatch, RecordingSite(LIVE_ENV, workbooks=inventory, content_status={luid: 404}))
 
-    records = prov.build(tmp_path, LIVE_ENV)["inputs"]
+    records = prov.build(tmp_path, LIVE_ENV, live_lookup=True)["inputs"]
 
     assert site.count("content") == 2, "one refusal for both refused inputs, one real download"
     assert "not for you" not in json.dumps(records), "no response body reaches the record"
@@ -846,7 +848,7 @@ def test_a_checkpoint_carries_only_derived_evidence_while_the_snapshot_may_carry
     site = _install(monkeypatch, RecordingSite(LIVE_ENV, workbooks=[{"id": luid, "name": "Fixture"}]))
     reporter = RecordingReporter()
 
-    prov.build(tmp_path, LIVE_ENV, reporter)
+    prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
 
     checkpoint = reporter.of_kind(prov.MSG_CHECKPOINT)[0]
     checkpointed = json.dumps(checkpoint)
@@ -873,7 +875,7 @@ def test_the_safe_snapshot_leaves_before_a_failing_sign_out_and_the_failure_is_t
     )
     reporter = RecordingReporter()
 
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
 
     snapshot_at = reporter.kinds().index(prov.MSG_SAFE_SNAPSHOT)
     sign_out_at = reporter.messages.index(reporter.operations("sign-out")[0])
@@ -972,7 +974,7 @@ def test_cancellation_is_checked_at_every_expensive_boundary(
     monkeypatch.setattr(prov, "fingerprint", counted_fingerprint)
     monkeypatch.setattr(prov, "scrub_tree", counted_scrub)
     monkeypatch.setattr(prov, "collect_inputs", counted_discovery)
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
 
     actual = (
         len(fingerprint_calls),
@@ -1005,7 +1007,7 @@ def test_cancellation_before_scrub_fallback_does_not_call_the_redactor_again(tmp
         raise RuntimeError("private-response-must-not-escape")
 
     monkeypatch.setattr(prov, "scrub_tree", failing_scrub)
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
     assert len(calls) == 1, "CANCEL_SCRUB_FALLBACK: redaction was retried after cancellation"
     assert site.count("signout") == 0
     assert result["input_count"] == 2 and result["phase"]["status"] == "partial"
@@ -1040,7 +1042,7 @@ def test_dynamic_exception_class_names_are_not_a_diagnostic_escape(tmp_path: Pat
     hostile_class = type(r"C:\private\credential", (Exception,), {})
     _install(monkeypatch, RecordingSite(LIVE_ENV, workbooks=inventory, signout_error=hostile_class("private-response")))
     with caplog.at_level("DEBUG"):
-        result = prov.build(tmp_path, LIVE_ENV)
+        result = prov.build(tmp_path, LIVE_ENV, live_lookup=True)
     rendered = json.dumps(result) + "\n".join(record.getMessage() for record in caplog.records)
     assert "private" not in rendered
     assert result["phase"]["errors"][-1]["exception_class"] == "Exception"
@@ -1070,7 +1072,7 @@ def test_production_live_wire_reconciles_with_independent_transport_counts(
     reporter = prov.WorkerReporter(
         SimpleNamespace(send=lambda message: messages.append(json.loads(json.dumps(message))))
     )
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
     reporter.terminal(result)
     state = estate._ProvenanceState(emit=lambda *_args: None)  # pylint: disable=protected-access
     for message in messages:
@@ -1107,7 +1109,7 @@ def test_production_sign_in_refusal_needs_no_inapplicable_inventory_or_cleanup(t
 
     monkeypatch.setattr(site, "sign_in", refused)
     reporter = RecordingReporter()
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
     reporter.terminal(result)
     state = estate._ProvenanceState(emit=lambda *_args: None)  # pylint: disable=protected-access
     for message in reporter.messages:
@@ -1245,7 +1247,7 @@ def _build_inventory_page(tmp_path: Path, monkeypatch, row_count: int, paginatio
         _twbx(tmp_path, f"{_fixture_luid(0)}_{suffix}")
     _twbx(tmp_path, f"{_fixture_luid(2000)}_Absent")
     site = _install(monkeypatch, RecordingSite(LIVE_ENV, inventory_document=_inventory_page(row_count, pagination)))
-    return site, prov.build(tmp_path, LIVE_ENV)
+    return site, prov.build(tmp_path, LIVE_ENV, live_lookup=True)
 
 
 def _assert_page_call_budget_and_fingerprints(site: RecordingSite, result: dict, tmp_path: Path) -> None:
@@ -1394,7 +1396,7 @@ def test_inventory_failure_does_not_acquire_a_pagination_state(
 ) -> None:
     _harvested(tmp_path, 2)
     site = _install(monkeypatch, RecordingSite(LIVE_ENV, **kwargs))
-    result = prov.build(tmp_path, LIVE_ENV)
+    result = prov.build(tmp_path, LIVE_ENV, live_lookup=True)
     assert site.inventory_completeness is None, "FAILED_INVENTORY_HAS_NO_PAGINATION_STATE"
     assert result["phase"]["status"] == "partial"
     assert (
@@ -1452,7 +1454,7 @@ def test_real_worker_emits_one_raw_parse_outcome_before_content(
     channel = SimpleNamespace(
         send=lambda message: messages.append(json.loads(json.dumps(message, allow_nan=False))), close=lambda: None
     )
-    prov.provenance_worker(channel, None, {"input": str(tmp_path)})
+    prov.provenance_worker(channel, None, {"input": str(tmp_path), "live_lookup": True})
     kinds = [message["kind"] for message in messages]
     assert kinds.count("inventory-facts") == int(failure is None), "PARSE_FACTS_EXACTLY_ONCE"
     assert kinds.count("inventory-failed") == int(failure is not None), "FAILED_PARSE_NO_SUCCESS_FACTS"
@@ -1489,7 +1491,7 @@ def test_parent_classifies_raw_facts_even_when_worker_classification_is_wrong(tm
     classify = prov._inventory_completeness  # pylint: disable=protected-access
     monkeypatch.setattr(prov, "_inventory_completeness", lambda *args: classify(*args)._replace(status="complete"))
     reporter = RecordingReporter()
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
     reporter.terminal(result)
     assert result["phase"] == {"status": "success", "errors": []}, "control must contain the wrong worker verdict"
     state = estate._ProvenanceState(emit=lambda *_args: None)  # pylint: disable=protected-access
@@ -1514,7 +1516,7 @@ def test_pagination_diagnostics_and_progress_never_copy_response_text(tmp_path: 
     _twbx(tmp_path, f"{_fixture_luid(2000)}_Absent")
     _install(monkeypatch, RecordingSite(LIVE_ENV, inventory_document=_inventory_page(1000, metadata)))
     reporter = RecordingReporter()
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
     reporter.terminal(result)
     emitted = []
     state = estate._ProvenanceState(emit=lambda *args: emitted.append(args))
@@ -1626,7 +1628,7 @@ def test_published_dependency_resolves_only_current_case_preserved_source_and_co
     tmp_path: Path, monkeypatch
 ) -> None:
     path, site = _published_setup(tmp_path, monkeypatch)
-    result = prov.build(path, LIVE_ENV)
+    result = prov.build(path, LIVE_ENV, live_lookup=True)
     assert _association(result) == {
         "schema": "tableau-published-dependencies/v1",
         "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -1665,7 +1667,7 @@ def test_published_non_authoritative_lookup_hints_never_select_a_datasource(
     else:
         payload = _published_xml("SalesFeed%2Cname%3Aeq%3ASalesFeed")
     path, site = _published_setup(tmp_path, monkeypatch, payload)
-    rows = _association(prov.build(path, LIVE_ENV))["rows"]
+    rows = _association(prov.build(path, LIVE_ENV, live_lookup=True))["rows"]
     assert rows[0]["state"] == "cannot_establish" and rows[0]["candidate_count"] is None
     assert "datasource_luid" not in rows[0] and site.queries() == []
 
@@ -1680,7 +1682,7 @@ def test_published_zero_candidates_never_certify_absence_from_filtered_catalog(
     status, payload = site._call("GET", f"/sites/{P_SITE}/datasources/{P_DATASOURCE}")
     assert status == 200 and json.loads(payload)["datasource"]["contentUrl"] == "SalesFeed"
     details_before = site.detail_count()
-    row = _association(prov.build(path, LIVE_ENV))["rows"][0]
+    row = _association(prov.build(path, LIVE_ENV, live_lookup=True))["rows"][0]
     assert row["state"] == "cannot_establish", "P_FILTERED_ZERO_IS_NOT_ABSENCE"
     assert row["candidate_count"] is None, "P_FILTERED_ZERO_IS_NOT_ABSENCE"
     assert "datasource_luid" not in row and site.detail_count() == details_before, "P_NO_INVENTED_DETAIL_IDENTITY"
@@ -1696,7 +1698,7 @@ def test_published_visible_page_never_proves_unfiltered_catalog_permissions(
 ) -> None:
     path, site = _published_setup(tmp_path, monkeypatch)
     site.user = user
-    row = _association(prov.build(path, LIVE_ENV))["rows"][0]
+    row = _association(prov.build(path, LIVE_ENV, live_lookup=True))["rows"][0]
     assert row["state"] == "cannot_establish" and row["candidate_count"] is None, "P_CATALOG_VISIBILITY"
     assert site.queries() == [] and site.detail_count() == 0
 
@@ -1710,7 +1712,7 @@ def test_published_detail_must_confirm_the_exact_current_candidate(tmp_path: Pat
         site.detail = {}
     else:
         site.detail["datasource"][defect] = "renamed-or-new-revision"
-    result = prov.build(path, LIVE_ENV)
+    result = prov.build(path, LIVE_ENV, live_lookup=True)
     row = _association(result)["rows"][0]
     assert row["state"] == "cannot_establish" and row["candidate_count"] is None, "P_DETAIL_CONFIRMATION"
     assert "datasource_luid" not in row and site.detail_count() == 1
@@ -1732,7 +1734,7 @@ def test_published_catalog_failures_preserve_otherwise_valid_provenance(
         site.catalog["pagination"]["totalAvailable"] = 2
     else:
         del site.catalog["pagination"]["totalAvailable"]
-    result = prov.build(path, LIVE_ENV)
+    result = prov.build(path, LIVE_ENV, live_lookup=True)
     assert _association(result)["rows"][0]["state"] == "cannot_establish", "P_CATALOG_COMPLETENESS"
     assert _association(result)["rows"][0]["candidate_count"] is None
     assert result["inputs"][0]["origin"]["match"] == "sha256" and prov.is_success(result)
@@ -1832,7 +1834,7 @@ def test_published_source_revision_must_be_confirmed(tmp_path: Path, monkeypatch
     site.remote_bytes = _published_xml("AnotherRevision")
     if kind == "incomparable":
         monkeypatch.setattr(site, "content_revision_key", lambda _luid: oid.RevisionKey("raw-sha256-v1", "f" * 64))
-    block = _association(prov.build(path, LIVE_ENV))
+    block = _association(prov.build(path, LIVE_ENV, live_lookup=True))
     assert block["source_match"] == "unestablished" and block["rows"][0]["state"] == "cannot_establish"
     assert site.queries() == []
 
@@ -1844,7 +1846,7 @@ def test_published_repacked_equal_revision_is_independently_confirmed(tmp_path: 
         for member in source.namelist():
             archive.writestr(member, source.read(member))
     site = _install(monkeypatch, PublishedSite(remote.getvalue()))
-    result = prov.build(path, LIVE_ENV)
+    result = prov.build(path, LIVE_ENV, live_lookup=True)
     assert result["inputs"][0]["origin"]["match"] == "name_only"
     assert _association(result)["source_match"] == "revision_same"
     assert _association(result)["rows"][0]["datasource_luid"] == P_DATASOURCE and site.detail_count() == 1
@@ -1863,7 +1865,7 @@ def test_published_association_requires_a_uniquely_established_workbook(tmp_path
             "workbooks": {"workbook": site._site_workbooks},
             "pagination": {"pageNumber": 1, "pageSize": 1000, "totalAvailable": 2},
         }
-    block = _association(prov.build(path, LIVE_ENV))
+    block = _association(prov.build(path, LIVE_ENV, live_lookup=True))
     assert block["source_match"] == "unestablished" and block["rows"][0]["candidate_count"] is None
     assert site.queries() == []
 
@@ -1872,14 +1874,14 @@ def test_published_occurrences_are_not_deduplicated_but_catalog_and_detail_are_c
     tmp_path: Path, monkeypatch
 ) -> None:
     path, site = _published_setup(tmp_path, monkeypatch, _published_xml("SalesFeed", "SalesFeed"))
-    result = prov.build(path, LIVE_ENV)
+    result = prov.build(path, LIVE_ENV, live_lookup=True)
     rows = _association(result)["rows"]
     assert [row["source_ordinal"] for row in rows] == [1, 2]
     assert [row["published_key"] for row in rows] == ["site/salesfeed", "site/salesfeed"]
     assert all(row["state"] == "resolved" for row in rows)
     assert len(site.queries()) == site.detail_count() == 1 and len(site.served[P_WORKBOOK]) == 2
     fresh = _install(monkeypatch, PublishedSite(path.read_bytes()))
-    prov.build(path, LIVE_ENV)
+    prov.build(path, LIVE_ENV, live_lookup=True)
     assert len(fresh.queries()) == fresh.detail_count() == 1
 
 
@@ -1891,7 +1893,7 @@ def test_published_catalog_private_rows_and_reflected_credentials_never_enter_di
     site.catalog["datasources"]["datasource"][0].update(name=private[0], description=" ".join(private))
     site.detail["datasource"].update(name=private[0], description=" ".join(private))
     reporter = RecordingReporter()
-    result = prov.build(path, LIVE_ENV, reporter)
+    result = prov.build(path, LIVE_ENV, reporter, live_lookup=True)
     assert _association(result)["rows"][0]["state"] == "resolved"
     output = json.dumps({"result": result, "wire": reporter.messages}) + caplog.text + str(capsys.readouterr())
     assert all(secret not in output for secret in private), "P_CATALOG_DIAGNOSTIC_PRIVACY"
@@ -1903,7 +1905,7 @@ def test_published_cancellation_retains_only_safe_partial_provenance(tmp_path: P
     path, site = _published_setup(tmp_path, monkeypatch)
     reporter = RecordingReporter()
     site.before_catalog = lambda: setattr(reporter, "cancelled", True)
-    result = prov.build(path, LIVE_ENV, reporter)
+    result = prov.build(path, LIVE_ENV, reporter, live_lookup=True)
     assert result["phase"]["status"] == "partial" and result["phase"]["errors"][-1]["code"] == "cancelled"
     assert result["inputs"][0]["input"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert "origin" not in result["inputs"][0] and "published_occurrences" not in result["inputs"][0]
@@ -1940,7 +1942,7 @@ def test_published_real_producer_messages_reconcile_with_supervisor(tmp_path: Pa
     elif case == "cannot_establish":
         site.catalog_error = TimeoutError("private catalog exception")
     reporter = RecordingReporter()
-    result = prov.build(path, LIVE_ENV, reporter)
+    result = prov.build(path, LIVE_ENV, reporter, live_lookup=True)
     reporter.terminal(result)
     supervisor = estate._ProvenanceState(emit=lambda *_args: None, launch_inputs=(path,))
     for message in reporter.messages:
@@ -1967,7 +1969,7 @@ def _published_capture(path: Path, env: dict) -> tuple[dict, PublishedMessages]:
     """Capture the production reporter, preserving the same copy boundary as a real JSON channel."""
     messages = PublishedMessages(tuple(prov.collect_inputs(path)))
     reporter = prov.WorkerReporter(SimpleNamespace(send=lambda message: messages.append(copy.deepcopy(message))))
-    result = prov.build(path, env, reporter)
+    result = prov.build(path, env, reporter, live_lookup=bool(env))
     reporter.terminal(result)
     return result, messages
 
@@ -2745,7 +2747,9 @@ def test_r2_published_post_scrub_identity_is_non_success_before_snapshot_and_sta
     assert _published_replay(messages)[0] is None
     out = tmp_path / "source-provenance.json"
     monkeypatch.setattr(prov, "resolve_env", lambda _path: env)
-    monkeypatch.setattr(sys, "argv", ["stamp_tableau_provenance.py", "--input", str(path), "--out", str(out)])
+    monkeypatch.setattr(
+        sys, "argv", ["stamp_tableau_provenance.py", "--input", str(path), "--out", str(out), "--tableau-live-lookup"]
+    )
     assert prov.main() == 1, "R2_POST_SCRUB_CLI_EXIT"
     published = json.loads(out.read_text(encoding="utf-8"))
     assert not prov.is_success(published) and published["inputs"][0]["origin"] is None, "R2_POST_SCRUB_PUBLICATION"
@@ -2860,7 +2864,7 @@ def _published_between_inputs(tmp_path: Path, monkeypatch, change: str) -> tuple
             }
 
     reporter = prov.WorkerReporter(SimpleNamespace(send=send))
-    result = prov.build(tmp_path, LIVE_ENV, reporter)
+    result = prov.build(tmp_path, LIVE_ENV, reporter, live_lookup=True)
     reporter.terminal(result)
     assert len(boundary) == 1, "P_CURRENT_INPUT_BOUNDARY_REACHED"
     return result, messages, site, site.calls[boundary[0] :]

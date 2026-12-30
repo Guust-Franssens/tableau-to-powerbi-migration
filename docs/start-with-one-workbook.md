@@ -1,8 +1,8 @@
 # Start with one workbook
 
-You have **one** Tableau dashboard and its screenshots. No Tableau Server connection, no estate
-sweep. The repository-manual workflow was exercised end to end on 2026-09-04 with no
-`TABLEAU_SERVER_URL` and no PAT set. Choose the route before using its layout.
+You have **one Tableau workbook**. You can convert it before you have screenshots, without a
+Tableau Server connection or an estate sweep. Manual screenshots support a **reviewable draft**,
+not final fidelity sign-off.
 
 For a whole site instead, see [`AGENTS.md`](../AGENTS.md) → *Starting a migration*.
 
@@ -72,32 +72,25 @@ migrations/workbooks/<your-slug>/
 `source/` and `reference/` are **git-ignored**, so a workbook holding customer data never lands in a
 commit.
 
-## 2. Drop the screenshots in
+## 2. Supply only missing screenshots
 
-One PNG per dashboard page, in `migrations/workbooks/<your-slug>/reference/`:
+After conversion, the capture command below lists visible pages still missing a reference.
+Save one legible, full-page PNG per listed page. For example, for `Sales Overview`:
 
 ```
-reference/tableau-<exact dashboard name>.png
+reference/Sales Overview.png
 ```
 
-Three rules, all of them load-bearing:
-
-| Rule | Why |
-|---|---|
-| The name must start with **`tableau-`** and end in **`.png`** | Anything else is not read. A `.jpg` or a plain `overview.png` is now reported by name with the reason, but it is still not used. |
-| The rest of the name is the **exact** Tableau dashboard name | It is matched case-insensitively, spaces and all — **not** slugified. `tableau-Sales Overview.png` matches the dashboard `Sales Overview`; `tableau-sales-overview.png` does **not**. An unrepresentable, different or ambiguous name remains an identity gap; `--manual-object-type dashboard` declares kind only, not identity. |
-| Full page, legible, one per page | It is candidate evidence, subject to the manifest's attribution, integrity and grade checks, not automatic fidelity ground truth. Anything below 64 px on either edge is rejected as illegible. |
-
-Small files are fine — a simple dashboard PNG is often under 20 KB, and that is not a problem.
+Use the Tableau page name, including spaces. With `--bundle`, no prefix is needed.
+Existing `tableau-` screenshots still work when the match is unique. If a name is unfamiliar
+or ambiguous, identify the page it shows instead of exporting it again. Keep the original
+files; the command never renames them.
 
 ## 3. What you get, and what you do not
 
-An adopted screenshot is recorded as **layout + text** evidence by default. Only an accepted,
-current-source, per-object record can meet the default reference bar; adoption alone is not
-readiness or fidelity sign-off. If you personally captured full-resolution evidence with filters
-pinned, `--manual-validation-grade` records **your assertion**, not independent verification of its
-depicted revision/state. Do not add it merely to make the gate green. Read the accepted capabilities
-and ceiling in the manifest/readiness result, not the directory name.
+Manual screenshots provide **layout + text** only. They do not prove filter settings, values or
+the depicted workbook revision. If the converted report is unavailable, visibility is unknown;
+the command does not guess from the list of worksheets.
 
 ## 4. The command sequence
 
@@ -121,7 +114,7 @@ uv run --frozen python scripts\parse_tableau.py "migrations\workbooks\<slug>\sou
 
 uv run --frozen python scripts\run_estate.py --input "migrations\workbooks\<slug>\source" --output $run.bundle
 
-uv run --frozen python scripts\capture_tableau_reference.py "migrations\workbooks\<slug>"
+uv run --frozen python scripts\capture_tableau_reference.py "migrations\workbooks\<slug>" --bundle $run.bundle
 
 uv run --frozen python scripts\check_reference_readiness.py $run.bundle `
     --source "migrations\workbooks\<slug>\source\<workbook>.twbx" `
@@ -131,16 +124,15 @@ uv run --frozen python scripts\check_reference_readiness.py $run.bundle `
 All four can exit **0** with usable evidence and successful conversion. Judge each operation by its
 own exit code, never by printed success text or another operation's result.
 
-- **Step 1** writes the normalized `migration-spec.json`. Run it *before* step 3 — that is where the
-  dashboard/worksheet names come from.
+- **Step 1** writes the normalized `migration-spec.json`.
 - **Step 2** runs the deterministic conversion engine over the single workbook and produces the
   PBIP bundle plus a per-workbook handover slice. Missing images do not prevent this step; unrelated
   engine failures still need attention.
-- **Step 3** optionally captures/adopts available images and writes `reference/manifest.json`. Every file it did **not**
-  adopt is named in the output with the reason. Exit 1 with `REJECTED, not missing` means your file is
-  there and unusable, not absent. An existing manifest can short-circuit to exit 0: use `--force`
-  after changing the source or recapturing, then rerun readiness. Neither that exit nor an empty
-  `--structural-only` capture manifest clears readiness or authorizes model-only data access.
+- **Step 3** checks existing evidence and reports missing screenshots. After adding or replacing
+  PNGs, rerun the **same command**. It refreshes `reference/manifest.json` without recapturing
+  other providers. For a workbook outside `source/`, add `--source "<path-to-workbook>"`.
+  Exit 1 means no reference was acquired; `REJECTED, not missing` identifies an unusable file.
+  Exit 0 can still mean partial coverage. Neither exit authorizes dispatch.
 - **Step 4** checks the **reference prerequisite for agentic fidelity work**, using the exact
   source and reference paths above. Exit 1 or 3 is not a pass: resolve the evidence finding before
   that dispatch, not before the already-completed engine emission. Default reference `READY` is

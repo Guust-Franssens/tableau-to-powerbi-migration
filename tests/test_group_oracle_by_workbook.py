@@ -142,6 +142,69 @@ def test_a_cross_project_caption_suffix_is_reported_unmatched_not_silently_match
 # --------------------------------------------------------------------------- evidence grade
 
 
+@pytest.mark.parametrize("missing", ["image", "svg", "pdf", None])
+def test_visual_batch_requires_requested_render_statuses(tmp_path: Path, missing: str | None) -> None:
+    """Recorded failures are counted; a missing status is a malformed capture."""
+    view = _view("Sales", "Detail", "aaa")
+    del view["data"]
+    view.update(flags=["data_not_requested"], svg={"status": "transient"}, pdf={"status": "ok", "path": "images/a.pdf"})
+    if missing:
+        del view[missing]
+    payload = {"schema": grp.CAPTURE_SCHEMA, "views": [view], "requested_renders": ["png", "svg", "pdf"]}
+    (tmp_path / grp.MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
+    if missing:
+        with pytest.raises(grp.MalformedCaptureManifest, match="lacks a requested"):
+            grp.load_manifest(tmp_path)
+    else:
+        manifest = grp.load_manifest(tmp_path)
+        assert grp.subset_manifest(manifest, "Sales", manifest["views"])["failed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("image", "failed", "blocked"),
+    [("ok", 0, 0), ("transient", 1, 0), ("source_credential", 0, 1)],
+)
+def test_grouping_distinguishes_unrequested_data_from_missing_data(
+    tmp_path: Path, image: str, failed: int, blocked: int
+) -> None:
+    """Only explicitly visual captures can omit the data leg."""
+    view = _view("Sales", "Detail", "aaa", image=image)
+    del view["data"]
+    assert grp.subset_manifest({}, "Sales", [view])["failed"] == 1
+    view["flags"] = ["data_not_requested"]
+    root = _migrations(tmp_path, "sales")
+    assert grp.run(_capture(tmp_path, [view]), root, dry_run=False) == 0
+    subset = json.loads((root / "sales" / "reference" / "oracle-manifest.json").read_text(encoding="utf-8"))
+    assert (subset["data_ok"], subset["failed"], subset["credential_blocked"]) == (0, failed, blocked)
+
+
+@pytest.mark.parametrize(
+    ("data", "retry", "failed"),
+    [("ok", None, 0), ("transient", None, 1), (None, None, 1), (None, ["image"], 0), (None, ["data"], 1)],
+)
+def test_visual_request_does_not_cancel_a_prior_data_request(
+    tmp_path: Path, data: str | None, retry: list[str] | None, failed: int
+) -> None:
+    """A newer render retry inherits the visual scope; a newer visual run cannot waive earlier data."""
+    revision = "2026-08-17T00:00:00Z"
+    visual = {**_view("Sales", "Detail", "aaa"), "updated_at": revision, "flags": ["data_not_requested"]}
+    del visual["data"]
+    other = {**_view("Sales", "Detail", "aaa", data=data), "updated_at": revision}
+    if data is None:
+        del other["data"]
+    batches = grp.load_batches([_capture(tmp_path / "other", [other]), _capture(tmp_path / "visual", [visual])])
+    for batch in batches:
+        batch.manifest.update(server="https://example.test", site="site")
+    if retry:
+        batches[0].manifest.update(
+            recovery={"selected_legs_by_view": {"aaa": retry}}, captured_at="2026-09-01T00:00:00Z"
+        )
+    merged, _, _ = grp.merge_batches(batches)
+    subset = grp.subset_manifest(merged, "Sales", merged["views"])
+    assert (subset["data_ok"], subset["failed"]) == (int(data == "ok"), failed)
+    assert ("data_not_requested" in merged["views"][0].get("flags", [])) == (retry == ["image"])
+
+
 def test_a_failed_view_is_not_copied_but_is_still_counted_in_the_workbook_manifest(tmp_path):
     """A folder holding only the successes reads as a complete capture. It is not one."""
     views = [_view("Sales", "Good", "aaa"), _view("Sales", "Blocked", "bbb", data="source_credential")]
