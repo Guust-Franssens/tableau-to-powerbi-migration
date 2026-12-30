@@ -31,7 +31,7 @@ import package_filesystem as pfs
 import stamp_tableau_provenance as prov
 import unit_ids
 from bundle_corpus import PACKAGE_MARKER, classify_target, is_reparse_entry
-from migration_bundle import ENGINE_RECEIPT, sha256_file
+from migration_bundle import ENGINE_RECEIPT
 from work_dirs import CANONICAL_SUBDIRS, REPO_ROOT, RUN_LOCATION_INTACT, check_run_location
 
 PACKAGE_SEARCH_DEPTH = 3  # Flat packages and the retained batch layouts; never an estate crawler.
@@ -969,6 +969,8 @@ def _path_budget(run: Path, states: dict[str, str]) -> dict[str, Any]:
 
 
 def _retained_file(run: Path, selection: dict[str, Any]) -> tuple[Path | None, str | None]:
+    from migration_bundle import sha256_file  # pylint: disable=import-outside-toplevel
+
     relative = selection.get("file")
     name = relative.removeprefix("assets/") if isinstance(relative, str) else ""
     if (
