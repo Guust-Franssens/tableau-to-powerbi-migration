@@ -9,22 +9,37 @@ export function lineageOnly(snap) {
         next_action?.gate === "evidence_unassessable" && next_action.details?.every(lineage) === true;
 }
 
+function counts(items, label) {
+    const totals = new Map();
+    for (const item of items) {
+        const key = label(item);
+        totals.set(key, (totals.get(key) ?? 0) + 1);
+    }
+    return totals;
+}
+
+export function projectLabels(plan) {
+    const projects = new Map(plan.workbooks.filter(b => b.project_luid).map(b => [b.project_luid, b.project]));
+    for (const row of plan.project_tree ?? []) {
+        const label = row.path_label ?? row.name;
+        if (row.luid && label) projects.set(row.luid, label);
+    }
+    const names = counts(projects.values(), name => name);
+    for (const [id, name] of projects) {
+        if (!name) projects.set(id, id);
+        else if (names.get(name) > 1) projects.set(id, `${name} · ${id}`);
+    }
+    return projects;
+}
+
 // Names only determine how much context to display, never which records are linked.
 export function displayNames(items, projects) {
-    function counts(label) {
-        const totals = new Map();
-        for (const item of items) {
-            const key = label(item);
-            totals.set(key, (totals.get(key) ?? 0) + 1);
-        }
-        return totals;
-    }
-    const names = counts(item => item.name);
+    const names = counts(items, item => item.name);
     const qualify = item => {
         const project = projects.get(item.project_luid) || item.project;
         return names.get(item.name) > 1 ? `${item.name} · ${project || item.luid}` : item.name;
     };
-    const qualified = counts(qualify);
+    const qualified = counts(items, qualify);
     return item => {
         const text = qualify(item);
         return qualified.get(text) > 1 ? `${text} · ${item.luid}` : text;
@@ -65,12 +80,12 @@ export function scatterLayout(books, width, height) {
 }
 
 // Display filters never turn a name match into a dependency or an approved scope.
-export function selectBooks(plan, filters) {
+export function selectBooks(plan, filters, projects = projectLabels(plan)) {
     const { q, tier, source, project, min, max, coverage } = filters;
     const consumers = source ? new Set(plan.datasources.find(s => s.luid === source)?.consumers) : null;
     const query = q.trim().toLowerCase();
     return plan.workbooks.filter(book =>
-        (!query || [book.name, book.project, book.luid].some(v => String(v ?? "").toLowerCase().includes(query))) &&
+        (!query || [book.name, projects.get(book.project_luid), book.project, book.luid].some(v => String(v ?? "").toLowerCase().includes(query))) &&
         (!tier || book.tier === tier) &&
         (!project || book.project_luid === project) &&
         (!consumers || consumers.has(book.luid)) &&

@@ -1,5 +1,5 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
-import { displayNames, lineageOnly, recordedCost, selectBooks, usageCuts } from "./workspace.mjs";
+import { displayNames, lineageOnly, projectLabels, recordedCost, selectBooks, usageCuts } from "./workspace.mjs";
 import { analysisPanel } from "./analysis.mjs";
 
 const key = new URLSearchParams(location.search).get("k") ?? "";
@@ -95,10 +95,14 @@ function assessmentView(env) {
     const books = plan.workbooks;
     const incomplete = env.assessment.assessment === "degraded_primary";
     const cuts = incomplete ? [] : usageCuts(plan);
-    const projectNames = new Map((plan.project_tree ?? []).map(p => [p.luid, p.name]));
+    const projectNames = projectLabels(plan);
     const bookName = displayNames(books, projectNames);
     const sourceName = displayNames(plan.datasources, projectNames);
     const projectOf = item => projectNames.get(item.project_luid) || item.project || "Project unknown";
+    function workbookLabel(book, cls) {
+        const name = bookName(book);
+        return h("span", {class: cls}, name, name === book.name ? h("small", {}, projectOf(book)) : null);
+    }
     const sources = plan.datasources.filter(s => s.consumers.length).sort((a, b) => b.consumers.length - a.consumers.length);
     const projects = new Map(books.filter(b => b.project_luid).map(b => [b.project_luid, b.project]));
     const tiers = new Map();
@@ -134,7 +138,7 @@ function assessmentView(env) {
         const uncertain = plan.tiers_provisional || plan.sparse;
         const refs = references.get(b.luid);
         return h("details", { class: "book" },
-            h("summary", {}, h("span", { class: "book-name" }, show(b.name), h("small", {}, projectOf(b))),
+            h("summary", {}, workbookLabel(b, "book-name"),
                 b.views_lifetime == null ? h("span", { class: "volume" }, "Unknown") :
                 h("span", { class: "volume" }, h("span", {class: "track", "aria-hidden": "true"},
                     h("span", {style: `width:${100 * b.views_lifetime / maxViews}%`})),
@@ -163,7 +167,7 @@ function assessmentView(env) {
         filtersLabel.textContent = advanced ? `Filters (${advanced})` : "Filters";
         reset.hidden = !Object.values(planFilters).some(Boolean);
         const invalid = (min !== "" && max !== "" && Number(min) > Number(max)) || controls.querySelector(":invalid");
-        const shown = invalid ? [] : selectBooks(plan, planFilters);
+        const shown = invalid ? [] : selectBooks(plan, planFilters, projectNames);
         count.textContent = invalid ? "Invalid range" : `${shown.length} of ${books.length}`;
         rows.clear();
         for (const book of shown) rows.set(book, bookRow(book));
@@ -173,7 +177,7 @@ function assessmentView(env) {
         const cut = cuts.find(c => c.target === planFilters.coverage);
         activeFilters.textContent = [
             cut && `${cut.target}% target: top ${cut.rank} · ${percent(cut.share)} of estate views`,
-            planFilters.project && `Project: ${projects.get(planFilters.project) || planFilters.project}`,
+            planFilters.project && `Project: ${projectNames.get(planFilters.project) || planFilters.project}`,
             source && `Source: ${sourceName(source)}`, planFilters.tier && `Tier: ${label(planFilters.tier)}`,
             min !== "" && `Score ≥ ${min}`, max !== "" && `Score ≤ ${max}`,
         ].filter(Boolean).join(" · ");
@@ -226,7 +230,7 @@ function assessmentView(env) {
     });
     analysisState.view ??= plan.ambiguous_references.length ? "Lineage" : "Usage";
     const analysis = analysisPanel(h, env, analysisState, {
-        focusSource, openBook, bookName, sourceName, projectOf, cuts, coverage, percent, scoreMark,
+        focusSource, openBook, bookName, sourceName, projectOf, workbookLabel, cuts, coverage, percent, scoreMark,
     });
     redraw();
     return h("section", { class: "assessment" },

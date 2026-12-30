@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPanel } from "../server.mjs";
 import { readRun, summarize } from "../status.mjs";
-import { displayNames, lineageOnly, recordedCost, scatterLayout, selectBooks, usageCuts } from "../workspace.mjs";
+import { displayNames, lineageOnly, projectLabels, recordedCost, scatterLayout, selectBooks, usageCuts } from "../workspace.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "t2p-canvas-")));
@@ -81,9 +81,24 @@ test("only a lone partial assessment lineage finding belongs inside the tab", ()
     assert.equal(snapshot.state, "partial");
     for (const change of [
         {findings: [finding, mixed]}, {findings: [mixed]}, {planning: null}, {planning: {degraded: true}},
+        {recorded_phases: [{failed: true}]},
         {recorded_failures: [{phase: "survey"}]}, {next_action: {...envelope.next_action, details: [mixed]}},
     ]) assert.equal(lineageOnly({...snapshot, envelope: {...envelope, ...change}}), false);
     assert.equal(lineageOnly({...snapshot, exitCode: 2}), false);
+});
+
+test("equal project leaves stay distinct and workbook search matches the displayed path", () => {
+    const workbooks = ["p1", "p2"].map((project_luid, i) => ({luid: `w${i}`, name: "Orders", project_luid, project: null}));
+    const project_tree = workbooks.map(b => ({luid: b.project_luid, name: "Finance"}));
+    const plan = {workbooks, project_tree};
+    const label = displayNames(workbooks, projectLabels(plan));
+    assert.deepEqual(workbooks.map(label), ["Orders · Finance · p1", "Orders · Finance · p2"]);
+    const search = q => selectBooks(plan, {q, min: "", max: ""});
+    assert.deepEqual(search("finance"), workbooks);
+    project_tree[0].path_label = "East / Finance";
+    project_tree[1].path_label = "West / Finance";
+    assert.deepEqual(search("WEST / Finance"), [workbooks[1]]);
+    assert.equal(projectLabels(plan).get("p1"), "East / Finance");
 });
 
 test("duplicate labels use exact project IDs, with record IDs for legacy or indistinguishable projects", () => {
@@ -125,6 +140,8 @@ test("coincident and near points remain individually selectable after resizing",
     const groups = width => scatterLayout(books, width, 154).groups.map(g => g.books.map(b => b.luid));
     assert.deepEqual(groups(260), [["0", "1", "2"], ["3"]]);
     assert.deepEqual(groups(800), [["0", "1"], ["2"], ["3"]]);
+    books[1].views_lifetime = 5;
+    assert.deepEqual(groups(260), [["0", "2"], ["1"], ["3"]]);
 });
 
 test("only one exact, attributable exported run may supply combined cost", () => {

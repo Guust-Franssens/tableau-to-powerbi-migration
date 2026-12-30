@@ -1,7 +1,7 @@
 import { scatterLayout } from "./workspace.mjs";
 
 // One chart at a time. Estate-wide evidence stays distinct from the filtered workbook list.
-export function analysisPanel(h, env, state, { focusSource, openBook, bookName, sourceName, projectOf, cuts, coverage, percent, scoreMark }) {
+export function analysisPanel(h, env, state, { focusSource, openBook, bookName, sourceName, projectOf, workbookLabel, cuts, coverage, percent, scoreMark }) {
     const plan = env.planning;
     const books = plan.workbooks;
     const incomplete = env.assessment.assessment_reason === "lineage_incomplete";
@@ -128,7 +128,7 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
         const ambiguous = plan.ambiguous_references;
         const workbook = id => {
             const book = byId.get(id);
-            return book ? h("span", { class: "consumer" }, book.name, h("small", {}, projectOf(book))) :
+            return book ? workbookLabel(book, "consumer") :
                 h("span", {}, "Workbook outside observed inventory");
         };
         function reference(ref) {
