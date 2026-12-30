@@ -53,11 +53,11 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
             const height = 96 * (1 - Number(target) / 100);
             line(`0,${height} 300,${height}`, `gridline cut-${target}`);
             annotations.push(h("span", {class: `target cut-${target}`, style: `bottom:${target}%`}, `${target}%`));
+            annotations.push(h("span", {class: `crossing cut-${target}`, style: `left:${percent(rank / books.length)};bottom:${percent(share)}`}));
             if (sharedRank && target === "99") continue;
             const key = sharedRank ? "both-cuts" : `cut-${target}`;
             line(`${x(rank)},${96 * (1 - share)} ${x(rank)},96`, `guide ${key}`);
-            annotations.push(h("span", {class: `crossing ${key}`, style: `left:${percent(rank / books.length)};bottom:${percent(share)}`}),
-                h("span", {class: `rank ${key}`, style: `left:${percent(rank / books.length)}`}, number(rank)));
+            annotations.push(h("span", {class: `rank ${key}`, style: `left:${percent(rank / books.length)}`}, number(rank)));
         }
         line(points, "curve");
         return h("div", { class: "usage" },
@@ -205,10 +205,12 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
         if (plot) {
             // The crossings can have the same rank, or be just one workbook apart.
             const [first, last] = plot.querySelectorAll(".rank");
-            if (last) {
-                state.observer = new ResizeObserver(() => {
-                    const gap = last.offsetLeft - first.offsetLeft;
-                    plot.classList.toggle("close-ranks", gap < (first.offsetWidth + last.offsetWidth) / 2 + 8);
+            if (cuts.length === 2) {
+                const [low, high] = cuts;
+                state.observer = new ResizeObserver(([{contentRect}]) => {
+                    const gap = Math.abs(high.rank - low.rank) * contentRect.width / books.length;
+                    plot.classList.toggle("close-ranks", !!last && gap < (first.offsetWidth + last.offsetWidth) / 2 + 8);
+                    plot.classList.toggle("close-points", Math.hypot(gap, (high.share - low.share) * contentRect.height) < 13);
                 });
                 state.observer.observe(plot);
             }
