@@ -32,6 +32,7 @@ SHARED = (
     "git check-ignore",
     "Stop only the literal PID you opened; never sweep by name",
     "leaves it open; never dismiss, approve, type into or resume past it.",
+    "a dialog that still appears stays a human stop.",
     "Package (`<package>/fabric/`) edits are never bundle-declared",
     "Close a Desktop you opened as soon as your step no longer needs it, unless you hand it over",
     "Check free RAM before opening another Desktop.",
@@ -123,7 +124,8 @@ def test_persona_keeps_its_boundary_sentence(name: str, needle: str) -> None:
 
 
 def test_refresh_is_not_operator_only_again() -> None:
-    assert "operator-only" not in _read("pbi-semantic-builder"), "pbi-semantic-builder restored operator-only refresh"
+    persona = _read("pbi-semantic-builder")
+    assert "operator-only" not in persona and "--automatic-source-scope" not in persona
 
 
 @pytest.mark.parametrize("needle", SHARED)

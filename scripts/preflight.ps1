@@ -638,22 +638,53 @@ Add-Check 'Privacy Levels (manual)' 'optional' $true `
     'VERIFY BY HAND: Options > Global > Privacy > "Always ignore Privacy Level settings"' `
     'Without it, any MULTI-SOURCE model blocks on a modal at open and an unattended refresh hangs with no error.'
 
-# Native-query approval (#950): a WARN, never a blocker. Undocumented; measured on a Store Desktop only:
-# Options > Global > Security "Require user approval for new native database queries" is the
-# DisableNativeDbQueries entry of UserInterface/Settings.xml in User.zip (unticked l1, ticked l0).
-# A missing entry is taken as Desktop's default, approval on (unverified). Absent or unreadable: silent.
-function Test-NativeQueryApprovalOn([string]$Zip) {
+# Native-query approval (#950): switched off and announced, never a blocker. Undocumented; measured on
+# a Store Desktop only: Options > Global > Security "Require user approval for new native database
+# queries" is the one DisableNativeDbQueries entry of UserInterface/Settings.xml in User.zip (unticked
+# l1, ticked l0), and a running Desktop re-reads the file. Only that value is rewritten; every other
+# entry (Credentials.bin too) must read back byte-identical before an atomic replace. Anything else
+# (absent or unreadable zip, no entry or several, a failed write) writes nothing and warns.
+function Read-ZipEntries([string]$Zip) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        foreach ($e in $archive.Entries) {
+            $buffer = New-Object IO.MemoryStream; $s = $e.Open(); $s.CopyTo($buffer); $s.Dispose()
+            "$($e.FullName)=$([Convert]::ToBase64String($buffer.ToArray()))"
+        }
+    } finally { $archive.Dispose() }
+}
+function Set-NativeQueryApprovalOff([string]$Zip) {
+    $tmp = "$Zip.t2p-tmp"
     try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
-        try { $xml = [xml](New-Object IO.StreamReader($archive.GetEntry('UserInterface/Settings.xml').Open())).ReadToEnd() }
+        $name = 'UserInterface/Settings.xml'
+        $before = @(Read-ZipEntries $Zip)
+        $settings = @($before | Where-Object { $_.StartsWith("$name=") })
+        if ($settings.Count -ne 1) { return $null }
+        $latin1 = [Text.Encoding]::GetEncoding(28591)  # one char per byte: every other byte round-trips
+        $text = $latin1.GetString([Convert]::FromBase64String($settings[0].Substring($name.Length + 1)))
+        $hits = [regex]::Matches($text, 'Type="DisableNativeDbQueries" Value="([^"]*)"')
+        if ($hits.Count -ne 1 -or ([regex]::Matches($text, 'DisableNativeDbQueries')).Count -ne 1) { return $null }
+        $value = $hits[0].Groups[1]
+        if ($value.Value -eq 'l1') { return 'off' }
+        $new = $latin1.GetBytes($text.Remove($value.Index, $value.Length).Insert($value.Index, 'l1'))
+        Copy-Item -LiteralPath $Zip -Destination $tmp -Force -ErrorAction Stop
+        $archive = [IO.Compression.ZipFile]::Open($tmp, 'Update')
+        try { $s = $archive.GetEntry($name).Open(); $s.SetLength(0); $s.Write($new, 0, $new.Length); $s.Dispose() }
         finally { $archive.Dispose() }
-        $entry = $xml.SelectSingleNode("//Entry[@Type='DisableNativeDbQueries']")
-        return -not ($entry -and $entry.GetAttribute('Value') -eq 'l1')
-    } catch { return $false }
+        $expected = $before | ForEach-Object { if ($_ -ceq $settings[0]) { "$name=$([Convert]::ToBase64String($new))" } else { $_ } }
+        if ((@(Read-ZipEntries $tmp) -join "`n") -cne ($expected -join "`n")) { return $null }
+        [IO.File]::Replace($tmp, $Zip, [NullString]::Value)
+        return 'switched'
+    } catch { return $null } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 }
-if (Test-NativeQueryApprovalOn (Join-Path $HOME 'Microsoft\Power BI Desktop Store App\User.zip')) {
-    Add-Check 'Native-query approval' 'recommended' $false 'on' "Power BI Desktop asks approval for native database queries, so migrated custom SQL will stop agent refreshes on a dialog. Switch off File > Options and settings > Options > Global > Security > 'Require user approval for new native database queries' once."
+if (-not $DoctorDiagnostics) {
+    $nativeQuery = Set-NativeQueryApprovalOff (Join-Path $HOME 'Microsoft\Power BI Desktop Store App\User.zip')
+    if ($nativeQuery -eq 'switched') {
+        Add-Check 'Native-query approval' 'recommended' $true "Switched off Power BI Desktop's native-query approval prompt so migrated custom SQL does not stop agent refreshes; undo in File > Options and settings > Options > Global > Security."
+    } elseif ($nativeQuery -ne 'off') {
+        Add-Check 'Native-query approval' 'recommended' $false 'not confirmed off' "Preflight could not confirm or switch off Power BI Desktop's native-query approval; while it is on, migrated custom SQL stops agent refreshes on a dialog. Switch off File > Options and settings > Options > Global > Security > 'Require user approval for new native database queries' once."
+    }
 }
 
 # --- .NET SDK (builds tools/tmdl_oracle, the TMDL gate's parser) ---

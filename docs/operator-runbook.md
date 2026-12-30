@@ -586,8 +586,8 @@ licensed identity suffices ✅ verified from the module's own comment.
 
 **Steps 1–6 never open Desktop** ✅ verified (`run_estate.py`: *"never opens Power BI Desktop"*).
 Prepare Desktop for the per-workbook agent phase and visual verification. Preflight checks
-installation; the privacy choice below requires an informed human decision, not a mandatory
-setting change.
+installation and switches off native-query approval (c); the privacy choice below requires an
+informed human decision, not a mandatory setting change.
 
 **a. Desktop and its bundled client: preflight checks both, and nothing needs pinning.** Open a model
 with `python scripts/open_desktop.py <pbip>`. It looks Desktop up live at every launch (a valid
@@ -605,9 +605,10 @@ the **real working artifact**, not an isolated probe, so there is no probe-based
 cross-source disclosure. Leave isolation on whenever the sources require it and have a human
 resolve the dialog without weakening that policy.
 
-**c. Native-query approval: one-time setup.** Preflight warns when Desktop asks approval for native
-database queries; switch it off once as the warning says, or migrated custom SQL stops agent
-refreshes. If the dialog still appears, it is a human stop that the agent never clicks.
+**c. Native-query approval: preflight switches it off.** Preflight turns off Desktop's approval prompt
+for native database queries and says so, so migrated custom SQL does not stop agent refreshes; if it
+cannot, it warns and you switch it off once. If the dialog still appears, it is a human stop that the
+agent never clicks.
 
 Concurrent Desktop instances are **fine** — the Bridge addresses one by `--pid` natively. What is
 *not* fine is an unnamed lookup with several running: that is a coin flip, and it is a deliberate
