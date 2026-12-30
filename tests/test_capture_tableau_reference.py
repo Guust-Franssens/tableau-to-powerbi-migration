@@ -285,9 +285,13 @@ def test_resolve_unmapped_screenshots_before_requesting_more(tmp_path: Path, cap
 
     entry["name"] = "Trend"
     path.write_text(json.dumps(manifest), encoding="utf-8")
+    if shot == shot.with_suffix(".PNG"):
+        shot = shot.rename(shot.with_suffix(".PNG"))
+        entry["states"][0]["image"] = shot.name
     caplog.clear()
     assert capture.main(args) == 0
     assert '1. "Sales"' in caplog.text and "Which Tableau page" not in caplog.text
+    assert json.loads(path.read_bytes()) == manifest
     caplog.clear()
     write_png(shot, width=450)
     assert capture.main(args) == 2
@@ -461,11 +465,15 @@ def test_an_object_type_can_be_declared_when_the_name_does_not_match(tmp_path: P
     """The escape hatch for a screenshot whose filename cannot carry the exact source object name."""
     slug_dir = tmp_path / "workbook"
     _spec(slug_dir, dashboards=("Detail",))
-    _png(slug_dir / "reference" / "tableau-whatever.png")
+    shot = _png(slug_dir / "reference" / "tableau-whatever.png")
 
-    assert capture.main([str(slug_dir), "--manual-object-type", "dashboard"]) == 0
+    args = [str(slug_dir), "--manual-object-type", "dashboard"]
+    assert capture.main(args) == 0
+    _png(shot, width=1350)
+    assert capture.main(args) == 0
     manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["dashboards"][0]["states"][0]["view_type"] == "dashboard"
+    assert manifest["dashboards"][0]["states"][0]["dimensions"]["w"] == 1350
 
 
 def test_an_ambiguous_name_is_refused_rather_than_guessed(tmp_path: Path, caplog) -> None:

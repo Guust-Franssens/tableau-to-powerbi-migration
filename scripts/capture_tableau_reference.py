@@ -360,7 +360,7 @@ def _manual_capabilities(args: argparse.Namespace) -> list[str]:
 
 def _manual_records(
     reference_dir: Path, objects: list[oid.ObjectIdentity], args: argparse.Namespace, reserved: set[Path]
-) -> tuple[dict[str, dict], set[str]]:
+) -> tuple[dict[Path, dict], set[str]]:
     """Keep unresolved images untyped. A kind assertion cannot choose between two page names."""
     scan = collect_manual(reference_dir, reserved, allow_bare=bool(args.bundle))
     for path, reason in scan.rejected:
@@ -380,7 +380,7 @@ def _manual_records(
         else:
             kind = args.manual_object_type if not _matches(img.stem, objects, None) else None
             unmapped.add(img.name)
-        records[img.name] = _dashboard_record(
+        records[Path(img.name)] = _dashboard_record(
             obj.name if obj else img.stem,
             img,
             reference_dir,
@@ -393,10 +393,14 @@ def _refresh_assignment(
     entry: dict, state: dict, record: dict, unmapped: set[str], objects: list[oid.ObjectIdentity]
 ) -> tuple[dict, dict]:
     """A filename must not silently supersede a prior explicit page assignment."""
-    image = state["image"]
     fresh = record["states"][0]
-    if entry["name"] not in (Path(image).stem, record["name"]) or (
-        image in unmapped and reference_candidate(entry, state).kind != readiness.KIND_UNKNOWN
+    image = fresh["image"]
+    prior_stem = Path(state["image"]).stem
+    state = {**state, "image": image}
+    if entry["name"] not in (prior_stem, record["name"]) or (
+        image in unmapped
+        and "view_type" not in fresh
+        and reference_candidate(entry, state).kind != readiness.KIND_UNKNOWN
     ):
         if fresh["sha256"] != state["sha256"]:
             raise ValueError(f"{image} changed. Which Tableau page does it show? Confirm the mapping before updating.")
@@ -410,7 +414,6 @@ def _refresh_assignment(
     if reference_candidate(entry, state).kind != reference_candidate(record, fresh).kind:
         if "object_type" in entry or "view_type" in entry or "object_type" in state:
             raise ValueError(f"Cannot change the existing assignment of {image} automatically.")
-        state = {**state}
         state.pop("view_type", None)
         if "view_type" in fresh:
             state["view_type"] = fresh["view_type"]
@@ -419,7 +422,7 @@ def _refresh_assignment(
 
 def _merge_manual(
     previous: list[dict],
-    current: dict[str, dict],
+    current: dict[Path, dict],
     unmapped: set[str],
     objects: list[oid.ObjectIdentity],
     *,
@@ -437,10 +440,11 @@ def _merge_manual(
             if state["provider"] != "manual" or not _manual_image(image, allow_bare):
                 kept.append(state)
                 continue
-            if image in seen:
+            key = Path(image)
+            if key in seen:
                 raise ValueError(f"Multiple states use {image}. Check the mapping before updating references.")
-            seen.add(image)
-            record = current.pop(image, None)
+            seen.add(key)
+            record = current.pop(key, None)
             if not record:
                 log.warning("No usable screenshot at %s; removing its stale reference.", image)
                 continue
@@ -499,7 +503,7 @@ def _bundle_unit(bundle: Path, workbook: Path, reference: Path) -> dict | None:
     return unit
 
 
-def _skip_covered(current: dict[str, dict], unit: dict) -> None:
+def _skip_covered(current: dict[Path, dict], unit: dict) -> None:
     covered = {
         (page["source_type"], page["source_object"])
         for page in unit["pages"]
