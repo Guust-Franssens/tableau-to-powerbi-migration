@@ -14,17 +14,15 @@ this repo before. Read it top to bottom once the day before; use it as a lookup 
 
 ## Start here
 
-Install this toolkit in Windows PowerShell ([prerequisites](#11-tooling)):
+Clone the toolkit in Windows PowerShell, then run [session preflight](#11-tooling) from its root:
 
 ```powershell
 git clone https://github.com/Guust-Franssens/tableau-to-powerbi-migration.git
 cd tableau-to-powerbi-migration
-uv venv
-uv sync --all-extras --no-editable
-
-$toolkit = (Get-Location).Path
-$t2p = Join-Path $toolkit '.venv\Scripts\t2p.exe'
 ```
+
+After preflight succeeds, set `$t2p = (Resolve-Path '.\.venv\Scripts\t2p.exe').Path` in each new
+shell. Use `.\.venv\Scripts\python.exe` for Python commands. No global PATH change is needed.
 
 For **one local workbook**, use `& $t2p start --file '<path-to-workbook>'`. Plain tooling
 preflight still applies, but no Tableau configuration, `--env` or doctor is needed. Exit 0 means
@@ -124,8 +122,14 @@ call retains `-Update -CheckUpstream`. An ordinary dependency failure uses prefl
 | **migration start** | `preflight.ps1` (plain) | confirm READY without swapping tools mid-flow |
 | **mid-migration** | **never** | swapping the validator under a half-built report is worse than a slightly old one |
 
-Exit codes ✅ verified (the render block at the end of `preflight.ps1` — `$criticalMissing` decides,
-nothing else does; cited by symbol because the line numbers drift on every edit):
+At session start `-Update` creates or syncs this checkout's `.venv` with `uv`. If `uv` is not on
+PATH it looks for the Python module using `py -3` or `python` (3.11+ outside a venv). Only when
+missing does it use that interpreter's `-m pip install --user --no-input uv`. If user installs
+are unavailable, install `uv` through your approved package manager and rerun session preflight.
+It checks the regular `t2p` install against this checkout and runs the remaining checks with
+the local Python. Setup failure stops before migration. Plain preflight and doctor never install.
+
+Exit codes:
 
 | exit | meaning |
 |---|---|
@@ -170,7 +174,7 @@ hard-coded number.
 `scripts/preflight.ps1` is the environment contract: required tools, plugins, MCP servers, Python
 dependencies, Desktop assumptions and version floors, with a repair hint beside each miss. If setup
 guidance is thin, improve its hint through approved contributor work rather than adding a second recipe.
-`-Update` is a **floor check, not blind `@latest`**; at or above the floor it does nothing.
+For npm CLIs, `-Update` is a **floor check, not blind `@latest`**; at or above the floor it does nothing.
 The current CLI floors/known-good matrix are `$cliFloor` / `$cliKnownGood` in `preflight.ps1`;
 the plugin policy is `$pluginPolicy`. These are correctness floors, not suggestions. Historically,
 older report validators green-lit reports missing
@@ -223,8 +227,8 @@ Before removing a second engine copy, confirm it has no uncommitted or unpushed 
 
 #### Updating the Power BI plugin and CLIs (between sessions)
 
-`-Update` repairs **only below-floor npm CLIs**, never the plugin, unreadable versions or prereleases.
-It does not install anything at/equal/above the floor. `sync_installed_skills.py` refreshes this
+For Power BI tooling, `-Update` repairs **only below-floor npm CLIs**, never the plugin, unreadable versions or prereleases.
+It leaves npm CLIs at or above the floor untouched. `sync_installed_skills.py` refreshes this
 repo's reusable bundles, **not** the upstream Power BI plugin.
 
 1. **Prepare, do not install in a running session.** Finish/checkpoint and push work; ensure no

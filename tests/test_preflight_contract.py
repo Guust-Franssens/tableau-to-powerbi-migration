@@ -734,6 +734,75 @@ def test_floors_never_drop_below_what_upstream_requires() -> None:
 
 
 @pytest.mark.skipif(_PS is None, reason="no PowerShell on PATH")
+def test_session_setup_uses_pip_only_for_missing_uv_and_stops_on_failure(tmp_path: Path) -> None:
+    """Exercise the update guard and command sequence without running a package manager."""
+    source = _preflight_source()
+    guard = tmp_path / "setup.ps1"
+    setup = source[source.index("if ($DoctorDiagnostics) { $Update") : source.index("# --- Python (")]
+    # A native failure leaves LASTEXITCODE nonzero even if the script mistakenly continues.
+    guard.write_text(setup + "\n$global:steps += 'continued'\nexit 0\n", encoding="utf-8")
+    body = r"""
+    $repoRoot = Split-Path -Parent $env:GUARD
+    $originalPath = $env:PATH
+    function Get-Command($name) {
+        if ($name -ne 'uv.exe' -or $case -eq 'installed') { 'Record' }
+    }
+    function Join-Path($base, $child) {
+        if ($child -eq 'python.exe') { 'CheckBinding' }
+        elseif ($child -eq 't2p.exe') { 'CheckLauncher' }
+        else { [IO.Path]::Combine($base, $child) }
+    }
+    function CheckBinding { $global:steps += 'bind'; $global:LASTEXITCODE = [int]($case -eq 'wrong-root') }
+    function CheckLauncher { $global:steps += 'launch'; $global:LASTEXITCODE = [int]($case -eq 'bad-launcher') }
+    function Record {
+        $global:LASTEXITCODE = 0
+        if ($args -contains 'sync') {
+            if ($args -notcontains '--no-editable' -or $args -notcontains '--all-extras' -or
+                $args -notcontains '--reinstall-package' -or $args -notcontains $repoRoot -or
+                $env:UV_PROJECT_ENVIRONMENT -ne [IO.Path]::Combine($repoRoot,'.venv')) { throw 'wrong target' }
+            $global:steps += $(if ($args -contains 'uv') { 'module' } else { 'uv' })
+            $global:LASTEXITCODE = [int]($case -eq 'sync-error')
+        } elseif ($args -contains 'pip') {
+            if ($args -notcontains '--user' -or $args[-1] -ne 'uv') { throw 'wrong pip target' }
+            $global:steps += 'pip'
+            $global:LASTEXITCODE = [int]($case -eq 'pip-error')
+        } elseif ($args -contains '-P' -and $case -in 'missing','pip-error') { $global:LASTEXITCODE = 10 }
+        elseif ($case -eq 'probe-error') { $global:LASTEXITCODE = 1 }
+    }
+    $results = foreach ($case in $inputData) {
+        $Update = $case -ne 'plain'
+        $DoctorDiagnostics = $case -eq 'doctor'
+        $env:PATH = $originalPath
+        $global:steps = @()
+        $global:LASTEXITCODE = 0
+        & $env:GUARD
+        if ($LASTEXITCODE -eq 1) { $global:steps += 'stop' }
+        if ($env:PATH.StartsWith([IO.Path]::Combine($repoRoot,'.venv','Scripts') + ';')) { $global:steps += 'local' }
+        $global:steps -join ','
+    }
+    Emit (ConvertTo-Json -InputObject $results -Compress)
+    """
+    cases = {
+        "plain": "continued",
+        "doctor": "continued",
+        "installed": "uv,bind,launch,continued,local",
+        "module": "module,bind,launch,continued,local",
+        "missing": "pip,module,bind,launch,continued,local",
+        "probe-error": "stop",
+        "pip-error": "pip,stop",
+        "sync-error": "module,stop",
+        "wrong-root": "module,bind,stop",
+        "bad-launcher": "module,bind,launch,stop",
+    }
+    output = _run_ps(
+        "Initialize-ToolkitPython",
+        "$inputData = ConvertFrom-Json $env:CASES\n" + body,
+        {"GUARD": str(guard), "CASES": json.dumps(list(cases))},
+    )
+    assert json.loads(_emitted(output)) == list(cases.values())
+
+
+@pytest.mark.skipif(_PS is None, reason="no PowerShell on PATH")
 def test_cli_update_executes_only_below_floor_and_rereads_version() -> None:
     """Execute the production loop with a recording npm, never a real installer."""
     rows = [

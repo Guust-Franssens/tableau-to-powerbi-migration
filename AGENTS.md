@@ -17,6 +17,8 @@ powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1 -Update -CheckUps
 [preflight cannot start](docs/operator-runbook.md#preflight-cannot-start).
 If recovery is allowed, retry the **exact originating command and arguments**, including both flags.
 Nonzero preflight blocks agent/Desktop work; use its repair hints.
+`-Update` prepares this checkout's `.venv`. In every new shell use `.\.venv\Scripts\t2p.exe`
+and `.\.venv\Scripts\python.exe` for the commands below, not a global install.
 Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 
 ## Starting a migration — the DISPATCHER's job
