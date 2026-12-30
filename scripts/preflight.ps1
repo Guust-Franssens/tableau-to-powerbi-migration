@@ -672,9 +672,11 @@ function Set-DesktopSettings([string]$Zip, [Collections.IDictionary]$Wanted) {
         finally { $archive.Dispose() }
         $expected = $before | ForEach-Object { if ($_ -ceq $settings[0]) { "$name=$([Convert]::ToBase64String($new))" } else { $_ } }
         if ((@(Read-ZipEntries $tmp) -join "`n") -cne ($expected -join "`n")) { return $result }
-        if ((@(Read-ZipEntries $Zip) -join "`n") -cne ($before -join "`n")) { return $result }  # Desktop wrote meanwhile
-        [IO.File]::Replace($tmp, $Zip, [NullString]::Value)
-        foreach ($type in $edited) { $result[$type] = 'set' }
+        foreach ($wait in 500, 2000, 0) {  # a virus scanner can hold the zip briefly; Replace then fails changing neither file
+            if ((@(Read-ZipEntries $Zip) -join "`n") -cne ($before -join "`n")) { return $result }  # Desktop wrote meanwhile
+            try { [IO.File]::Replace($tmp, $Zip, [NullString]::Value); foreach ($type in $edited) { $result[$type] = 'set' }; return $result }
+            catch { Start-Sleep -Milliseconds $wait }
+        }
         return $result
     } catch { return $result } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 }

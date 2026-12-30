@@ -934,6 +934,8 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
         "no-settings": (None, [None, None], None),
         "torn": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # the temp copy differs after the copy
         "race": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # Desktop rewrites the zip after the copy
+        "garbled": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # the temp copy is not a zip: the write fails
+        "held": ([(nq, "l0"), (pl, "l2")], ["set", "set"], [(nq, "l1"), (pl, "l0")]),  # held at the first replace
     }
     for name, (entries, _, _) in cases.items():
         with zipfile.ZipFile(tmp_path / name, "w") as archive:
@@ -953,8 +955,13 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
         "function Copy-Item {\n"
         "    Microsoft.PowerShell.Management\\Copy-Item @args\n"
         "    $concurrent = [IO.File]::ReadAllBytes((Join-Path (Split-Path $args[1]) 'concurrent'))\n"
-        "    $target = @{ race = $args[1]; torn = $args[3] }[(Split-Path -Leaf $args[1])]\n"
+        "    $target = @{ race = $args[1]; torn = $args[3]; garbled = $args[3] }[(Split-Path -Leaf $args[1])]\n"
+        "    if ($target -like '*garbled*') { $concurrent = [byte[]](1, 2, 3) }\n"
         "    if ($target) { [IO.File]::WriteAllBytes($target, $concurrent) }\n"
+        "    if ((Split-Path -Leaf $args[1]) -eq 'held') { $global:held = [IO.File]::Open($args[1], 'Open', 'Read', 'Read') }\n"
+        "}\n"
+        "function Start-Sleep {  # the scanner lets go of 'held'\n"
+        "    if ($global:held) { $global:held.Dispose(); $global:held = $null } else { Microsoft.PowerShell.Utility\\Start-Sleep @args }\n"
         "}\n"
         f"$out = @($inputData | ForEach-Object {{ Set-DesktopSettings $_ ({wanted}) }})\n"
         "Emit (ConvertTo-Json -Compress -InputObject $out)\n",
