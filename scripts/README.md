@@ -1352,7 +1352,7 @@ are not packaged or selected from caller cwd. Use that environment's absolute ge
 ```text
 t2p doctor [--env <path>] [--json]
 t2p start --project <exact-name|LUID> [--env <path>] [--require-numeric-comparison] [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
-t2p start --file <one.twb|one.twbx> [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
+t2p start --file <one.twb|one.twbx> [--require-numeric-comparison] [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
 t2p status --run <absolute-local-run> [--json]
 t2p units {list | show <id> | find [--name <text>] [--luid <luid>]} [--runs-parent <path>] [--json]
 t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
@@ -1405,7 +1405,7 @@ The direct `-B` expert forms remain:
 ```text
 python -B scripts/t2p.py doctor [--env <path>] [--json]
 python -B scripts/t2p.py start --project <exact-name|LUID> [--env <path>] [--require-numeric-comparison] [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
-python -B scripts/t2p.py start --file <one.twb|one.twbx> [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
+python -B scripts/t2p.py start --file <one.twb|one.twbx> [--require-numeric-comparison] [--runs-parent <path>] [--storage-decision <path>] [--session-id <UUID>] [--json]
 python -B scripts/t2p.py status --run <absolute-local-run> [--json]
 python -B scripts/t2p.py units {list | show <id> | find [--name <text>] [--luid <luid>]} [--runs-parent <path>] [--json]
 python -B scripts/t2p.py refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]

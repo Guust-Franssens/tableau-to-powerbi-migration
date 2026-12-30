@@ -6222,6 +6222,7 @@ def test_worker_cannot_change_launch_permission(tmp_path: Path, live: bool) -> N
 
 
 def test_live_lookup_requires_input_even_for_slice_only(tmp_path: Path) -> None:
+    """Do not silently discard an explicit live lookup request."""
     assert (
         run_estate.main(["--slice-only", "--output", str(tmp_path), "--tableau-live-lookup"]) == run_estate.EXIT_USAGE
     )

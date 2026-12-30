@@ -2052,13 +2052,9 @@ def _census(units: list[UnitResult]) -> dict[str, int]:
 
 
 GRADE_CEILING_NOTE = (
-    "  GRADE CEILING: not every page's evidence carries `validation_grade`. In practice that is the "
-    "normal state, and it is a PROVIDER limit rather than an oversight - the capture routes in this "
-    "toolkit top out at: embedded_thumbnail=layout only, public_playwright/oracle_capture=layout+text "
-    "(default view state, no `?vf_` filter pinning). The ONLY route to validation grade is a render "
-    "you captured yourself, dropped in `reference/` as `tableau-<object>.png`, and recorded with "
-    "`capture_tableau_reference.py --manual-validation-grade` - which is your assertion, logged as "
-    "such. Treat READY as 'a legible picture of the source exists', not as signed-off fidelity."
+    "  GRADE CEILING: not every page carries validation_grade. Thumbnails support layout only; "
+    "manual bundle screenshots and default-state renders support layout and text. "
+    "READY is not fidelity sign-off."
 )
 
 

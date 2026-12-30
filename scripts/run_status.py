@@ -1017,8 +1017,12 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     def text(value: Any) -> str | None:
         return value if isinstance(value, str) and value else None
 
+    numeric = front.get("require_numeric_comparison", False)
+    if not isinstance(numeric, bool):
+        return withheld("invalid_numeric_request")
     args = argparse.Namespace(
         file=None,
+        require_numeric_comparison=numeric,
         project=text(selection.get("project")),
         workbook=text(selection.get("workbook")),
         storage_decision=text(front.get("storage_decision")) if recorded or kind == "file" else None,
@@ -1040,11 +1044,6 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         if os.name == "nt" and any(char in f"{args.file}{args.storage_decision}" for char in "&;`$%!'()^"):
             return withheld("retained_file_unsafe_command")
         command = start_migration._front_door_command(args, None, start_migration.SHORT_RUNS_PARENT)  # pylint: disable=protected-access
-        # Older front doors silently ignore args.file, rendering a site-wide command.
-        if any(flag in command for flag in (" --env ", " --project ", " --workbook ")) or not any(
-            f" --file {value} " in f"{command} " for value in (args.file, f'"{args.file}"', f"'{args.file}'")
-        ):
-            return withheld("file_rerun_unsupported")
         return {"command": command, "runs_parent": str(start_migration.SHORT_RUNS_PARENT), "authoritative": True}
 
     expected = "workbook" if args.workbook else "project" if args.project else "site"

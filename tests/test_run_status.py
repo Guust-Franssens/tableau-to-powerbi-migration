@@ -1504,13 +1504,14 @@ def test_path_ceiling_failure_offers_the_front_door_rerun(tmp_path: Path) -> Non
 
     run = _run(tmp_path)
     env, decision = tmp_path / "customer.env", tmp_path / "storage.json"
-    _path_failure(run, {"env": str(env), "storage_decision": str(decision)})
+    _path_failure(run, {"env": str(env), "storage_decision": str(decision), "require_numeric_comparison": True})
     payload, _code = rs.build_status(str(run))
     action = payload["next_action"]
     assert (action["kind"], action["owner"], action["gate"]) == ("command", "run_estate.py", "path_ceiling")
     for part in (str(env), "--project", "Finance", "--storage-decision", str(decision), "--session-id", "session-843"):
         assert part in action["command"], part
     assert f"--runs-parent {start_migration.SHORT_RUNS_PARENT}" in action["command"]
+    assert "--require-numeric-comparison" in action["command"]
     rerun = payload["path_budget"]["rerun"]
     assert (rerun["command"], rerun["authoritative"]) == (action["command"], True)
 
@@ -1525,11 +1526,8 @@ def test_path_ceiling_failure_offers_the_front_door_rerun(tmp_path: Path) -> Non
     assert "check both" in rerun["note"]
 
 
-def test_file_retry_requires_exact_retained_bytes_and_file_front_door(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import start_migration  # pylint: disable=import-outside-toplevel
-
+def test_file_retry_requires_exact_retained_bytes_and_file_front_door(tmp_path: Path) -> None:
+    """A retry selects the retained copy, not an ambient site or an altered file."""
     run = _run(tmp_path)
     decision = tmp_path / "storage.json"
     _path_failure(run, {"storage_decision": str(decision)})
@@ -1547,15 +1545,10 @@ def test_file_retry_requires_exact_retained_bytes_and_file_front_door(
         assert retry["command"] is action["command"] is None and not retry["authoritative"]
         assert retry["reason"] == reason and reason in action["headline"] and action["kind"] == "agent"
 
-    monkeypatch.setattr(start_migration, "_front_door_command", lambda *_: "start --env site.env")
-    check_refusal("file_rerun_unsupported")
-    monkeypatch.setattr(
-        start_migration,
-        "_front_door_command",
-        lambda args, *_: f'start --file "{args.file}" --storage-decision "{args.storage_decision}"',
-    )
     status, _ = rs.build_status(run)
-    assert status["next_action"]["command"] == f'start --file "{source}" --storage-decision "{decision}"'
+    command = status["next_action"]["command"]
+    assert "--file" in command and str(source) in command and str(decision) in command
+    assert "--env" not in command and "--project" not in command and "--workbook" not in command
     source.write_bytes(b"changed")
     check_refusal("retained_file_digest_mismatch")
     source.unlink()

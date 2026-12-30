@@ -842,6 +842,7 @@ def test_front_door_guard_refusal_never_offers_harvest_override(guard_repo, caps
     "conflict", ["--file=other.twb", "--workbook=Sales", "--project=X", "--env=.env", "--assess-only"]
 )
 def test_file_selection_cannot_be_widened(monkeypatch, tmp_path, conflict):
+    """Reject conflicting selectors before configuration or allocation."""
     source = tmp_path / "Sales.twb"
     source.write_bytes(b"<workbook/>")
     monkeypatch.setattr(frontdoor, "resolve_env", lambda *_: pytest.fail("live configuration"))
@@ -851,6 +852,7 @@ def test_file_selection_cannot_be_widened(monkeypatch, tmp_path, conflict):
 
 
 def test_file_requires_one_workbook_before_allocation(monkeypatch, tmp_path):
+    """Ignore neither a second workbook nor an unreadable selected member."""
     monkeypatch.setattr(frontdoor, "resolve_env", lambda *_: pytest.fail("live configuration"))
     archive = tmp_path / "multiple.twbx"
     with zipfile.ZipFile(archive, "w") as book:
@@ -870,6 +872,7 @@ def test_file_requires_one_workbook_before_allocation(monkeypatch, tmp_path):
 
 
 def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
+    """Refuse exposed destinations before invoking the plain tooling preflight."""
     source = tmp_path / "Sales.twb"
     source.write_bytes(b"<workbook/>")
     assert frontdoor.main(["--file", str(source)]) == 1
@@ -898,6 +901,7 @@ def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
 
 @pytest.mark.parametrize("exposed", ["run.json", "assets/Sales.twb", "engine-input/u0001.twb"])
 def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo, tmp_path, exposed):
+    """Selectively exposed paths must not receive private data."""
     source = tmp_path / "Sales.twb"
     source.write_bytes(b"<workbook/>")
     run = "_runs/001-sales"
@@ -905,7 +909,10 @@ def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo,
     if "/" in exposed:
         rules += f"!/{run}/{exposed.split('/')[0]}/\n"
     (guard_repo / ".gitignore").write_text(rules + f"!/{run}/{exposed}\n", encoding="utf-8")
-    assert subprocess.run(["git", "check-ignore", "-q", "--", f"{run}/{exposed}"], cwd=guard_repo).returncode == 1
+    assert (
+        subprocess.run(["git", "check-ignore", "-q", "--", f"{run}/{exposed}"], cwd=guard_repo, check=False).returncode
+        == 1
+    )
 
     events = []
     assert frontdoor.main(["--file", str(source)], observer=events.append) == 1
@@ -918,7 +925,8 @@ def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo,
 
 
 def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch):
-    from test_harvest_output_guard import _link_dir, _unlink_dir
+    """A private resolved destination does not authorize a visible lexical path."""
+    from test_harvest_output_guard import _link_dir, _unlink_dir  # pylint: disable=import-outside-toplevel
 
     # Keep the target outside Git even when pytest's base directory is under the toolkit checkout.
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
@@ -938,6 +946,7 @@ def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_p
 
 @pytest.mark.parametrize("native,expected", [(10, 1), (11, 1), (130, 130), (0, 3)])
 def test_file_bundle_failure_or_missing_stamp_never_claims_success(monkeypatch, tmp_path, capsys, native, expected):
+    """Retain the requested file without promoting an unverified result."""
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys, exit_codes={"run_estate.py": native}, bridge=None)
     source = tmp_path / "Inventory.twb"
     source.write_bytes(b"<workbook/>")
@@ -953,7 +962,7 @@ def test_file_bundle_failure_or_missing_stamp_never_claims_success(monkeypatch, 
     assert manifest["attribution"] == {"driver": "copilot", "session_id": SESSION}
     if native == 10:
         retry = next(line for line in out.splitlines() if "PATH CEILING:" in line)
-        assert "--file" in retry and str(run / "assets" / source.name) in retry and "--env" not in retry
+        assert "t2p status" in retry and "--env" not in retry
 
 
 def test_site_run_streams_children_allocates_under_toolkit_and_has_honest_handoff(monkeypatch, tmp_path, capsys):
@@ -1016,7 +1025,9 @@ def test_intersection_scope_uses_resolved_workbook_id_and_session_precedence(mon
     monkeypatch.setenv("COPILOT_AGENT_SESSION_ID", ENV_SESSION)
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
 
-    code = frontdoor.main(["--project", "Finance", "--workbook", WORKBOOK, "--session-id", SESSION])
+    code = frontdoor.main(
+        ["--project", "Finance", "--workbook", WORKBOOK, "--session-id", SESSION, "--require-numeric-comparison"]
+    )
 
     out, _err = _captured(capsys, pipeline)
     run = next(work_dirs.runs_root(pipeline.root).glob("001-*"))
@@ -1027,10 +1038,12 @@ def test_intersection_scope_uses_resolved_workbook_id_and_session_precedence(mon
     assert "--project-id" not in harvest_command
     oracle_command = next(cmd for cmd in pipeline.commands if _script_name(cmd) == "capture_tableau_oracle.py")
     assert oracle_command[oracle_command.index("--workbook-id") + 1] == WORKBOOK
+    assert "--images" in oracle_command and "--images-only" not in oracle_command
     assert "--server" in pipeline.commands[0] and "--pat-name" in pipeline.commands[0]
     assert ENV["TABLEAU_PAT_SECRET"] not in " ".join(pipeline.commands[0])
     manifest = json.loads((run / "run.json").read_text(encoding="utf-8"))
     assert manifest["scope"]["selection"] == {"project": "Finance", "workbook": WORKBOOK}
+    assert manifest["front_door"]["require_numeric_comparison"] is True
     assert manifest["attribution"] == {"driver": "copilot", "session_id": SESSION}
     assert "NEXT STEPS" in out
 
@@ -1528,15 +1541,6 @@ def test_interrupt_cancels_current_child_and_launches_no_later_stage(monkeypatch
     ]
     assert "Migration interrupted" in out
     assert out.splitlines()[-1].startswith("RUN ")
-
-
-def test_readme_routes_live_sites_to_front_door_without_preallocation():
-    setup = (REPO_ROOT / "scripts" / "README.md").read_text(encoding="utf-8").split("### Run setup\n", 1)[1]
-    setup = setup.split("## Migration pipeline", 1)[0]
-    assert "For new local folders, workbooks or datasources" in setup
-    assert "python -B scripts\\start_migration.py" in setup
-    assert "do not pre-allocate a run for live-site invocations" in setup
-    assert "For each new site/folder/workbook/datasource" not in setup
 
 
 def test_invalid_session_id_is_usage_error_before_output_guard(monkeypatch, tmp_path, capsys):

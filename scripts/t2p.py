@@ -173,7 +173,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         prog=prog,
         allow_abbrev=False,
         description=(
-            "Narrow pilot: diagnostic doctor, assessment-only survey, live project start, read-only status, "
+            "Diagnostic doctor, assessment-only survey, local workbook or live project start, read-only status, "
             "read-only unit lookup, local .pbip refresh, Desktop observation, dialog details and unit checks. "
             "Without a command, help prints to stderr and exits 2; use --help for stdout or --json for a "
             "structured syntax-error response."
@@ -195,8 +195,8 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         ("doctor", "Read-only plain preflight and configuration presence; no login or run."),
         (
             "start",
-            "Attempt one exact live Tableau project; assessment is catalogue-only "
-            "(identities and dependencies; usage, IAM and scoring unmeasured, not zero).",
+            "Convert one local workbook without Tableau Server, or start one live project "
+            "with catalogue-only assessment. Neither establishes fidelity.",
         ),
         ("assess", "Assess one Tableau site and write offline HTML; no harvest, capture, or conversion."),
         ("status", "Read-only inventory for one absolute run: units, path budget and the owner's next command."),
@@ -267,7 +267,16 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         if command in {"doctor", "start", "assess"}:
             child.add_argument("--env", type=Path, help="selected environment file (default: toolkit .env)")
         if command == "start":
-            child.add_argument("--project", required=True, help="one nonempty exact project name or LUID")
+            child.epilog = f'Examples:\n  {child.prog} --file "Sales Dashboard.twbx"\n  {child.prog} --project Finance'
+            child.formatter_class = ExamplesHelpFormatter
+            selection = child.add_mutually_exclusive_group(required=True)
+            selection.add_argument("--project", help="one exact live project name or LUID")
+            selection.add_argument("--file", action="append", help="one local .twb or .twbx; no Tableau configuration")
+            child.add_argument(
+                "--require-numeric-comparison",
+                action="store_true",
+                help="request numeric comparison; live starts also export CSV. COMPLETE is then unavailable",
+            )
             child.add_argument("--runs-parent", type=Path, help="explicit parent for _runs; no relocation")
             child.add_argument("--storage-decision", type=Path, help="existing engine-owned storage policy")
             child.add_argument("--session-id", help="existing Copilot session UUID attribution")
@@ -924,11 +933,18 @@ def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too
 
     result["authority"] = "start_migration.py"
     assessing = args.command == "assess"
-    stage_names = (
-        ("preflight", "survey", "assessment", "admin_insights", "report") if assessing else tuple(STAGE_OWNERS)
-    )
+    if assessing:
+        stage_names = ("preflight", "survey", "assessment", "admin_insights", "report")
+        delegated = ["--assess-only"]
+    elif args.file:
+        stage_names = ("preflight", "bundle")
+        delegated = ["--file", args.file[0]]
+    else:
+        stage_names = tuple(STAGE_OWNERS)
+        delegated = ["--project", args.project]
+    if not assessing and args.require_numeric_comparison:
+        delegated.append("--require-numeric-comparison")
     result["stages"] = [_stage(name, None, "not_launched") for name in stage_names]
-    delegated = ["--assess-only"] if assessing else ["--project", args.project]
     for flag, value in (
         ("--env", args.env),
         ("--runs-parent", args.runs_parent),
@@ -1019,9 +1035,10 @@ def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too
         "ok" if code == 0 else "interrupted" if code == 130 else "cannot_establish" if code == 3 else "error"
     )
     result["proof_boundary"]["established"] = ["delegated_wrapper_result"]
-    result["limitations"].append(
-        "assessment_only_not_migration_readiness" if assessing else "capture_only_not_completion"
-    )
+    if assessing:
+        result["limitations"].append("assessment_only_not_migration_readiness")
+    else:
+        result["limitations"].append("conversion_only_not_completion" if args.file else "capture_only_not_completion")
     return code
 
 
@@ -1033,7 +1050,8 @@ def status(args: argparse.Namespace, result: dict) -> int:
     observed, code = run_status.build_status(args.run)
     result["delegated_exit_code"] = code
     intact = observed.get("run_location", {}).get("state") == "intact"
-    result["status"] = "cannot_establish" if not intact else "findings" if observed["findings"] else "ok"
+    problems = observed.get("findings") or observed.get("recorded_failures")
+    result["status"] = "cannot_establish" if not intact else "findings" if problems else "ok"
     if intact:
         result["run_location"] = {
             "recorded_run": args.run,
@@ -1312,7 +1330,7 @@ def _status_human(result: dict) -> None:
             if result.get("run_location") is not None
             else "selected run identity was not established; no accepted run or child location is shown."
         )
-        inspection = bool(observed.get("findings")) or any(
+        inspection = result["status"] == "findings" or any(
             state is None or state in {"missing", "unestablished"} or str(state).startswith("unassessable")
             for state in (
                 observed.get("inventory_scope"),
@@ -1648,8 +1666,11 @@ def main(argv: list[str] | None = None, *, installed: bool = False) -> int:
                 parser.error("--approval-record requires --receipt-sha256")
             if args.scope != "all" and (args.receipt_sha256 is not None or args.approval_record is not None):
                 parser.error("completion authority options require --scope all")
-        if args.command == "start" and not args.project.strip():
-            raise ArgumentError("nonempty_project_required")
+        if args.command == "start":
+            if args.file and (len(args.file) != 1 or not args.file[0].strip() or args.env is not None):
+                raise ArgumentError("invalid_file_selection")
+            if args.project is not None and not args.project.strip():
+                raise ArgumentError("nonempty_project_required")
         if args.command == "desktop" and not _desktop_target_valid(args):
             raise ArgumentError("invalid_arguments_use_help")
         install_failure = installed and not _install_binding(result)

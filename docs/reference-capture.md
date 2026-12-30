@@ -382,13 +382,9 @@ gap rather than hanging on input or interpreting capture exit 0 as dispatch/sign
 `TABLEAU_SERVER_*` is set but the PAT is dead/expired, **halt with a specific credential error** —
 never silently fall through to public scraping (there is usually no public URL for a Server workbook).
 
-Server capture is requested explicitly with **`--server-rest`**; credentials merely present in the
-default `.env` do not request it and cannot pre-empt an offline thumbnail or manual reference.
-`--env <path>` is the credential-file selector reserved for an explicit Server request (for example,
-an engagement-specific file rather than the repository default); the unwired provider does not open
-it yet. A requested Server capture still halts instead of degrading. `--structural-only` explicitly
-requests no capture and can bypass that acquisition halt; it does not grant data-access/model-only
-authorization, clear a physical credential stop, or supply evidence for visual fidelity/sign-off.
+For Server capture use `capture_tableau_oracle.py --images-only --reference-best`.
+The manual tool refuses `--server-rest` before I/O, even with `--structural-only`.
+Ambient credentials never request Server access.
 
 ## Route survey — what the server can actually give you for a DASHBOARD (issue #403)
 

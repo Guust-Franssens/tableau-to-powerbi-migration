@@ -8,8 +8,8 @@ usage:   python -B scripts/start_migration.py --file PATH [--runs-parent PATH]
          python -B scripts/start_migration.py --assess-only [--env PATH] [--runs-parent PATH]
                                                [--session-id UUID]
 
-Only site-based migrations include Tableau reference capture. Conversion does not establish
-fidelity, START_READY, COMPLETE or deployability.
+Live starts capture images. Add --require-numeric-comparison only for an explicit comparison
+request. Local starts list missing visible pages. Conversion never establishes fidelity.
 """
 
 from __future__ import annotations
@@ -106,6 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--runs-parent", type=Path, help="parent root for _runs (default: toolkit repository)")
     parser.add_argument("--storage-decision", type=Path, help="engine-owned datasource storage policy JSON")
     parser.add_argument("--session-id", help="Copilot session UUID for run-cost attribution")
+    parser.add_argument(
+        "--require-numeric-comparison", action="store_true", help="request comparison; also export CSV on live starts"
+    )
     parser.add_argument(
         "--assess-only", action="store_true", help="assess a site and write offline HTML; do not migrate"
     )
@@ -612,13 +615,14 @@ def _attribution(args: argparse.Namespace, environ: dict[str, str]) -> dict[str,
     return {"driver": "copilot", "session_id": session_id}
 
 
-def _front_door_command(args: argparse.Namespace, env_path: Path, short_root: Path) -> str:
-    source = getattr(args, "file", None)
-    selector = ["--file", str(source)] if source else ["--env", str(env_path)]
+def _front_door_command(args: argparse.Namespace, env_path: Path | None, short_root: Path) -> str:
+    selector = ["--file", str(args.file)] if args.file else ["--env", str(env_path)]
     command = [sys.executable, "-B", str(SCRIPT), *selector, "--runs-parent", str(short_root)]
+    if args.require_numeric_comparison:
+        command.append("--require-numeric-comparison")
     for flag, value in (
-        ("--project", None if source else args.project),
-        ("--workbook", None if source else args.workbook),
+        ("--project", args.project),
+        ("--workbook", args.workbook),
         ("--storage-decision", str(args.storage_decision) if args.storage_decision else None),
         ("--session-id", args.session_id),
     ):
@@ -691,7 +695,7 @@ def _retain_file(
     metadata = {
         "scope": {"kind": "file", "display": source.name, "selection": {"file": relative, "sha256": digest}},
         "attribution": attribution,
-        "front_door": {"storage_decision": _storage_path(args.storage_decision)},
+        "front_door": _front_door_options(args),
     }
     try:
         guard(work_dirs.runs_root(parent) / "000-front-door-preflight")
@@ -726,9 +730,15 @@ def _bundle_command(run: work_dirs.RunPaths, storage: Path | None, *, site: bool
     return command
 
 
-def _storage_path(decision: Path | None) -> str | None:
+def _front_door_options(args: argparse.Namespace) -> dict:
     # The engine child runs with cwd=REPO_ROOT, so a relative policy resolves there.
-    return str((REPO_ROOT / decision.expanduser()).resolve()) if decision else None
+    decision = args.storage_decision
+    options: dict[str, str | bool | None] = {
+        "storage_decision": str((REPO_ROOT / decision.expanduser()).resolve()) if decision else None
+    }
+    if args.require_numeric_comparison:
+        options["require_numeric_comparison"] = True
+    return options
 
 
 def _engine_started(bundle: Path) -> bool | None:
@@ -807,11 +817,8 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
             f"{run.parent.parent}`; use the exact printed unit ID for handoff.",
             flush=True,
         )
-    print(
-        "2. Give the request and exact run, unit, bundle, handover and reference paths to the root dispatcher "
-        "for @tableau-migrator. Packaging generates the brief; package/cohort readiness remains separate.",
-        flush=True,
-    )
+    if overall == 0:
+        print("2. Continue in this run with @tableau-migrator. Packaging generates the brief.", flush=True)
     phrase = (
         "BUNDLE + REFERENCES CAPTURED; fidelity NOT VERIFIED; not START_READY, COMPLETE or deployable."
         if overall == 0
@@ -834,8 +841,19 @@ def main(
     args = parser.parse_args(argv)
     assessing = args.assess_only
     stage_total = 4 if assessing else 5
-    if assessing and (args.project is not None or args.workbook is not None or args.storage_decision is not None):
-        parser.error("--assess-only conflicts with --project, --workbook and --storage-decision")
+    if assessing and (
+        args.project is not None
+        or args.workbook is not None
+        or args.storage_decision is not None
+        or args.require_numeric_comparison
+    ):
+        parser.error("--assess-only does not accept migration options")
+    if args.require_numeric_comparison:
+        print(
+            "Numeric comparison requested. Pass --require-numeric-comparison when packaging. "
+            "The current checker cannot establish COMPLETE.",
+            file=sys.stderr,
+        )
 
     def emit(record: dict) -> None:
         if observer is not None:
@@ -898,7 +916,7 @@ def main(
             if result.code != 0:
                 finish(result, 1, "FAILED")
                 if result.code == 10:
-                    print("PATH CEILING: retry in a new run: " + _front_door_command(args, args.env, SHORT_RUNS_PARENT))
+                    print("PATH CEILING: use t2p status --run on the retained run to check safe retry options.")
                 return 130 if result.code == 130 else 1
             _verify_file_bundle(run.bundle, digest)
         except KeyboardInterrupt:
@@ -907,8 +925,12 @@ def main(
             finish(result, 1, "CANNOT_ESTABLISH", str(exc))
             return 3
         finish(result, 1, "OK")
+        import capture_tableau_reference as capture  # pylint: disable=import-outside-toplevel
+
+        code = capture.main([str(root), "--bundle", str(run.bundle), "--source", str(args.file)])
         print(f"BUNDLE {run.bundle}\nReferences pending; fidelity NOT VERIFIED.\nRUN {root}", flush=True)
-        return 0
+        # A fresh run normally has no screenshots yet. Asking for them is not a conversion failure.
+        return 0 if code in (0, 1) else 1
     env_path = args.env.expanduser().resolve()
     candidate = work_dirs.runs_root(parent) / "000-front-door-preflight"
     if harvest.refuse_unignored_output(
@@ -945,10 +967,7 @@ def main(
         },
         "assessment_scope": "catalogue" if (args.project or args.workbook) and not assessing else "site",
         "attribution": attribution,
-        "front_door": {
-            "env": str(env_path),
-            "storage_decision": _storage_path(args.storage_decision),
-        },
+        "front_door": {"env": str(env_path), **_front_door_options(args)},
     }
     if assessing:
         metadata["intent"] = "assessment"
@@ -1239,7 +1258,7 @@ def main(
             str(env_path),
             "--out",
             str(oracle_root),
-            "--images",
+            "--images" if args.require_numeric_comparison else "--images-only",
             "--reference-best",
         ]
         for luid in selected_workbooks:
