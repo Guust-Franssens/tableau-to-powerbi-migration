@@ -193,7 +193,9 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
         body.replaceChildren(views[name](selection));
     }
     for (const name of Object.keys(views)) nav.append(h("button", { type: "button", value: name, onclick: () => show(name) }, name,
-        name === "Lineage" && incomplete ? h("span", { class: "indicator", role: "img", "aria-label": "Incomplete lineage", title: "Incomplete lineage" }, "!") : null));
+        name === "Lineage" && incomplete ? h("span", { class: "indicator", role: "img",
+            "aria-label": `Incomplete lineage · ${plan.unresolved} unresolved`, title: "Unresolved references" },
+            plan.unresolved || "!") : null));
     return {
         element: h("section", { class: "analysis" }, nav, body),
         openReference(ref) {

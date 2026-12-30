@@ -1,6 +1,7 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
 import { displayNames, lineageOnly, projectLabels, recordedCost, selectBooks, usageCuts } from "./workspace.mjs";
 import { analysisPanel } from "./analysis.mjs";
+import { projectBrowser, projectIndex } from "./estate.mjs";
 
 const key = new URLSearchParams(location.search).get("k") ?? "";
 const root = document.getElementById("root");
@@ -89,13 +90,31 @@ function nextAction(env) {
             na.affected_units.join(", ")) : null);
 }
 
+function siteNavigation(view) {
+    const nav = view.navigation ?? {};
+    const env = view.snapshot.envelope;
+    const site = env.site_context?.site;
+    if (!site) return null;
+    const action = (name, text) => h("button", {type: "button", onclick: () => {
+        run(() => api("/api/navigate", { action: name, run: view.run, generation: view.generation }));
+    }}, text);
+    return h("div", {class: "site-navigation"},
+        h("strong", {}, site),
+        env.planning?.assessed_at ? h("span", {class: "muted"}, `Assessed ${env.planning.assessed_at.slice(0, 10)}`) : null,
+        nav.canPin ? action(nav.pinned ? "unpin" : "pin", nav.pinned ? "Unpin assessment" : "Pin assessment") : null,
+        nav.assessmentDate ? action("assessment", `View assessment · ${nav.assessmentDate.slice(0, 10)}`) : null,
+        nav.canReturn ? action("migration", "Back to migration") : null,
+        nav.error ? banner("warn", nav.error) : null);
+}
+
 function assessmentView(env) {
     const plan = env.planning;
     if (!plan) return banner("warn", "Assessment inventory unavailable.", label(env.assessment.assessment_reason));
     const books = plan.workbooks;
     const incomplete = env.assessment.assessment === "degraded_primary";
     const cuts = incomplete ? [] : usageCuts(plan);
-    const projectNames = projectLabels(plan);
+    const index = projectIndex(plan);
+    const projectNames = projectLabels({...plan, project_tree: index.items});
     const bookName = displayNames(books, projectNames);
     const sourceName = displayNames(plan.datasources, projectNames);
     const projectOf = item => projectNames.get(item.project_luid) || item.project || "Project unknown";
@@ -104,7 +123,8 @@ function assessmentView(env) {
         return h("span", {class: cls}, name, name === book.name ? h("small", {}, projectOf(book)) : null);
     }
     const sources = plan.datasources.filter(s => s.consumers.length).sort((a, b) => b.consumers.length - a.consumers.length);
-    const projects = new Map(books.filter(b => b.project_luid).map(b => [b.project_luid, b.project]));
+    const projects = [...new Set(books.map(b => b.project_luid).filter(Boolean))]
+        .map(id => [id, projectNames.get(id) || id]).sort((a,b) => a[1].localeCompare(b[1]));
     const tiers = new Map();
     for (const b of books) if (b.tier) tiers.set(b.tier, (tiers.get(b.tier) ?? 0) + 1);
     const controls = h("div", { class: "filters" });
@@ -181,6 +201,7 @@ function assessmentView(env) {
             source && `Source: ${sourceName(source)}`, planFilters.tier && `Tier: ${label(planFilters.tier)}`,
             min !== "" && `Score ≥ ${min}`, max !== "" && `Score ≤ ${max}`,
         ].filter(Boolean).join(" · ");
+        explorer?.sync();
         analysis.update(shown);
     }
     function toggle(field, value, text) {
@@ -206,8 +227,9 @@ function assessmentView(env) {
     if (!cuts.some(c => c.target === planFilters.coverage)) planFilters.coverage = "";
     const search = control("q", "Search workbooks or projects");
     const sourceSelect = control("source", "All data sources", sources.map(s => [s.luid, `${sourceName(s)} (${s.consumers.length})`]));
+    const projectSelect = control("project", "All projects", projects);
     controls.append(
-        control("project", "All projects", [...projects].map(([id, name]) => [id, `${name || "Unknown"} · ${id}`])),
+        projectSelect,
         sourceSelect,
         h("label", {class: "range"}, "Complexity", control("min", "Min complexity"), "–", control("max", "Max complexity")));
     const tierBar = h("div", { class: "chips" }, h("strong", {}, "Proposed tiers"),
@@ -228,12 +250,22 @@ function assessmentView(env) {
         button.classList.add(`cut-${target}`);
         return button;
     });
-    analysisState.view ??= plan.ambiguous_references.length ? "Lineage" : "Usage";
+    const explorer = index.root.children.length ? projectBrowser(h, index, env.site_context?.site, planFilters, (field, id) => {
+        Object.assign(planFilters, emptyPlan);
+        for (const input of [search, ...controls.querySelectorAll("input, select")]) input.value = "";
+        if (field === "project") planFilters.project = projectSelect.value = id;
+        if (field === "source") planFilters.source = sourceSelect.value = id;
+        redraw();
+        if (field === "workbook") openBook(books.find(book => book.luid === id));
+        else list.scrollIntoView({block: "nearest"});
+    }) : null;
+    analysisState.view ??= "Usage";
     const analysis = analysisPanel(h, env, analysisState, {
         focusSource, openBook, bookName, sourceName, projectOf, workbookLabel, cuts, coverage, percent, scoreMark,
     });
     redraw();
     return h("section", { class: "assessment" },
+        explorer?.element,
         plan.degraded ? banner("warn", plan.degraded_secondary ? "Incomplete supporting data." : "Partial listings.",
             "Counts reflect observations only. Missing data is not zero.") : null,
         analysis.element,
@@ -241,7 +273,7 @@ function assessmentView(env) {
         h("div", { class: "toolbar" }, search, filtersLabel, reset, options),
         activeFilters,
         books.some(b => b.complexity_understated && b.complexity != null) ?
-            h("p", { id: "score-note", class: "muted" }, "* Complexity may be understated. Check published sources.") : null,
+            h("p", { id: "score-note", class: "muted" }, "* Workbook scores exclude calculations in published sources.") : null,
         h("div", {class: "columns"}, h("strong", {}, "Workbooks ", count), h("span", {}, "Lifetime views ↓"),
             h("span", {class: "score"}, "Complexity"), h("span", {}, "Proposed tier")),
         list,
@@ -326,7 +358,16 @@ function unitList(env, units) {
     const rows = units.filter((u) => (!filters.stage || (u.stage ?? "unknown") === filters.stage) && (!filters.kind || (u.kind ?? "unknown") === filters.kind));
     const kindBtn = (k) => h("button", { type: "button", class: "chip btn", "aria-pressed": String(filters.kind === k), onclick: () => { filters.kind = filters.kind === k ? "" : k; selected = null; render(); } }, label(k));
     const search = h("input", { type: "search", "aria-label": "Search units", placeholder: "Search units", value: filters.q });
-    search.addEventListener("input", () => { filters.q = search.value; redraw(); });
+    search.addEventListener("input", () => {
+        filters.q = search.value;
+        redraw();
+        if (selected && !list.querySelector('[aria-pressed="true"]')) {
+            selected = null;
+            const split = search.closest(".split");
+            split.querySelector(".drawer")?.remove();
+            split.classList.remove("has-detail");
+        }
+    });
     const list = h("ul", { class: "units" });
     const count = h("p", { class: "muted" });
     const redraw = () => {
@@ -363,7 +404,7 @@ function render() {
     if (snap.state === "partial" && !localLineage) out.push(banner("warn", `Partial (exit ${snap.exitCode}).`,
         "Showing only what run_status could record."));
     const p = problemList(env);
-    out.push(h("div", {class: "eyebrow"}, snap.mode === "assessment" ? "Estate assessment · planning only" : `Migration · ${scopeText(env)} · Certification: ${label(env.current_certification).toLowerCase()}`),
+    out.push(siteNavigation(view), h("div", {class: "eyebrow"}, snap.mode === "assessment" ? "Estate assessment · planning only" : `Migration · ${scopeText(env)} · Certification: ${label(env.current_certification).toLowerCase()}`),
         localLineage ? null : nextAction(env));
     if (p.count && !localLineage) {
         out.push(h("button", { type: "button", class: "chip btn problems has", "aria-expanded": String(showProblems),

@@ -18,17 +18,25 @@ import test_run_status as helpers  # noqa: E402  # pylint: disable=wrong-import-
 def main(out: str, *, assessment: bool = False) -> None:
     """Build the requested synthetic run without contacting Tableau."""
     run = helpers._run(Path(out))  # pylint: disable=protected-access
+    manifest = run / "run.json"
+    record = json.loads(manifest.read_text(encoding="utf-8"))
+    record["scope"] = {
+        "kind": "site" if assessment else "project",
+        "server": "https://tableau.example.invalid",
+        "site": "synthetic",
+        "display": "synthetic" if assessment else "Customers",
+        "selection": {"project": None if assessment else "Customers", "workbook": None},
+    }
+    record["assessment_scope"] = "site" if assessment else "catalogue"
     if assessment:
         import test_assessment_report as fixtures  # pylint: disable=import-outside-toplevel
 
-        manifest = run / "run.json"
-        record = json.loads(manifest.read_text(encoding="utf-8"))
         record.update(intent="assessment", assessment_html=False)
-        manifest.write_text(json.dumps(record), encoding="utf-8")
         fixtures._write_full(run / "assessment", collector=fixtures._collector())  # pylint: disable=protected-access
     else:
         helpers._report(run, ("Alpha Sales", "Beta Finance"), ("Shared Source",))  # pylint: disable=protected-access
         helpers._package(run / "packages" / "Alpha Sales", unit="Alpha Sales")  # pylint: disable=protected-access
+    manifest.write_text(json.dumps(record), encoding="utf-8")
     print(run)
 
 
