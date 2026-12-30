@@ -122,6 +122,10 @@ def test_persona_keeps_its_boundary_sentence(name: str, needle: str) -> None:
     assert _flat(needle) in _flat(_read(name)), f"{name} lost: {needle}"
 
 
+def test_refresh_is_not_operator_only_again() -> None:
+    assert "operator-only" not in _read("pbi-semantic-builder"), "pbi-semantic-builder restored operator-only refresh"
+
+
 @pytest.mark.parametrize("needle", SHARED)
 def test_agents_md_keeps_the_shared_sentence(needle: str) -> None:
     assert _flat(needle) in _flat((ROOT / "AGENTS.md").read_text(encoding="utf-8")), f"AGENTS.md lost: {needle}"

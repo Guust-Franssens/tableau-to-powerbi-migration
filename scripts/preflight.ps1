@@ -638,6 +638,24 @@ Add-Check 'Privacy Levels (manual)' 'optional' $true `
     'VERIFY BY HAND: Options > Global > Privacy > "Always ignore Privacy Level settings"' `
     'Without it, any MULTI-SOURCE model blocks on a modal at open and an unattended refresh hangs with no error.'
 
+# Native-query approval (#950): a WARN, never a blocker. Undocumented; measured on a Store Desktop only:
+# Options > Global > Security "Require user approval for new native database queries" is the
+# DisableNativeDbQueries entry of UserInterface/Settings.xml in User.zip (unticked l1, ticked l0).
+# A missing entry is taken as Desktop's default, approval on (unverified). Absent or unreadable: silent.
+function Test-NativeQueryApprovalOn([string]$Zip) {
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+        try { $xml = [xml](New-Object IO.StreamReader($archive.GetEntry('UserInterface/Settings.xml').Open())).ReadToEnd() }
+        finally { $archive.Dispose() }
+        $entry = $xml.SelectSingleNode("//Entry[@Type='DisableNativeDbQueries']")
+        return -not ($entry -and $entry.GetAttribute('Value') -eq 'l1')
+    } catch { return $false }
+}
+if (Test-NativeQueryApprovalOn (Join-Path $HOME 'Microsoft\Power BI Desktop Store App\User.zip')) {
+    Add-Check 'Native-query approval' 'recommended' $false 'on' "Power BI Desktop asks approval for native database queries, so migrated custom SQL will stop agent refreshes on a dialog. Switch off File > Options and settings > Options > Global > Security > 'Require user approval for new native database queries' once."
+}
+
 # --- .NET SDK (builds tools/tmdl_oracle, the TMDL gate's parser) ---
 # NOTE: this replaced an older check for Microsoft.AnalysisServices.Tabular.dll under
 # the Copilot home's installed-plugins. The powerbi-authoring plugin no longer bundles Tabular Editor, so that

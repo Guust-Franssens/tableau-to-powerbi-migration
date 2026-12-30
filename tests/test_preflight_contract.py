@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -909,6 +910,28 @@ def test_the_desktop_pin_is_never_a_blocker() -> None:
         f"Add-Check '{DESKTOP_PIN_CHECK}' $pinVerdict.Tier $pinVerdict.Ok $pinVerdict.Detail $pinVerdict.Hint\n"
         in _preflight_source()
     ), "the pin check must not carry a doctor id"
+
+
+@pytest.mark.skipif(_PS is None, reason="no PowerShell on PATH")
+def test_native_query_approval_warns_only_on_readable_evidence(tmp_path: Path) -> None:
+    """Approval on (or no entry) warns; approval off, an absent or a broken User.zip stays silent."""
+    settings = '<?xml version="1.0" encoding="utf-8"?><UISettingsConfig>{}</UISettingsConfig>'
+    entry = '<Entry Type="DisableNativeDbQueries" Value="{}" />'
+    cases = {"off": entry.format("l1"), "on": entry.format("l0"), "no-entry": "", "no-settings": None}
+    for name, body in cases.items():
+        with zipfile.ZipFile(tmp_path / name, "w") as archive:
+            if body is not None:
+                archive.writestr("UserInterface/Settings.xml", settings.format(body))
+    (tmp_path / "broken").write_bytes(b"not a zip")
+    paths = [str(tmp_path / name) for name in (*cases, "broken", "absent")]
+    actual = _ps_json(
+        "Test-NativeQueryApprovalOn",
+        "$ErrorActionPreference = 'SilentlyContinue'\n"
+        "Emit (ConvertTo-Json -Compress -InputObject @($inputData | ForEach-Object { Test-NativeQueryApprovalOn $_ }))\n",
+        paths,
+    )
+    assert actual == [False, True, True, False, False, False]
+    assert "Add-Check 'Native-query approval' 'recommended' $false" in _preflight_source()
 
 
 @pytest.mark.skipif(

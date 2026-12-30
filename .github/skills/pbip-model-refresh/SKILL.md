@@ -222,10 +222,9 @@ Desktop diagnosis is `t2p desktop observe <pbip-or-folder>` and, for a dialog's 
 > `open_desktop.py`. The bridge does not expose the exe path; to see which executable a PID runs, use
 > `Get-CimInstance Win32_Process -Filter "ProcessId=<pid>" | Select-Object CommandLine`.
 
-> **One-time setup:** migrated custom SQL can raise Desktop's native-query approval dialog. Switch off
-> Options > Global > Security > "Require user approval for new native database queries" once per
-> Desktop profile and it will not stop agent refreshes. If it still appears, it is a dialog: a human
-> stop (exit 3) that the agent never clicks.
+> **One-time setup:** preflight warns when Desktop's native-query approval is on; switch it off as the
+> warning says, or migrated custom SQL stops agent refreshes on that dialog. If it still appears, it is
+> a human stop (exit 3) that the agent never clicks.
 
 ## Read-only probe and canaries
 

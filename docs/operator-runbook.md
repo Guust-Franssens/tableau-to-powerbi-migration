@@ -605,10 +605,9 @@ the **real working artifact**, not an isolated probe, so there is no probe-based
 cross-source disclosure. Leave isolation on whenever the sources require it and have a human
 resolve the dialog without weakening that policy.
 
-**c. Native-query approval: one-time setup.** Migrated custom SQL can raise Desktop's native-query
-approval dialog. Switch off **Options → Global → Security → "Require user approval for new native
-database queries"** once per Desktop profile and it will not stop agent refreshes. If it still
-appears, it is a dialog: a human stop that the agent never clicks.
+**c. Native-query approval: one-time setup.** Preflight warns when Desktop asks approval for native
+database queries; switch it off once as the warning says, or migrated custom SQL stops agent
+refreshes. If the dialog still appears, it is a human stop that the agent never clicks.
 
 Concurrent Desktop instances are **fine** — the Bridge addresses one by `--pid` natively. What is
 *not* fine is an unnamed lookup with several running: that is a coin flip, and it is a deliberate

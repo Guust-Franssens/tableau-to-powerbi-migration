@@ -61,7 +61,14 @@ AGENTS_DOC = REPO_ROOT / "AGENTS.md"
 RUNBOOK = REPO_ROOT / "docs" / "operator-runbook.md"
 CAPABILITY_WIRING = REPO_ROOT / "docs" / "agent-capability-wiring.md"
 # Refresh machinery the UIA-default change removed; teaching any of it hands the operator an exit 2.
-REMOVED_REFRESH_MACHINERY = ("--calculate-only", "--measures-only", "ImageSave", "NuGet", "--automatic-source-scope")
+REMOVED_REFRESH_MACHINERY = (
+    "--calculate-only",
+    "--measures-only",
+    "ImageSave",
+    "NuGet",
+    "--automatic-source-scope",
+    "operator-only",
+)
 # Issue #831: any blocking dialog is a human stop, so a verdict table carries only these live tokens.
 LIVE_VERDICT_TOKENS = (
     "READY",
@@ -523,6 +530,8 @@ def test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop() -
         assert needle in text, diagnostic
     for retired in ("probe_live_source", "probe_bundle", r"scripts\credential_gate.py", "authorize", "earned clear"):
         assert retired not in text, f"live-source skill names retired gate machinery {retired!r}"
+    for retired in REMOVED_REFRESH_MACHINERY:
+        assert retired not in text, f"live-source skill teaches removed refresh machinery {retired}"
     static_row = _table_row(SCRIPTS_README, "check_bundle_sources.py")
     assert "Offline, credential-free source checks" in static_row, "script index lost static source check"
     assert "M_PARAM_UNDEFINED" in static_row and "SOURCE_COLLAPSED" in static_row
