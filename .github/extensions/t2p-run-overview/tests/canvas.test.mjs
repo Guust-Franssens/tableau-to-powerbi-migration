@@ -8,11 +8,37 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPanel } from "../server.mjs";
 import { readRun, summarize } from "../status.mjs";
-import { displayNames, lineageOnly, projectLabels, recordedCost, scatterLayout, selectBooks, usageCuts } from "../workspace.mjs";
+import { bindingHeadline, displayNames, lineageOnly, projectLabels, reconcileFilters, recordedCost, scatterLayout, selectBooks, unitEvidence, usageCuts } from "../workspace.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "t2p-canvas-")));
 const python = process.platform === "win32" ? "python" : "python3";
+
+test("binding refusals survive even if a different package has an actionable command", () => {
+    const refusal = {gate: "data_binding", kind: "human", headline: "Cannot establish data access", command: null, details: [{}]};
+    assert.equal(bindingHeadline(refusal), refusal.headline);
+    const mixed = {...refusal, kind: "command", command: "bind other"};
+    assert.equal(bindingHeadline(mixed), refusal.headline);
+    assert.match(bindingHeadline({...mixed, headline: "Bind with script", details: []}), /^Bind the retained package/);
+});
+
+test("a display-name collision, null or ambiguous identity never acquires another unit's action", () => {
+    const units = [{unit:"U001"}, {unit:"U002", name:"U001"}, {unit:null}];
+    const env = {units, findings:[{unit:"U001"}, {unit:null}], next_action:{affected_units:["U001"]}};
+    assert.equal(unitEvidence(env, units[0]).action, env.next_action);
+    assert.deepEqual(unitEvidence(env, units[0]).findings, [env.findings[0]]);
+    for (const unit of units.slice(1)) assert.deepEqual(unitEvidence(env, unit), {action:null, findings:[]});
+    units.push({unit:"U001"});
+    assert.deepEqual(unitEvidence(env, units[0]), {action:null, findings:[]});
+});
+
+test("refresh drops vanished stage and kind filters but retains the search", () => {
+    const filters = {q:"sales", kind:"workbook", stage:"converted"};
+    reconcileFilters([{kind:"workbook",stage:"packaged"}], filters);
+    assert.deepEqual(filters, {q:"sales",kind:"workbook",stage:""});
+    reconcileFilters([{kind:"datasource",stage:"packaged"}], filters);
+    assert.equal(filters.kind, "");
+});
 
 // A fake run_status.py: prints `out` and exits with `code`, so adapter cases need no run on disk.
 function fake(code, out) {
@@ -189,6 +215,27 @@ test("assessment run has no migration counts; refused run has no units; unknown 
 
 test("relative, UNC and control-character run paths are rejected before any child runs", async () => {
     for (const bad of ["rel\\run", "\\\\server\\share\\run", `${abs}\u0000`, ""]) assert.equal((await readRun(bad)).state, "error");
+});
+
+test("mounted clients receive a revision after agent refresh, without leaking state", async () => {
+    let stage = "converted";
+    const panel = await createPanel({run: abs, readRun: async () => ({state: "ok", envelope: {units: [{stage}]}})});
+    const url = panel.url.split("?")[0];
+    const headers = {"x-panel-key": panel.key};
+    try {
+        assert.equal((await fetch(`${url}api/updates`)).status, 401);
+        const updates = await fetch(`${url}api/updates`, {headers});
+        const reader = updates.body.pipeThrough(new TextDecoderStream()).getReader();
+        assert.equal((await reader.read()).value, "1\n");
+        stage = "packaged";
+        await panel.refresh();
+        assert.equal((await reader.read()).value, "2\n");
+        const view = await (await fetch(`${url}api/state`, {headers})).json();
+        assert.equal(view.snapshot.counts.byStage.packaged, 1);
+        await reader.cancel();
+    } finally {
+        await panel.close();
+    }
 });
 
 test("overlapping refreshes: superseded caller returns the newest snapshot", async () => {

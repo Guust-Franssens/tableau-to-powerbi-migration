@@ -32,6 +32,10 @@ function siteKey(snapshot) {
 export async function createPanel({ run = null, readRun = defaultReadRun, workspacePath } = {}) {
     const key = randomBytes(24).toString("hex");
     const state = { run, generation: 0, snapshot: null, busy: false };
+    const listeners = new Set();
+    const notify = () => {
+        for (const response of listeners) response.write(`${state.generation}\n`);
+    };
     let returnRun = null;
 
     function pinPath() {
@@ -102,6 +106,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         returnRun = assessment ? { site, run: state.run } : null;
         state.run = target.run;
         state.snapshot = next;
+        notify();
         return null;
     }
 
@@ -112,6 +117,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         if (!state.run) {
             state.snapshot = null;
             state.busy = false;
+            notify();
             return;
         }
         state.busy = true;
@@ -120,6 +126,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
             if (generation !== state.generation) return;
             state.snapshot = snapshot;
             state.busy = false;
+            notify();
         })();
         latest = mine;
         await mine;
@@ -171,6 +178,14 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         if (!authorized(req)) return json(401, { error: "unauthorized" });
 
         if (req.method === "GET" && pathname === "/api/state") return json(200, view());
+        if (req.method === "GET" && pathname === "/api/updates") {
+            // Signal completed reads only. The client fetches state through the same keyed API.
+            res.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+            res.write(state.busy ? "\n" : `${state.generation}\n`);
+            listeners.add(res);
+            res.on("close", () => listeners.delete(res));
+            return;
+        }
         if (req.method === "POST" && ["/api/refresh", "/api/select", "/api/navigate"].includes(pathname)) {
             if (String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() !== "application/json") return json(415, { error: "json only" });
             let body;
@@ -204,5 +219,9 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${server.address().port}/?k=${key}`;
     if (run) await refresh();
-    return { server, url, key, state, select, refresh, close: () => new Promise((resolve) => server.close(() => resolve())) };
+    function close() {
+        for (const response of listeners) response.end();
+        return new Promise(resolve => server.close(resolve));
+    }
+    return { server, url, key, state, select, refresh, close };
 }

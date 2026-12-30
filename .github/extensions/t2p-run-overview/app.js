@@ -1,5 +1,5 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
-import { displayNames, lineageOnly, projectLabels, recordedCost, selectBooks, usageCuts } from "./workspace.mjs";
+import { bindingHeadline, displayNames, lineageOnly, projectLabels, reconcileFilters, recordedCost, selectBooks, unitEvidence, usageCuts } from "./workspace.mjs";
 import { analysisPanel } from "./analysis.mjs";
 import { projectBrowser, projectIndex } from "./estate.mjs";
 
@@ -83,7 +83,7 @@ function nextAction(env) {
     const na = env.next_action;
     if (!na?.headline) return null;
     if (na.gate === "scope_choice") return null;
-    const headline = na.gate === "data_binding" ? "Bind the retained package to its data folder" : na.headline;
+    const headline = bindingHeadline(na);
     return h("div", { class: "next" }, h("span", { class: "tag" }, "Next step"), h("strong", {}, headline),
         headline !== na.headline ? h("details", {}, h("summary", {}, "Instructions"), h("code", {}, na.headline)) : null,
         na.affected_units?.length ? h("details", {}, h("summary", {}, `Affected units (${na.affected_units.length})`),
@@ -269,7 +269,7 @@ function assessmentView(env) {
         plan.degraded ? banner("warn", plan.degraded_secondary ? "Incomplete supporting data." : "Partial listings.",
             "Counts reflect observations only. Missing data is not zero.") : null,
         analysis.element,
-        h("p", { class: "totals" }, `${plan.published_views} published views · ${plan.datasources.length} data sources · ${plan.projects} projects`),
+        h("p", { class: "totals" }, `${plan.published_views ?? "Unknown"} published views · ${plan.datasources.length} data sources · ${plan.projects} projects`),
         h("div", { class: "toolbar" }, search, filtersLabel, reset, options),
         activeFilters,
         books.some(b => b.complexity_understated && b.complexity != null) ?
@@ -333,17 +333,15 @@ function stepper(stage) {
 
 function detail(env, u) {
     const pkg = u.package;
-    const related = (env.findings ?? []).filter((f) => f.unit === u.unit || f.unit === u.name);
+    const {findings: related, action} = unitEvidence(env, u);
     const facts = [["Kind", label(u.kind)], ["Scope", label(u.scope)], ["Working copy", show(u.generated_working_copy)], ["Handover", show(u.handover)], ["Package", pkg ? "associated (inventory only)" : "none recorded"]];
     if (pkg) facts.push(["Integrity", label(pkg.integrity_status)], ["Binding", label(pkg.binding_state)], ["Reference", label(pkg.reference?.status)],
         ["Model / report readiness", "Not established by packaging"], ["Current certification", show(u.current_certification)]);
-    const na = env.next_action;
-    const nextForUnit = na?.headline && (na.affected_units ?? []).some((a) => a === u.unit || a === u.name);
     return h("aside", { class: "drawer", "aria-label": "Unit details" },
         h("button", { type: "button", class: "back", onclick: () => { selected = null; render(); } }, "← Back to units"),
         h("h2", {}, show(u.name ?? u.unit)),
         stepper(u.stage),
-        nextForUnit ? h("div", { class: "next" }, h("span", { class: "tag" }, "Next"), na.headline) : null,
+        action?.headline ? h("div", { class: "next" }, h("span", { class: "tag" }, "Next"), bindingHeadline(action)) : null,
         related.length ? h("ul", { class: "plain warnlist" }, related.map((f) => h("li", {}, `⚠ ${label(f.code)}: ${show(f.reason)}`))) : null,
         h("dl", {}, facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
         reviewPanel(env.reviews?.[pkg?.relative_path]),
@@ -398,6 +396,10 @@ function render() {
     if (!snap) return root.replaceChildren(banner("", view.busy ? "Reading run…" : "Not read yet."));
     if (snap.state === "error") return root.replaceChildren(banner("warn", "Could not read this run.", snap.error));
     const env = snap.envelope;
+    if (snap.mode === "migration") {
+        reconcileFilters(env.units, filters);
+        if (selected && ((filters.stage && filters.stage !== selected.stage) || (filters.kind && filters.kind !== selected.kind))) selected = null;
+    }
     const out = [];
     if (view.notice) out.push(banner("warn", view.notice));
     const localLineage = lineageOnly(snap);
@@ -440,6 +442,7 @@ function resetRun() {
 }
 
 let seq = 0;
+let notified = -1;
 async function run(call) {
     const mine = ++seq;
     const prevRun = current?.run;
@@ -471,6 +474,32 @@ async function run(call) {
     root.removeAttribute("aria-busy");
     if (current.run && document.activeElement !== runInput) runInput.value = current.run;
     render();
+    if (current.generation != null && notified > current.generation) {
+        notified = -1;
+        await run(() => api("/api/state"));
+    }
+}
+
+async function watchPanel() {
+    try {
+        const response = await fetch("/api/updates", {headers: {"x-panel-key": key}});
+        if (!response.ok) throw new Error("Panel notifications unavailable");
+        const stream = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let pending = "";
+        while (true) {
+            const {value, done} = await stream.read();
+            if (done) break;
+            const lines = (pending + value).split("\n");
+            pending = lines.pop();
+            const last = lines.at(-1);
+            if (!last) continue;
+            notified = Number(last);
+            if (!root.inert && (current?.busy || notified > (current?.generation ?? -1))) await run(() => api("/api/state"));
+        }
+    } catch {
+        // The header remains usable if the host stops streaming updates.
+    }
+    document.getElementById("connection").hidden = false;
 }
 
 document.getElementById("select").addEventListener("submit", (e) => {
@@ -481,4 +510,4 @@ document.getElementById("select").addEventListener("submit", (e) => {
     run(() => api("/api/select", { run: runInput.value }));
 });
 document.getElementById("refresh").addEventListener("click", () => run(() => api("/api/refresh", {})));
-run(() => api("/api/state"));
+run(() => api("/api/state")).then(watchPanel);

@@ -1,3 +1,26 @@
+export function bindingHeadline(action) {
+    return action.gate === "data_binding" && action.kind === "command" && action.command && action.details?.length === 0
+        ? "Bind the retained package to its data folder" : action.headline;
+}
+
+export function unitEvidence(env, unit) {
+    // Findings identify an engine unit, not a display name. Ambiguity stays at run level.
+    const key = unit.unit;
+    if (!key || unit.scope === "ambiguous" || env.units.filter(row => row.unit === key).length !== 1) {
+        return { findings: [], action: null };
+    }
+    return {
+        findings: (env.findings ?? []).filter(row => row.unit === key),
+        action: env.next_action?.affected_units?.includes(key) ? env.next_action : null,
+    };
+}
+
+export function reconcileFilters(units, filters) {
+    for (const field of ["stage", "kind"]) {
+        if (!units.some(row => (row[field] ?? "unknown") === filters[field])) filters[field] = "";
+    }
+}
+
 // Localize only the assessment diagnostic we can explain inside Lineage.
 export function lineageOnly(snap) {
     const { assessment, planning, findings, next_action, recorded_failures, recorded_phases } = snap.envelope;

@@ -179,7 +179,7 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
         return h("div", {}, note("Access · whole estate"), title(`${plan.permissions[0]} ${plan.permissions[1]}`),
             h("div", { class: "chart-pair" }, [["Access decisions", decisions], ["Locked projects", plan.locked_projects]].map(([name, rows]) =>
                 h("div", {}, h("strong", {}, name), rows.length ? h("ul", { class: "chart-list" },
-                    rows.map(row => h("li", {}, row))) : caption("None recorded")))),
+                    rows.map(row => h("li", {}, row ?? "Name withheld"))) : caption("None recorded")))),
             caption("These are observations, not Power BI permission mappings. Review access with the owner."));
     }
 
