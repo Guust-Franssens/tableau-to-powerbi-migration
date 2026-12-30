@@ -982,9 +982,6 @@ def _retained_file(run: Path, selection: dict[str, Any]) -> tuple[Path | None, s
     ):
         return None, "invalid_file_selection"
     asset = run / "assets" / name
-    # The Windows front door renders a native command line, not shell escaping.
-    if os.name == "nt" and any(char in str(asset) for char in "&;`$%!'()^"):
-        return None, "retained_file_unsafe_command"
     if _entry_state(asset.parent) != "directory" or _entry_state(asset) != "regular":
         return None, "retained_file_missing_or_unsafe"
     try:
@@ -1002,8 +999,8 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     scope = manifest.get("scope") if isinstance(manifest.get("scope"), dict) else {}
     selection = scope.get("selection") if isinstance(scope.get("selection"), dict) else {}
     kind = scope.get("kind")
-    front = manifest.get("front_door")
-    recorded = isinstance(front, dict) and isinstance(front.get("env"), str)
+    front = manifest.get("front_door") if isinstance(manifest.get("front_door"), dict) else {}
+    recorded = isinstance(front.get("env"), str)
     attribution = manifest.get("attribution") if isinstance(manifest.get("attribution"), dict) else {}
 
     def withheld(reason: str) -> dict[str, Any]:
@@ -1021,17 +1018,24 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         file=None,
         project=text(selection.get("project")),
         workbook=text(selection.get("workbook")),
-        storage_decision=text(front.get("storage_decision")) if recorded else None,
+        storage_decision=text(front.get("storage_decision")) if recorded or kind == "file" else None,
         session_id=text(attribution.get("session_id")),
     )
     if kind == "file":
-        if recorded or {"server", "site", "project", "workbook"} & scope.keys():
+        if "env" in front or {"server", "site", "project", "workbook"} & scope.keys():
             return withheld("invalid_file_selection")
+        if front.get("storage_decision") is not None and (
+            not args.storage_decision or _local_path_problem(args.storage_decision)
+        ):
+            return withheld("invalid_storage_decision")
         if args.session_id and not all(char.isalnum() or char == "-" for char in args.session_id):
             return withheld("invalid_session_id")
         args.file, reason = _retained_file(run, selection)
         if reason:
             return withheld(reason)
+        # The Windows front door renders a native command line, not shell escaping.
+        if os.name == "nt" and any(char in f"{args.file}{args.storage_decision}" for char in "&;`$%!'()^"):
+            return withheld("retained_file_unsafe_command")
         command = start_migration._front_door_command(args, None, start_migration.SHORT_RUNS_PARENT)  # pylint: disable=protected-access
         # Older front doors silently ignore args.file, rendering a site-wide command.
         if any(flag in command for flag in (" --env ", " --project ", " --workbook ")) or not any(

@@ -1523,12 +1523,13 @@ def test_file_retry_requires_exact_retained_bytes_and_file_front_door(
     import start_migration  # pylint: disable=import-outside-toplevel
 
     run = _run(tmp_path)
-    _path_failure(run, None)
+    decision = tmp_path / "storage.json"
+    _path_failure(run, {"storage_decision": str(decision)})
     record = json.loads((run / "run.json").read_bytes())
     source = run / "assets" / "One Book.twbx"
     source.write_bytes(b"original")
     selection = {"file": "assets/One Book.twbx", "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
-    record["scope"] = {"kind": "file", "selection": selection}
+    record["scope"] = {"kind": "file", "display": source.name, "selection": selection}
     _write_json(run / "run.json", record)
 
     def check_refusal(reason: str) -> None:
@@ -1540,9 +1541,13 @@ def test_file_retry_requires_exact_retained_bytes_and_file_front_door(
 
     monkeypatch.setattr(start_migration, "_front_door_command", lambda *_: "start --env site.env")
     check_refusal("file_rerun_unsupported")
-    monkeypatch.setattr(start_migration, "_front_door_command", lambda args, *_: f'start --file "{args.file}"')
+    monkeypatch.setattr(
+        start_migration,
+        "_front_door_command",
+        lambda args, *_: f'start --file "{args.file}" --storage-decision "{args.storage_decision}"',
+    )
     status, _ = rs.build_status(run)
-    assert status["next_action"]["command"] == f'start --file "{source}"'
+    assert status["next_action"]["command"] == f'start --file "{source}" --storage-decision "{decision}"'
     source.write_bytes(b"changed")
     check_refusal("retained_file_digest_mismatch")
     source.unlink()
