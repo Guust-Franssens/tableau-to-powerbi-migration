@@ -672,6 +672,7 @@ function Set-DesktopSettings([string]$Zip, [Collections.IDictionary]$Wanted) {
         finally { $archive.Dispose() }
         $expected = $before | ForEach-Object { if ($_ -ceq $settings[0]) { "$name=$([Convert]::ToBase64String($new))" } else { $_ } }
         if ((@(Read-ZipEntries $tmp) -join "`n") -cne ($expected -join "`n")) { return $result }
+        if ((@(Read-ZipEntries $Zip) -join "`n") -cne ($before -join "`n")) { return $result }  # Desktop wrote meanwhile
         [IO.File]::Replace($tmp, $Zip, [NullString]::Value)
         foreach ($type in $edited) { $result[$type] = 'set' }
         return $result

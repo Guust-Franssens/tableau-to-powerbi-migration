@@ -932,6 +932,8 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
         "other-shape": ([(nq, "l0"), reversed_nq, (pl, "l0")], [None, "kept"], None),
         "unknown": ([(nq, "l1"), (pl, "l7")], ["kept", None], None),
         "no-settings": (None, [None, None], None),
+        "torn": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # the temp copy differs after the copy
+        "race": ([(nq, "l0"), (pl, "l2")], [None, None], None),  # Desktop rewrites the zip after the copy
     }
     for name, (entries, _, _) in cases.items():
         with zipfile.ZipFile(tmp_path / name, "w") as archive:
@@ -939,12 +941,21 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
                 archive.writestr("UserInterface/Settings.xml", settings(*entries))
             for other, data in others.items():
                 archive.writestr(other, data)
+    with zipfile.ZipFile(tmp_path / "concurrent", "w") as archive:
+        archive.writestr("UserInterface/Settings.xml", settings((nq, "l0"), (pl, "l2")))
+        archive.writestr("Credentials/Credentials.bin", b"written by Desktop meanwhile")
     (tmp_path / "broken").write_bytes(b"not a zip")
     names = [*cases, "broken", "absent"]
-    before = {name: (tmp_path / name).read_bytes() for name in names if (tmp_path / name).exists()}
+    before = {name: (tmp_path / name).read_bytes() for name in [*names, "concurrent"] if (tmp_path / name).exists()}
     actual = _ps_json(
         "Read-ZipEntries,Set-DesktopSettings",
         "$ErrorActionPreference = 'SilentlyContinue'\n"
+        "function Copy-Item {\n"
+        "    Microsoft.PowerShell.Management\\Copy-Item @args\n"
+        "    $concurrent = [IO.File]::ReadAllBytes((Join-Path (Split-Path $args[1]) 'concurrent'))\n"
+        "    $target = @{ race = $args[1]; torn = $args[3] }[(Split-Path -Leaf $args[1])]\n"
+        "    if ($target) { [IO.File]::WriteAllBytes($target, $concurrent) }\n"
+        "}\n"
         f"$out = @($inputData | ForEach-Object {{ Set-DesktopSettings $_ ({wanted}) }})\n"
         "Emit (ConvertTo-Json -Compress -InputObject $out)\n",
         [str(tmp_path / name) for name in names],
@@ -953,7 +964,7 @@ def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp
     assert [[row[nq], row[pl]] for row in actual] == [outcome for _, outcome, _ in cases.values()] + [[None, None]] * 2
     for name, (_, _, after) in cases.items():
         if after is None:
-            assert (tmp_path / name).read_bytes() == before[name], name
+            assert (tmp_path / name).read_bytes() == before["concurrent" if name == "race" else name], name
             continue
         with zipfile.ZipFile(tmp_path / name) as archive:
             assert archive.namelist() == ["UserInterface/Settings.xml", *others]
