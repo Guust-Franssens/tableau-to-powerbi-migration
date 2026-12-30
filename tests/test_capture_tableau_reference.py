@@ -244,7 +244,7 @@ def test_request_only_missing_visible_pages_and_refresh_manual_files(tmp_path: P
 def test_resolve_unmapped_screenshots_before_requesting_more(tmp_path: Path, caplog) -> None:
     """Replacing an explicitly mapped image must not silently reassign it by filename."""
     bundle = tmp_path / "bundle"
-    build_unit(bundle, "Book", worksheets=["Sales", "Trend"])
+    build_unit(bundle, "Book", worksheets=["Sales", "tableau-Sales", "Trend", "Detail"])
     args = [str(tmp_path), "--bundle", str(bundle), "--source", str(tmp_path / "assets" / "Book.twb")]
     shot = write_png(tmp_path / "reference" / "tableau-Other.png")
     assert capture.main(args) == 0
@@ -252,10 +252,17 @@ def test_resolve_unmapped_screenshots_before_requesting_more(tmp_path: Path, cap
 
     path = shot.parent / "manifest.json"
     manifest = json.loads(path.read_bytes())
-    shot = shot.rename(shot.with_name("tableau-Sales.png"))
+    shot = shot.rename(shot.with_name("tableau-Detail.png"))
     entry = manifest["dashboards"][0]
-    entry["name"] = "Trend"
     entry["states"][0].update(image=shot.name, view_type="worksheet")
+    for name in ("Nonexistent", "tableau-Sales"):
+        entry["name"] = name
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        caplog.clear()
+        assert capture.main(args) == 0
+        assert "Which Tableau page" in caplog.text and "Please save" not in caplog.text
+
+    entry["name"] = "Trend"
     path.write_text(json.dumps(manifest), encoding="utf-8")
     caplog.clear()
     assert capture.main(args) == 0

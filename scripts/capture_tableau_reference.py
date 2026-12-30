@@ -383,14 +383,19 @@ def _manual_records(
     return records, unmapped
 
 
-def _refresh_assignment(entry: dict, state: dict, record: dict, unmapped: set[str]) -> tuple[dict, dict]:
+def _refresh_assignment(
+    entry: dict, state: dict, record: dict, unmapped: set[str], objects: list[oid.ObjectIdentity]
+) -> tuple[dict, dict]:
     """A filename must not silently supersede a prior explicit page assignment."""
     image = state["image"]
     fresh = record["states"][0]
     if entry["name"] not in (Path(image).stem, record["name"]):
         if fresh["sha256"] != state["sha256"]:
             raise ValueError(f"{image} changed. Which Tableau page does it show? Confirm the mapping before updating.")
-        unmapped.discard(image)
+        if len(_matches(entry["name"], objects, reference_candidate(entry, state).kind)) == 1:
+            unmapped.discard(image)
+        else:
+            unmapped.add(image)
         return entry, state
     if fresh["sha256"] != state["sha256"]:
         return record, fresh
@@ -404,7 +409,9 @@ def _refresh_assignment(entry: dict, state: dict, record: dict, unmapped: set[st
     return {**entry, "name": record["name"]}, state
 
 
-def _merge_manual(previous: list[dict], current: dict[str, dict], unmapped: set[str]) -> list[dict]:
+def _merge_manual(
+    previous: list[dict], current: dict[str, dict], unmapped: set[str], objects: list[oid.ObjectIdentity]
+) -> list[dict]:
     """Replace only loose manual files managed by this scan, not a provider's other states."""
     result = []
     seen = set()
@@ -424,7 +431,7 @@ def _merge_manual(previous: list[dict], current: dict[str, dict], unmapped: set[
             if not record:
                 log.warning("No usable screenshot at %s; removing its stale reference.", image)
                 continue
-            refreshed, updated = _refresh_assignment(entry, state, record, unmapped)
+            refreshed, updated = _refresh_assignment(entry, state, record, unmapped, objects)
             if refreshed != entry:
                 result.append({**refreshed, "states": [updated]})
             else:
@@ -508,8 +515,9 @@ def _capture(args: argparse.Namespace, slug_dir: Path, workbook: Path | None) ->
         raise ValueError("Cannot establish the workbook for the existing provider records.")
     if existing and args.manual_validation_grade:
         raise ValueError("An existing manifest cannot be promoted. An explicit standalone rebuild requires --force.")
-    current, unmapped = _manual_records(reference, _identities(slug_dir, workbook), args, reserved)
-    records = _merge_manual(previous, current, unmapped)
+    objects = _identities(slug_dir, workbook)
+    current, unmapped = _manual_records(reference, objects, args, reserved)
+    records = _merge_manual(previous, current, unmapped, objects)
     if unmapped:
         log.warning("Which Tableau page does each of these files show? %s", ", ".join(sorted(unmapped)))
     if current and args.bundle and workbook and not args.force:
