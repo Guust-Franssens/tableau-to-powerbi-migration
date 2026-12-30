@@ -303,7 +303,10 @@ def _validate_inventory(db: dict[str, Any], assessment: dict[str, Any]) -> None:
         if not isinstance(row["luid"], str) or not row["luid"] or not isinstance(row["name"], str):
             raise EvidenceError("assessment_unrecognized")
     for row in db["projects"]:
-        if not isinstance(row["content_permissions"], (str, type(None))):
+        if any(not isinstance(row[key], (str, type(None))) for key in ("content_permissions", "parent_luid")):
+            raise EvidenceError("assessment_unrecognized")
+    for row in db["datasources"]:
+        if not isinstance(row["project_luid"], (str, type(None))):
             raise EvidenceError("assessment_unrecognized")
     failures = _listing_failures(db["listing_errors"])
     if (
@@ -400,6 +403,8 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
     workbooks = assessment.get("workbooks") if isinstance(assessment, dict) else None
     if (
         not isinstance(summary, dict)
+        or assessment.get("coverage") == "catalogue"
+        or "omitted" in assessment
         or not isinstance(workbooks, list)
         or not isinstance(assessment.get("degraded_primary"), bool)
         or not isinstance(summary.get("degraded_primary"), bool)
@@ -754,6 +759,8 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
         "degraded_secondary": any(row["severity"] == "secondary" for row in db["listing_errors"]),
         "tiers_provisional": degraded,
         "projects": len(db["projects"]),
+        # Preserve the observed links even when a listing is incomplete. Names are not identities.
+        "project_tree": [{key: row[key] for key in ("luid", "name", "parent_luid")} for row in db["projects"]],
         "published_views": len(db["views"]),
         "workbooks": books,
         "coverage": {
@@ -765,6 +772,7 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
             {
                 "luid": row["luid"],
                 "name": row["name"],
+                "project_luid": row["project_luid"],
                 "consumers": sorted(consumers[row["luid"]]),
                 "platform": row["luid"] in platform,
             }

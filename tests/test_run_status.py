@@ -364,6 +364,135 @@ def test_workspace_refuses_invalid_planning_data(tmp_path: Path, filename: str, 
     assert result["assessment"]["assessment"] == "unrecognized"
 
 
+def _record_scope(run: Path, scope: object, **metadata: Any) -> None:
+    path = run / "run.json"
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "scope": scope, **metadata})
+
+
+def test_workspace_site_context_is_private_and_scoped_to_the_admitted_run(tmp_path: Path) -> None:
+    run = _assessment_run(tmp_path)
+    _record_scope(
+        run,
+        {"kind": "site", "site": "Team-01", "server": "https://BI.example:443/", "display": "Team-01"},
+        assessment_scope="site",
+        front_door={"env": "private.env"},
+        attribution={"driver": "operator", "user": "private-user"},
+    )
+    before = _hash_tree(run)
+    result = _invoke(run, "--json", "--workspace")
+    assert result.returncode == 0, result.stderr
+    context = json.loads(result.stdout)["site_context"]
+    key = context["site_key"]
+    assert isinstance(key, str) and key
+    assert context == {"site": "Team-01", "site_key": key, "assessment_scope": "site"}
+    assert not any(value in result.stdout.lower() for value in ("bi.example", "private.env", "private-user"))
+    for args in ((), ("--json",)):
+        ordinary = _invoke(run, *args)
+        assert ordinary.returncode == 0
+        assert not any(value in ordinary.stdout for value in ('"site_context":', "Team-01", key, '"project_tree":'))
+    assert _hash_tree(run) == before
+    moved = run.rename(run.with_name("002-other"))
+    status, code = rs.build_status(moved, workspace=True)
+    assert code == 1 and "site_context" not in status
+
+
+def test_workspace_catalogue_uses_origin_and_exact_site_not_selection_or_display(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+    _report(run)
+
+    def context(server: str, site: str) -> dict:
+        _record_scope(
+            run,
+            {
+                "kind": "workbook",
+                "site": site,
+                "server": server,
+                "display": "Book",
+                "selection": {"project": None, "workbook": "Book"},
+            },
+            assessment_scope="catalogue",
+        )
+        result, code = rs.build_status(run, workspace=True)
+        assert code == 0 and "planning" not in result
+        return result["site_context"]
+
+    origin = "https://bi.example"
+    expected = context(origin, "Team")
+    assert expected["site"] == "Team" and expected["assessment_scope"] == "catalogue"
+    assert expected == context("HTTPS://BI.EXAMPLE:443/", "Team")
+    assessment = _assessment_run(tmp_path / "other")
+    _record_scope(assessment, {"site": "Team", "server": origin, "kind": "site"}, assessment_scope="site")
+    assert rs.build_status(assessment, workspace=True)[0]["site_context"]["site_key"] == expected["site_key"]
+    default = context(origin, "")
+    assert default["site"] == "Default"
+    keys = [
+        expected["site_key"],
+        default["site_key"],
+        context(origin, "Default")["site_key"],
+        context(origin, "team")["site_key"],
+        context(origin, "Renamed")["site_key"],
+        context("https://other.example", "Team")["site_key"],
+        context("https://bi.example:8443", "Team")["site_key"],
+        context("http://bi.example", "Team")["site_key"],
+    ]
+    assert all(keys) and len(set(keys)) == len(keys)
+
+
+@pytest.mark.parametrize(
+    "scope,display",
+    [
+        (None, None),
+        ({"server": "https://bi.example", "display": "Named"}, None),
+        ({"site": "Team"}, "Team"),
+        ({"site": {"name": "private"}}, None),
+        ({"site": "who@example.org", "server": "https://bi.example"}, None),
+        ({"site": "private.env", "server": "https://bi.example"}, None),
+        ({"site": "folder\\private", "server": "https://bi.example"}, None),
+        ({"site": "Team\n", "server": "https://bi.example"}, None),
+        ({"site": "Team", "server": "https://user:private@bi.example"}, "Team"),
+        ({"site": "Team", "server": "https://bi.example/?token=private"}, "Team"),
+        ({"site": "Team", "server": "https://bi.example/path"}, "Team"),
+        ({"site": "Team", "server": "https://bi.example:65536"}, "Team"),
+        ({"site": "Team", "server": ["https://bi.example"]}, "Team"),
+    ],
+)
+def test_workspace_never_infers_site_identity_from_partial_or_unsafe_scope(
+    tmp_path: Path, scope: object, display: str | None
+) -> None:
+    run = _run(tmp_path)
+    _report(run)
+    _record_scope(run, scope)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0
+    assert result["site_context"] == {"site": display, "site_key": None, "assessment_scope": "unknown"}
+
+
+def test_workspace_historical_assessment_keeps_validated_plan_without_guessing_site(tmp_path: Path) -> None:
+    run = _assessment_run(tmp_path)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0 and result["planning"]["workbooks"]
+    assert result["site_context"] == {"site": None, "site_key": None, "assessment_scope": "unknown"}
+    assert result["planning"]["projects"] == 0 and result["planning"]["project_tree"] == []
+
+
+@pytest.mark.parametrize(
+    "scope,mode",
+    [
+        ({"kind": "site"}, "catalogue"),
+        ({"kind": "site"}, []),
+        ({"kind": "workbook"}, "site"),
+        ({"kind": "site", "selection": {"project": "Finance"}}, "site"),
+    ],
+)
+def test_workspace_conflicting_assessment_scope_withholds_planning(tmp_path: Path, scope: dict, mode: object) -> None:
+    run = _assessment_run(tmp_path)
+    _record_scope(run, scope, assessment_scope=mode)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["site_context"]["assessment_scope"] == "unknown"
+    assert result["findings"][0]["reason"] == "invalid_assessment_scope"
+
+
 def _planning_run(tmp_path: Path) -> Path:
     run = _assessment_run(tmp_path)
     manifest = run / "run.json"
@@ -402,6 +531,45 @@ def _planning_run(tmp_path: Path) -> Path:
     return run
 
 
+def test_workspace_keeps_nested_duplicate_and_unmatched_project_links(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.executemany(
+            "INSERT INTO project (luid, name, parent_luid) VALUES (?, ?, ?)",
+            [("p2", "Finance", "p1"), ("p3", "Sales", "p2"), ("p4", "Detached", "absent"), ("p5", "Loop", "p5")],
+        )
+        connection.execute("UPDATE datasource SET project='Finance', project_luid='p2' WHERE luid='ds-1'")
+        connection.execute("UPDATE datasource SET project='Finance', project_luid='absent' WHERE luid='ds-2'")
+        connection.execute("INSERT INTO datasource (luid, name, project) VALUES ('ds-3', 'Shared', 'Finance')")
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0
+    plan = result["planning"]
+    assert plan["projects"] == 5
+    assert plan["project_tree"] == [
+        {"luid": "p1", "name": "Finance", "parent_luid": None},
+        {"luid": "p2", "name": "Finance", "parent_luid": "p1"},
+        {"luid": "p3", "name": "Sales", "parent_luid": "p2"},
+        {"luid": "p4", "name": "Detached", "parent_luid": "absent"},
+        {"luid": "p5", "name": "Loop", "parent_luid": "p5"},
+    ]
+    assert plan["workbooks"][0]["project_luid"] == "p1"
+    assert {row["luid"]: row["project_luid"] for row in plan["datasources"]} == {
+        "ds-1": "p2",
+        "ds-2": "absent",
+        "ds-3": None,
+    }
+
+
+@pytest.mark.parametrize("marker", [{"coverage": "catalogue"}, {"omitted": ["usage", "iam"]}])
+def test_workspace_catalogue_evidence_cannot_supply_planning_even_with_scores(tmp_path: Path, marker: dict) -> None:
+    run = _planning_run(tmp_path)
+    path = run / "assessment" / "assessment.json"
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), **marker})
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -414,7 +582,9 @@ def _planning_run(tmp_path: Path) -> Path:
         "UPDATE workbook SET project=x'ff'",
         "UPDATE workbook SET lods=-1",
         "UPDATE datasource SET name=x'ff'",
+        "UPDATE datasource SET project_luid=x'ff'",
         "UPDATE project SET name=x'ff'",
+        "UPDATE project SET parent_luid=x'ff'",
         "UPDATE assessment_run SET assessed_at=x'ff'",
         "UPDATE dependency SET datasource_luid='ds-2' WHERE datasource_luid='ds-1'",
         "UPDATE datasource SET luid='ds-3' WHERE luid='ds-1'",

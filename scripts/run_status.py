@@ -1,6 +1,6 @@
 """
 purpose: print read-only, non-certifying observations for one explicitly selected local run.
-usage:   python -B scripts/run_status.py --run <absolute-local-run-directory> [--json]
+usage:   python -B scripts/run_status.py --run <absolute-local-run-directory> [--json [--workspace]]
 
 Exit 0 means the diagnostic inputs were assessable, NOT START_READY, COMPLETE, or process
 liveness. Use Python's -B startup flag: even imports must not write bytecode. This command never
@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import stat
 import sys
 import unicodedata
@@ -1194,6 +1195,64 @@ def _assessment_observations(
     }, locations
 
 
+def _site_key(server: Any, site: str) -> str | None:
+    """Compare recorded origins and exact contentUrls, not immutable Tableau identities.
+
+    A changed contentUrl cannot match. A display-only rename or reuse of the same URL
+    cannot be detected. The digest is for private compatibility checks, not anonymization.
+    """
+    if not isinstance(server, str):
+        return None
+    # Accept only bare HTTP(S) origins with DNS-style hosts, never URL credentials or paths.
+    match = re.fullmatch(r"(https?)://([a-z0-9.-]+)(?::([0-9]{1,5}))?/?", server, re.ASCII | re.IGNORECASE)
+    if not match:
+        return None
+    scheme, host, port = match.groups()
+    if len(host) > 253 or any(
+        not label or len(label) > 63 or label.startswith("-") or label.endswith("-") for label in host.split(".")
+    ):
+        return None
+    scheme = scheme.lower()
+    number = int(port) if port else (443 if scheme == "https" else 80)
+    if not 1 <= number <= 65535:
+        return None
+    identity = f"t2p-site/1\0{scheme}://{host.lower()}:{number}\0{site}"
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()
+
+
+def _assessment_scope(manifest: dict[str, Any], scope: dict[str, Any]) -> str | None:
+    """Collection mode only, never proof of coverage. None means an undeclared historical mode.
+
+    A selector or project/workbook kind implies catalogue-only collection. Conflicting
+    declarations are unknown and must not enable usage or IAM planning.
+    """
+    mode = manifest.get("assessment_scope")
+    kind = scope.get("kind")
+    selection = scope.get("selection", {})
+    if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook"):
+        return "unknown"
+    scoped = kind in ("project", "workbook") or any(selection.get(k) is not None for k in ("project", "workbook"))
+    if scoped and (kind == "site" or manifest.get("intent") == "assessment" or mode == "site"):
+        return "unknown"
+    if "assessment_scope" not in manifest:
+        return None
+    if mode == "catalogue" and (kind == "site" or manifest.get("intent") == "assessment"):
+        return "unknown"
+    return mode if mode in ("site", "catalogue") else "unknown"
+
+
+def _site_context(scope: dict[str, Any], mode: str | None) -> dict[str, str | None]:
+    """Use only the recorded contentUrl, never a selector, display name or environment fallback."""
+    site = scope.get("site")
+    # Explicit empty contentUrl is Tableau Server's Default site; absence is not.
+    known = isinstance(site, str) and re.fullmatch(r"[A-Za-z0-9_-]{0,100}", site)
+    return {
+        "site": (site or "Default") if known else None,
+        "site_key": _site_key(scope.get("server"), site) if known else None,
+        "assessment_scope": mode or "unknown",
+    }
+
+
 def _workspace_reviews(discovered: list[tuple[Path, PackageObservation]]) -> dict[str, Any]:
     """Use the same admitted paths and unambiguous associations as the status inventory."""
     from iteration_receipt import recorded_review  # pylint: disable=import-outside-toplevel
@@ -1263,6 +1322,13 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
     if "intent" in manifest:
         intent = _display_known(manifest["intent"], {"assessment"}, findings, "run.json")
         status["intent"] = intent
+    if workspace and intent in (None, "assessment"):
+        scope = manifest.get("scope") if isinstance(manifest.get("scope"), dict) else {}
+        mode = _assessment_scope(manifest, scope)
+        status["site_context"] = _site_context(scope, mode)
+        if intent == "assessment" and mode == "unknown":
+            _problem(findings, "run.json", "invalid_assessment_scope")
+            workspace = False  # Withhold planning, but still diagnose the existing evidence.
     states = {name: _directory(path / name, path, findings) for name in CANONICAL_SUBDIRS}
     if intent == "assessment":
         html_requested = manifest.get("assessment_html", True)
@@ -1377,7 +1443,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--run", required=True, help="absolute local run directory; UNC, devices and reparse aliases refused"
     )
     parser.add_argument("--json", action="store_true", help="print the same normalized observations as JSON")
-    parser.add_argument("--workspace", action="store_true", help="include private local planning and review details")
+    parser.add_argument("--workspace", action="store_true", help="include private site, planning and review details")
     args = parser.parse_args(argv)
     if args.workspace and not args.json:
         parser.error("--workspace requires --json")
