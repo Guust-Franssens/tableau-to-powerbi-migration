@@ -147,6 +147,15 @@ def _capture(session, tmp_path, wants=frozenset({"png"})) -> dict:
     return oracle.capture_view(session, _view(), tmp_path, wants, None)
 
 
+def test_conflicting_image_modes_refuse_before_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adding --images-only to a numeric capture must not silently drop CSV."""
+    monkeypatch.setattr(sys, "argv", ["capture_tableau_oracle.py", "--out", "unused", "--images", "--images-only"])
+    monkeypatch.setattr(oracle, "resolve_env", lambda _path: pytest.fail("unexpected environment lookup"))
+    with pytest.raises(SystemExit) as exc:
+        oracle.main()
+    assert exc.value.code == 2
+
+
 @pytest.mark.parametrize(
     ("flags", "image", "exit_code"),
     [

@@ -1646,8 +1646,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="exact published workbook LUID filter (repeatable; never matched as a caption)",
     )
-    parser.add_argument("--images", action="store_true", help="also capture /image?resolution=high per view")
-    parser.add_argument(
+    images = parser.add_mutually_exclusive_group()
+    images.add_argument("--images", action="store_true", help="also capture /image?resolution=high per view")
+    images.add_argument(
         "--images-only",
         action="store_true",
         help="capture high-resolution PNGs and any other requested renders without exporting view data (CSV)",
