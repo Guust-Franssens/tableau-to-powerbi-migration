@@ -24,7 +24,7 @@ Setup details live in [runbook §1.1](../docs/operator-runbook.md#11-tooling).
 
 ## Everything else
 
-Read [`/AGENTS.md`](../AGENTS.md): front door → one intake → private v2 brief → task-tool
-dispatch of `@tableau-migrator` → independent Tableau comparison before done.
+Read [`/AGENTS.md`](../AGENTS.md): front door → check requested delivery → task-tool dispatch of
+`@tableau-migrator` → package-generated brief → independent Tableau comparison before done.
 Contributor process lives in [CONTRIBUTING.md](../CONTRIBUTING.md); navigate with
 [docs/INDEX.md](../docs/INDEX.md).

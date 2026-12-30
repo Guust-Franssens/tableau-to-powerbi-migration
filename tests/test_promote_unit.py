@@ -37,7 +37,7 @@ import set_data_folder as sdf
 import check_unit as cu
 from test_check_unit import (
     R2_DISCLAIMER,
-    R2_WAIVER,
+    R2_NUMERIC_DISCLOSURE,
     _r2_package,
     _r2_seal,
     r2_gate_runtime as r2_gate_runtime,
@@ -2267,7 +2267,7 @@ def test_r2_promotion_forwards_exact_pin_and_preserves_public_result(
         record = json.loads((migrations / "workbooks/wb/promotion-record.json").read_bytes())
         assert record["supplied_receipt_sha256"] == token
         assert record["check_unit"]["exit_code"] == 0 and record["check_unit"]["status"] == "COMPLETE"
-        for disclosure in (R2_DISCLAIMER, R2_WAIVER):
+        for disclosure in (R2_DISCLAIMER, R2_NUMERIC_DISCLOSURE):
             assert disclosure in public and disclosure in json.dumps(record) and disclosure in json.dumps(envelope)
         assert str(package) not in json.dumps(record), "public disclosures must not reintroduce host paths"
         assert not list((migrations / "workbooks/wb").rglob("cache.abf"))

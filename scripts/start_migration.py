@@ -686,12 +686,12 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
         print(f"UNITS {units}", flush=True)
         print(
             "Unit IDs: `python scripts/t2p.py units list --runs-parent "
-            f"{run.parent.parent}`; issue the brief under the exact unit ID.",
+            f"{run.parent.parent}`; use the exact printed unit ID for handoff.",
             flush=True,
         )
     print(
-        "2. Give the exact handover and reference paths to the root dispatcher for an issued brief and "
-        "@tableau-migrator handoff; package/cohort readiness remains separate.",
+        "2. Give the request and exact run, unit, bundle, handover and reference paths to the root dispatcher "
+        "for @tableau-migrator. Packaging generates the brief; package/cohort readiness remains separate.",
         flush=True,
     )
     phrase = (

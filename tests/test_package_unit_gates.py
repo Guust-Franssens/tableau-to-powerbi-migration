@@ -102,27 +102,6 @@ def _write_input_manifest(bundle: Path, assets: list[Path]) -> None:
     )
 
 
-def _brief(
-    tmp_path: Path,
-    unit: str,
-    scope: str = "model_and_report",
-    fallback_authorization: str = "stop",
-    *,
-    numeric_obligation: str | None = None,
-) -> Path:
-    """The dispatcher's brief - the file `--brief` copies into every package it writes."""
-    path = tmp_path / "briefs" / f"{unit}-migration-brief.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    schema = "v1" if numeric_obligation is None else "v2"
-    numeric = "" if numeric_obligation is None else f'numeric_obligation = "{numeric_obligation}"\n'
-    path.write_text(
-        f'+++\nschema = "phase1-start-ready/{schema}"\nunit = "{unit}"\nscope = "{scope}"\n'
-        f'fallback_authorization = "{fallback_authorization}"\n{numeric}+++\n\nFaithful re-creation.\n',
-        encoding="utf-8",
-    )
-    return path
-
-
 def _bundle(
     tmp_path: Path, *, covered: set[str] | None, datasource_only: bool = False, unit: str = UNIT
 ) -> tuple[Path, Path, list]:
@@ -193,14 +172,14 @@ def _bundle(
     return bundle, oracle, objects
 
 
-def _package(tmp_path: Path, bundle: Path, oracle: Path, unit: str = UNIT, scope: str = "model_and_report") -> Path:
+def _package(tmp_path: Path, bundle: Path, oracle: Path, unit: str = UNIT) -> Path:
     pkg.package_unit(
         bundle,
         unit,
         tmp_path / "out",
         oracle_dir=oracle,
         assets_dir=bundle.parent / "assets",
-        brief=_brief(tmp_path, unit, scope, numeric_obligation="required"),
+        require_numeric_comparison=True,
     )
     return tmp_path / "out" / unit
 
@@ -213,8 +192,8 @@ def _readiness(target: Path, *others: Path) -> tuple[int, dict]:
     return code, json.loads(output.getvalue())
 
 
-def _cli_args(bundle: Path, out: Path, oracle: Path, tmp_path: Path) -> list[str]:
-    """The documented `package_unit.py` command line, WITH the brief the dispatcher writes."""
+def _cli_args(bundle: Path, out: Path, oracle: Path) -> list[str]:
+    """The documented command with no external policy input."""
     return [
         "--bundle",
         str(bundle),
@@ -222,8 +201,6 @@ def _cli_args(bundle: Path, out: Path, oracle: Path, tmp_path: Path) -> list[str
         str(out),
         "--oracle",
         str(oracle),
-        "--brief",
-        str(_brief(tmp_path, UNIT, numeric_obligation="required")),
         "--quiet",
     ]
 
@@ -301,7 +278,7 @@ def _binding_package(
         encoding="utf-8",
     )
     _write_receipt(bundle, [UNIT, DS_UNIT] if datasource else [UNIT])
-    root = _package(parent, bundle, oracle, unit, "model_only" if datasource else "model_and_report")
+    root = _package(parent, bundle, oracle, unit)
     assert pkg.pri.verify_s1(root).integrity.is_clean
     assessment = pkg.data_access.read_data_access(root / "data-access.json")
     assert assessment.state == "local_import_ready", assessment.codes
@@ -349,14 +326,14 @@ def _shared_ready_cohort(parent: Path) -> tuple[Path, Path]:
     )
     out = parent / "out"
     provider, consumer = out / DS_UNIT, out / UNIT
-    for unit, scope in ((DS_UNIT, "model_only"), (UNIT, "report_only_shared_model")):
+    for unit in (DS_UNIT, UNIT):
         pkg.package_unit(
             bundle,
             unit,
             out,
             assets_dir=bundle.parent / "assets",
             oracle_dir=oracle,
-            brief=_brief(parent, unit, scope, numeric_obligation="required"),
+            require_numeric_comparison=True,
             provider_packages=(provider,) if unit == UNIT else (),
         )
     assert _binding_cli(provider)["exit_code"] == 0
@@ -589,8 +566,7 @@ def test_start_ready_real_shared_report_only_cohort_uses_exact_roots(
     assert crr.main([str(consumer), "--quiet"]) == 1, "a report-only consumer cannot discover its provider"
 
 
-@pytest.mark.parametrize("authorized", [True], ids=["brief-model-only"])
-def test_start_ready_live_source_without_probe_proof_keeps_its_own_ceiling(tmp_path: Path, authorized: bool) -> None:
+def test_start_ready_live_source_without_probe_proof_keeps_its_own_ceiling(tmp_path: Path) -> None:
     """A live source dispatches with no probe ledger; it is never stored or reported as validated."""
     import test_data_access_contract as authority  # pylint: disable=import-outside-toplevel
 
@@ -615,26 +591,18 @@ def test_start_ready_live_source_without_probe_proof_keeps_its_own_ceiling(tmp_p
         oracle_dir=oracle,
         assets_dir=bundle.parent / "assets",
         gate_root=original,
-        brief=_brief(
-            tmp_path,
-            DS_UNIT,
-            "model_only",
-            "model_only_unvalidated" if authorized else "stop",
-            numeric_obligation="required",
-        ),
     )
     package = out / DS_UNIT
     stored = json.loads((package / "data-access.json").read_bytes())
     assert stored["source_keys"] == [authority.KEY]
-    assert stored["state"] == ("authorized_model_only" if authorized else "live_unproven")
+    assert stored["state"] == "live_unproven"
+    assert stored["effective_scope"] == "model_only"
     assert _binding_cli(package)["exit_code"] == 0
     before = {str(path.relative_to(original)): path.read_bytes() for path in original.rglob("*") if path.is_file()}
     code, report = _readiness(package)
     assert (code, report["status"]) == (0, "START_READY")
     assert report["package_data_access"][0]["stored"] == report["package_data_access"][0]["assessment"] == stored
-    assert (stored["validation"], stored["max_phase2_claim"]) == (
-        ("unvalidated", "structural_only") if authorized else ("unvalidated", "data_validated")
-    )
+    assert (stored["validation"], stored["max_phase2_claim"]) == ("unvalidated", "data_validated")
     assert before == {
         str(path.relative_to(original)): path.read_bytes() for path in original.rglob("*") if path.is_file()
     }
@@ -917,7 +885,7 @@ def test_a_local_datasource_with_no_harvest_prefix_resolves_by_sha_alone(tmp_pat
     harvested.rename(bundle.parent / "assets" / f"{DS_UNIT}.tds")
     _write_input_manifest(bundle, [bundle.parent / "assets" / f"{DS_UNIT}.tds"])
 
-    package = _package(tmp_path, bundle, oracle, unit=DS_UNIT, scope="model_only")
+    package = _package(tmp_path, bundle, oracle, unit=DS_UNIT)
     result = pri.verify_phase1_role_identity([package])[0]
     row = next(entry for entry in result.roles if entry.role == pri.ROLE_SERVER_IDENTITY)
 
@@ -927,83 +895,37 @@ def test_a_local_datasource_with_no_harvest_prefix_resolves_by_sha_alone(tmp_pat
     assert result.source_identity is not None and result.source_identity.sha256
 
 
-@pytest.mark.parametrize("numeric_obligation", ["required"])
-@pytest.mark.parametrize("newline", ["\r\n"], ids=["crlf"])
-def test_v2_packager_passage_preserves_validated_bytes_role_and_digest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, numeric_obligation: str, newline: str
-) -> None:
-    """The real producer copies its held v2 bytes even if the caller's brief changes afterwards."""
-    bundle, oracle, _objects = _bundle(tmp_path, covered=None)
-    source = _brief(tmp_path, UNIT)
-    expected = (
-        (
-            f'+++\nschema = "phase1-start-ready/v2"\nunit = "{UNIT}"\nscope = "model_and_report"\n'
-            f'fallback_authorization = "stop"\nnumeric_obligation = "{numeric_obligation}"\n+++\n\nFaithful re-creation.\n'
-        )
-        .replace("\n", newline)
-        .encode("utf-8")
-    )
-    source.write_bytes(expected)
-    assemble = pkg._assemble_unit  # pylint: disable=protected-access
-    replacement = "required" if numeric_obligation == "none" else "none"
-
-    def change_source_after_validation(*args: object, **kwargs: object) -> object:
-        source.write_bytes(expected.replace(f'"{numeric_obligation}"'.encode(), f'"{replacement}"'.encode()))
-        return assemble(*args, **kwargs)
-
-    monkeypatch.setattr(pkg, "_assemble_unit", change_source_after_validation)
-    pkg.package_unit(
-        bundle, UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=source
-    )
-    package = tmp_path / "out" / UNIT
-    assert source.read_bytes() != expected
-    assert (package / "migration-brief.md").read_bytes() == expected
-    manifest = json.loads((package / "package-manifest.json").read_bytes())
-    assert manifest["artifacts"]["migration_brief"] == "migration-brief.md"
-    assert manifest["contents"]["files"]["migration-brief.md"] == hashlib.sha256(expected).hexdigest()
-    assert str(source) not in json.dumps(manifest)
-    policy = pri.BriefPolicy("model_and_report", "stop", numeric_obligation)
-    assert pri.read_current_brief_policy(package) == (None, policy)
-    phase1 = pri.verify_phase1_role_identity([package])[0]
-    assert phase1.is_start_ready and phase1.brief_policy == policy
-    (package / "migration-brief.md").write_bytes(source.read_bytes())
-    assert pri.read_current_brief_policy(package) == ("package_file_digest_mismatch", None)
-
-
-@pytest.mark.parametrize(
-    ("replacement", "code"),
-    [
-        ("", "brief_policy_invalid"),
-        ('numeric_obligation = "optional"\n', "brief_policy_invalid"),
-        ('numeric_obligation = "none"\nnumeric_obligation = "none"\n', "brief_frontmatter_unparseable"),
-    ],
-)
-def test_invalid_v2_brief_refuses_before_real_packager_assembly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str, code: str
-) -> None:
-    bundle, oracle, _objects = _bundle(tmp_path, covered=None)
-    source = _brief(tmp_path, UNIT)
-    source.write_bytes(
-        (
-            f'+++\nschema = "phase1-start-ready/v2"\nunit = "{UNIT}"\nscope = "model_and_report"\n'
-            f'fallback_authorization = "stop"\n{replacement}+++\n\nNo numeric work is needed.\n'
-        ).encode("utf-8")
-    )
-
-    def forbidden(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("an invalid explicit v2 brief reached package assembly")
-
-    monkeypatch.setattr(pkg, "_assemble_unit", forbidden)
-    with pytest.raises(pkg.PackagingError, match=f"^{code}$"):
-        pkg.package_unit(
-            bundle, UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=source
-        )
-    assert not (tmp_path / "out" / UNIT).exists()
-
-
 # --------------------------------------------------------------------------------------------
 # the documented command line, end to end
 # --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("numeric", ["none", "required"])
+def test_packager_seals_only_the_requested_numeric_scope(tmp_path: Path, numeric: str) -> None:
+    """Both CLI routes must seal exactly the same policy that the closing gate reads."""
+    bundle, oracle, _ = _bundle(tmp_path, covered=None)
+    out = tmp_path / "out"
+    command = _cli_args(bundle, out, oracle)
+    if numeric == "required":
+        command.append("--require-numeric-comparison")
+    assert pkg.main(command) == 0
+    package = out / UNIT
+    expected = (
+        f'+++\nschema = "phase1-start-ready/v3"\nunit = "{UNIT}"\nscope = "model_and_report"\n'
+        f'numeric_obligation = "{numeric}"\n+++\n'
+    ).encode()
+    brief = package / "migration-brief.md"
+    assert brief.read_bytes() == expected
+    manifest = json.loads((package / "package-manifest.json").read_bytes())
+    assert manifest["contents"]["files"][brief.name] == hashlib.sha256(expected).hexdigest()
+    policy = pri.BriefPolicy("model_and_report", numeric)
+    assert pri.read_current_brief_policy(package) == (None, policy)
+    phase1 = pri.verify_phase1_role_identity([package])[0]
+    assert phase1.is_start_ready and phase1.brief_policy == policy
+    message = "numbers_not_compared" if numeric == "none" else "cannot establish COMPLETE"
+    assert message in (package / "README.md").read_text(encoding="utf-8")
+    brief.write_bytes(expected.replace(b'"required"', b'"none"') if numeric == "required" else expected + b"\n")
+    assert pri.read_current_brief_policy(package) == ("package_file_digest_mismatch", None)
 
 
 #: The usage exit each gate returns for an argument it cannot use, keyed by the command the README
@@ -1121,7 +1043,7 @@ def test_incomplete_flat_package_without_manifest_fails_closed_when_ancestor_evi
     if not run_oracle.exists():
         shutil.copytree(oracle, run_oracle)
     flat_packages = tmp_path / "packages"
-    pkg.main(_cli_args(bundle, flat_packages, run_oracle, tmp_path))
+    pkg.main(_cli_args(bundle, flat_packages, run_oracle))
     unit = flat_packages / UNIT
 
     # Simulate incomplete package by removing both package-manifest.json AND local oracle evidence

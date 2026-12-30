@@ -5,21 +5,19 @@ from __future__ import annotations
 import copy
 import errno
 import hashlib
-import html
 import json
 import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import quote
 
 import pytest
 
 import test_data_access_contract as authority
 import test_package_role_identity as s2
 from test_data_access_contract import _root_fixture  # noqa: F401  # existing pytest fixture
-from test_package_unit_gates import DS_LUID, DS_UNIT, UNIT, _brief, _bundle, _write_input_manifest, _write_receipt, pkg
+from test_package_unit_gates import DS_LUID, DS_UNIT, UNIT, _bundle, _write_input_manifest, _write_receipt, pkg
 
 
 def selected_input(root: Path) -> tuple[Path, Path, dict[str, Any]]:
@@ -137,116 +135,6 @@ def test_input_manifest_uses_the_existing_strict_json_parser(tmp_path: Path, tai
     assert caught.value.reasons == ["input_manifest_invalid"]
 
 
-@pytest.mark.parametrize("report_mode", ["under-output"])
-def test_single_brief_is_refused_for_a_multi_unit_command_before_writing(  # pylint: disable=too-many-locals
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], report_mode: str
-) -> None:
-    bundle, _oracle, _objects = _bundle(tmp_path, covered=None, datasource_only=True)
-    brief = _brief(tmp_path, UNIT)
-    original = brief.read_bytes()
-    out = tmp_path / "packages"
-    report = out / "reporting" / "status.json" if report_mode == "under-output" else tmp_path / "status.json"
-    stale = b'{"stale_success": true}\n'
-    if report_mode == "external":
-        report.write_bytes(stale)
-    command = ["--bundle", str(bundle), "--out", str(out), "--brief", str(brief), "--quiet", "--assemble-only"]
-    if report_mode != "none":
-        command.extend(["--json", str(report)])
-    replaced = []
-    replace = Path.replace
-
-    def observed_replace(path: Path, target: Path) -> Path:
-        assert target == report, "no package may be published while refusing a shared brief"
-        assert path != target and path.parent == target.parent
-        payload = json.loads(path.read_bytes())
-        assert payload["requested"] == sorted([UNIT, DS_UNIT])
-        assert payload["construction"]["totals"] == {"requested": 2, "assembled": 0, "blocked": 2}
-        if report_mode == "external":
-            assert target.read_bytes() == stale, "the prior report must remain intact until complete replacement"
-        replaced.append(path)
-        return replace(path, target)
-
-    def must_not_construct(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("one shared brief must refuse before any package construction")
-
-    monkeypatch.setattr(pkg, "package_unit", must_not_construct)
-    monkeypatch.setattr(pkg, "_prepare_out", must_not_construct)
-    monkeypatch.setattr(Path, "replace", observed_replace)
-    assert pkg.main(command) == 5
-    captured = capsys.readouterr()
-    assert captured.out.strip() == pkg.NOT_START_READY_NOTICE
-    assert captured.err.count("brief_requires_one_unit") == 2
-    assert brief.read_bytes() == original, "the caller's brief is read-only"
-    if report_mode != "none":
-        payload = json.loads(report.read_bytes())
-        assert payload["requested"] == sorted([UNIT, DS_UNIT])
-        assert payload["units"] == payload["refused"] == payload["unaccounted"] == []
-        assert [row["unit"] for row in payload["failed"]] == sorted([UNIT, DS_UNIT])
-        assert [row["reason_code"] for row in payload["failed"]] == ["brief_requires_one_unit"] * 2
-        assert [row["unit"] for row in payload["construction"]["blocked"]] == sorted([UNIT, DS_UNIT])
-        assert all(row["status"] == "BLOCKED" for row in payload["construction"]["blocked"])
-        assert payload["construction"]["totals"] == {"requested": 2, "assembled": 0, "blocked": 2}
-        assert payload["dispatch_readiness"]["status"] == "NOT_EVALUATED"
-        assert "stale_success" not in payload
-        assert len(replaced) == 1 and not replaced[0].exists()
-    else:
-        assert not replaced and not report.exists()
-    if report_mode == "under-output":
-        assert {path.relative_to(out).as_posix() for path in out.rglob("*")} == {"reporting", "reporting/status.json"}
-    else:
-        assert not out.exists(), "a single typed brief must not be broadcast into any package"
-
-
-@pytest.mark.parametrize("variant", ["wrong-unit", "wrong-scope", "missing"])
-def test_brief_refusal_preserves_existing_package_bytes_even_with_discard_edits(tmp_path: Path, variant: str) -> None:
-    """Edit-discard permission does not authorize writes after a supplied-brief refusal."""
-    bundle, oracle, _objects = _bundle(tmp_path, covered=None, datasource_only=True)
-    out = tmp_path / "packages"
-    brief = _brief(tmp_path, UNIT)
-    pkg.package_unit(bundle, UNIT, out, oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=brief)
-    edited = out / UNIT / "operator-edit.txt"
-    edited.write_bytes(b"work already invested in the existing package")
-    original = {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()}
-    original_dirs = {path.relative_to(out) for path in out.rglob("*") if path.is_dir()}
-    if variant == "wrong-unit":
-        brief = _brief(tmp_path, "OtherUnit")
-    elif variant == "wrong-scope":
-        brief = _brief(tmp_path, UNIT, "model_only")
-    elif variant == "unsafe-text":
-        brief.write_bytes(brief.read_bytes() + b"\nX-Tableau-Auth: PRIVATE_BRIEF_CANARY\n")
-    elif variant == "missing":
-        brief = tmp_path / "absent-brief.md"
-    original_brief = brief.read_bytes() if brief.is_file() else None
-    report = tmp_path / "status.json"
-    report.write_text('{"stale_success": true}', encoding="utf-8")
-    command = [
-        "--bundle",
-        str(bundle),
-        "--out",
-        str(out),
-        "--brief",
-        str(brief),
-        "--json",
-        str(report),
-        "--discard-package-edits",
-        "--quiet",
-    ]
-    if variant != "shared":
-        command.extend(["--unit", UNIT])
-
-    assert pkg.main(command) == 5
-    payload = json.loads(report.read_bytes())
-    assert "stale_success" not in payload
-    assert payload["construction"]["totals"] == {
-        "requested": 2 if variant == "shared" else 1,
-        "assembled": 0,
-        "blocked": 2 if variant == "shared" else 1,
-    }
-    assert {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()} == original
-    assert {path.relative_to(out) for path in out.rglob("*") if path.is_dir()} == original_dirs
-    assert (brief.read_bytes() if brief.is_file() else None) == original_brief
-
-
 @pytest.mark.parametrize("placement", ["selected", "nested-other"])
 @pytest.mark.parametrize("filename", ["handover.md"])
 def test_json_destination_cannot_enter_real_or_prospective_packages(  # pylint: disable=too-many-locals
@@ -255,15 +143,11 @@ def test_json_destination_cannot_enter_real_or_prospective_packages(  # pylint: 
     """The production manifest and every neighboring artifact stay byte-identical after misuse."""
     bundle, oracle, _objects = _bundle(tmp_path, covered=None, datasource_only=True)
     out = tmp_path / "packages"
-    brief = _brief(tmp_path, UNIT)
     package_parent = out / "batch" if placement == "nested-other" else out
     if placement != "absent-selected":
-        pkg.package_unit(
-            bundle, UNIT, package_parent, oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=brief
-        )
+        pkg.package_unit(bundle, UNIT, package_parent, oracle_dir=oracle, assets_dir=bundle.parent / "assets")
     report = package_parent / UNIT / filename
     selected = DS_UNIT if placement in ("other", "nested-other") else UNIT
-    original_brief = brief.read_bytes()
     original_files = {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()}
     original_dirs = {path.relative_to(out) for path in out.rglob("*") if path.is_dir()}
     with pytest.raises(SystemExit) as refused:
@@ -275,15 +159,12 @@ def test_json_destination_cannot_enter_real_or_prospective_packages(  # pylint: 
                 str(out),
                 "--unit",
                 selected,
-                "--brief",
-                str(brief if selected == DS_UNIT else tmp_path / "missing-brief.md"),
                 "--json",
                 str(report),
                 "--discard-package-edits",
             ]
         )
     assert refused.value.code == 2
-    assert brief.read_bytes() == original_brief
     assert {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()} == original_files
     assert {path.relative_to(out) for path in out.rglob("*") if path.is_dir()} == original_dirs
     if placement == "absent-selected":
@@ -298,10 +179,9 @@ def test_json_destination_external_alias_cannot_replace_protected_files(  # pyli
     """Real native aliases must refuse even though the caller spells an external reporting path."""
     bundle, oracle, _objects = _bundle(tmp_path, covered=None, datasource_only=True)
     out = tmp_path / "packages"
-    brief = _brief(tmp_path, UNIT)
-    pkg.package_unit(bundle, UNIT, out, oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=brief)
+    pkg.package_unit(bundle, UNIT, out, oracle_dir=oracle, assets_dir=bundle.parent / "assets")
     target = {
-        "brief": brief,
+        "brief": out / UNIT / "migration-brief.md",
         "manifest": out / UNIT / "package-manifest.json",
         "artifact": out / UNIT / "handover.md",
     }[protected]
@@ -320,14 +200,12 @@ def test_json_destination_external_alias_cannot_replace_protected_files(  # pyli
                 raise
             pytest.skip("this platform/account cannot create symlinks without elevation")
     assert report.samefile(target), "the negative control must be an actual filesystem alias"
-    original_brief = brief.read_bytes()
     original_report_id = report.lstat().st_ino
     original_files = {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()}
     original_dirs = {path.relative_to(out) for path in out.rglob("*") if path.is_dir()}
     with pytest.raises(SystemExit) as refused:
-        pkg.main(["--bundle", str(bundle), "--out", str(out), "--brief", str(brief), "--json", str(report)])
+        pkg.main(["--bundle", str(bundle), "--out", str(out), "--json", str(report)])
     assert refused.value.code == 2
-    assert brief.read_bytes() == original_brief
     assert report.lstat().st_ino == original_report_id and report.samefile(target)
     assert {path.relative_to(out): path.read_bytes() for path in out.rglob("*") if path.is_file()} == original_files
     assert {path.relative_to(out) for path in out.rglob("*") if path.is_dir()} == original_dirs
@@ -337,7 +215,6 @@ def test_json_destination_reparse_parent_is_not_traversed(tmp_path: Path, monkey
     """The no-follow check must precede even lstat of a child reached through a directory alias."""
     bundle, _oracle, _objects = _bundle(tmp_path, covered=None, datasource_only=True)
     out = tmp_path / "packages"
-    brief = _brief(tmp_path, UNIT)
     protected = tmp_path / "protected"
     protected.mkdir()
     sentinel = protected / "held.txt"
@@ -367,8 +244,6 @@ def test_json_destination_reparse_parent_is_not_traversed(tmp_path: Path, monkey
                 str(bundle),
                 "--out",
                 str(out),
-                "--brief",
-                str(brief),
                 "--json",
                 str(alias / "new" / "status.json"),
             ]
@@ -376,41 +251,6 @@ def test_json_destination_reparse_parent_is_not_traversed(tmp_path: Path, monkey
     assert refused.value.code == 2
     assert sentinel.read_bytes() == b"outside data" and list(protected.iterdir()) == [sentinel]
     assert not out.exists()
-
-
-@pytest.mark.parametrize("variant", ["credential", "header"])
-def test_full_brief_is_refused_without_copying_redacting_or_echoing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], variant: str
-) -> None:
-    bundle, oracle, _objects = _bundle(tmp_path, covered=None)
-    brief = _brief(tmp_path, UNIT)
-    token = "s2-fake-pat-with-specials<&>"
-    monkeypatch.setenv("TABLEAU_PAT_SECRET", token)
-    host = "C:" + "\\" + "Users" + "\\" + "s2-private-user" + "\\private.txt"
-    disclosures = {
-        "profile": host,
-        "build-drive": r"D:\builds\private.txt",
-        "unc": r"\\s2-host\share\private.txt",
-        "posix": "/var/lib/tableau/private.txt",
-        "encoded": quote(host, safe=""),
-        "credential": token,
-        "wire": html.escape(token, quote=False),
-        "header": "X-Tableau-Auth: s2-private-header",
-    }
-    unsafe = brief.read_text(encoding="utf-8") + "\nA final paragraph, not frontmatter: " + disclosures[variant]
-    brief.write_text(unsafe, encoding="utf-8")
-    original = brief.read_bytes()
-
-    with pytest.raises(pkg.PackagingError, match="^brief_contains_unsafe_text$") as caught:
-        pkg.package_unit(
-            bundle, UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=brief
-        )
-
-    assert brief.read_bytes() == original, "the caller's brief must not be redacted or rewritten"
-    assert not (tmp_path / "out" / UNIT).exists(), "private brief bytes must never ship"
-    output = str(caught.value) + str(capsys.readouterr())
-    assert disclosures[variant] not in output
-    assert str(brief) not in output
 
 
 def test_new_package_seals_exact_data_access_bytes_and_exposes_pending_consumer(tmp_path: Path) -> None:
@@ -421,7 +261,6 @@ def test_new_package_seals_exact_data_access_bytes_and_exposes_pending_consumer(
         tmp_path / "out",
         oracle_dir=oracle,
         assets_dir=bundle.parent / "assets",
-        brief=_brief(tmp_path, UNIT),
     )
     package = tmp_path / "out" / UNIT
     wire = (package / "data-access.json").read_bytes()
@@ -440,48 +279,17 @@ def test_new_package_seals_exact_data_access_bytes_and_exposes_pending_consumer(
     assert "state=local_import_ready" in rendered and pkg.DATA_ACCESS_PENDING in rendered
 
 
-@pytest.mark.parametrize("variant", ["plain", "legacy"])
-def test_producer_keeps_a_strict_cannot_file_when_policy_is_unparsed(tmp_path: Path, variant: str) -> None:
-    bundle, oracle, _objects = _bundle(tmp_path, covered=None)
-    brief = _brief(tmp_path, UNIT)
-    if variant == "legacy":
-        brief.write_text(
-            brief.read_text(encoding="utf-8").replace('fallback_authorization = "stop"\n', ""), encoding="utf-8"
-        )
-    elif variant == "plain":
-        brief.write_text("Stop unless somebody might authorize model-only.", encoding="utf-8")
-    result = pkg.package_unit(
-        bundle,
-        UNIT,
-        tmp_path / "out",
-        oracle_dir=oracle,
-        assets_dir=bundle.parent / "assets",
-        brief=None if variant == "missing" else brief,
-    )
-    package = tmp_path / "out" / UNIT
-    assessment = pkg.data_access.read_data_access(package / "data-access.json")
-    assert (assessment.state, assessment.codes) == ("cannot_establish", ("projection-invalid",))
-    assert assessment.source_keys == () and assessment.effective_scope is None
-    assert "DATA_ACCESS limitation=brief_policy_not_parsed" in result["notes"]
-    assert result["construction_status"] == pkg.STATUS_ASSEMBLED
-    assert result["has_engine_working_copy"] is True and result["self_contained"] is True
-    assert result["dispatch_readiness"]["status"] == pkg.DISPATCH_READINESS_NOT_EVALUATED
-    assert pkg.pri.verify_s1(package).integrity.is_clean
-
-
 def _reseal(package: Path) -> None:
     """Use S2's independent fixture seal, not the producer's contents writer."""
     s2.seal(package, **json.loads((package / "package-manifest.json").read_text(encoding="utf-8")))
 
 
-def _assessment_candidate(parent: Path, spec: dict, *, datasource: bool = False, fallback: str = "stop") -> Path:
+def _assessment_candidate(parent: Path, spec: dict, *, datasource: bool = False) -> Path:
     """Hand-built S1/S2 roles with supplied spec facts; no producer-generated expectations."""
     package = (s2.datasource_package if datasource else s2.workbook_package)(parent / "candidate")
     payload = json.loads((package / "migration-spec.json").read_text(encoding="utf-8"))
     payload["data_sources"] = copy.deepcopy(spec["data_sources"])
     s2._write(package / "migration-spec.json", payload)
-    brief = package / "migration-brief.md"
-    brief.write_text(brief.read_text(encoding="utf-8").replace('"stop"', json.dumps(fallback)), encoding="utf-8")
     _reseal(package)
     return package
 
@@ -544,7 +352,6 @@ def test_real_localized_bytes_and_exact_in_memory_facts_drive_projection(
         tmp_path / "out",
         oracle_dir=oracle,
         assets_dir=bundle.parent / "assets",
-        brief=_brief(tmp_path, UNIT),
     )
     package = tmp_path / "out" / UNIT
     projection = pkg.data_access.read_data_access(package / "data-access.json")
@@ -567,35 +374,13 @@ def test_real_localized_bytes_and_exact_in_memory_facts_drive_projection(
 UNPROVEN = ("live_unproven", ("live-unproven",))
 
 
-@pytest.mark.parametrize(
-    ("fault", "expected"),
-    [("review", ("blocked", ("unknown-target",)))],
-)
-def test_brief_model_only_never_downgrades_scope_or_overrides_missing_prerequisites(
-    tmp_path: Path, root: Path, fault: str, expected: tuple
-) -> None:
-    connections = [authority.LIVE]
-    if fault == "review":
-        connections.append(authority.REVIEW)
-    candidate = _assessment_candidate(
-        tmp_path,
-        authority._spec(*connections),
-        datasource=fault != "workbook",
-        fallback="stop" if fault == "stop" else "model_only_unvalidated",
-    )
-    local = copy.deepcopy(authority.LOCAL)
-    if fault == "local-missing":
-        local["neutralized"] = ["missing.csv"]
-    result = _assess_candidate(candidate, root, local=local)
-    assert (result.state, result.codes) == expected
+def test_datasource_scope_does_not_override_missing_prerequisites(tmp_path: Path, root: Path) -> None:
+    """A legitimate model-only request does not resolve unknown source types."""
+    candidate = _assessment_candidate(tmp_path, authority._spec(authority.LIVE, authority.REVIEW), datasource=True)
+    result = _assess_candidate(candidate, root)
+    assert (result.state, result.codes) == ("blocked", ("unknown-target",))
     assert result.validation != "validated"
-    if fault == "none":
-        assert (result.effective_scope, result.max_phase2_claim) == ("model_only", "structural_only")
-    elif expected == UNPROVEN:
-        scope = "model_and_report" if fault == "workbook" else "model_only"
-        assert (result.effective_scope, result.max_phase2_claim) == (scope, "data_validated")
-    else:
-        assert result.effective_scope is None and result.max_phase2_claim == "none"
+    assert result.effective_scope is None and result.max_phase2_claim == "none"
 
 
 @pytest.mark.parametrize("change", ["spec-tamper"])
@@ -682,9 +467,10 @@ def _direct_provider(
         package,
         {
             **LOCAL_PROJECTION,
-            "state": "live_data_ok",
+            "state": "live_unproven",
+            "validation": "unvalidated",
             "source_keys": [key],
-            "codes": ["probe-cleared", "probe-data-ok"],
+            "codes": ["live-unproven"],
         },
     )
     return package
@@ -707,7 +493,7 @@ def test_direct_provider_projection_is_grounded_in_current_held_metadata(tmp_pat
     baseline = role.data_access_handoff(provider)
     assert isinstance(baseline, pkg.pri.PackageDataAccessHandoff)
     projection = pkg.data_access.parse_data_access(baseline.data_access.content.decode("utf-8"))
-    assert projection.state == "live_data_ok"
+    assert projection.state == "live_unproven"
     assert projection.source_keys == baseline.facts.live_source_keys == (DIRECT_KEY,), (
         "direct-provider source-key authority must derive the literal key from held connection metadata"
     )
@@ -742,7 +528,7 @@ def test_direct_provider_projection_is_grounded_in_current_held_metadata(tmp_pat
     else:
         assert handoff.data_access.content == baseline.data_access.content
     projection = pkg.data_access.parse_data_access(handoff.data_access.content.decode("utf-8"))
-    assert projection.state == "live_data_ok"
+    assert projection.state == "live_unproven"
     assert projection.source_keys == (OTHER_DIRECT_KEY if change == "projection-key" else DIRECT_KEY,)
     assert handoff.facts.live_source_keys == expected_keys
     assert handoff.facts.refusal_code == ("source-key-invalid" if change == "missing-connection" else None)
@@ -760,8 +546,7 @@ def test_direct_provider_projection_is_grounded_in_current_held_metadata(tmp_pat
         ("wrong-binding", "cannot_establish", "provider-foreign", "provider_binding_mismatch"),
         ("blocked", "cannot_establish", "provider-missing", None),
         ("recursive", "cannot_establish", "provider-ambiguous", None),
-        ("authorized", "blocked", "provider-model-only", None),
-        ("unauthorized-policy", "cannot_establish", "provider-foreign", None),
+        ("retired-policy", "cannot_establish", "projection-invalid", None),
         ("scope-mismatch", "cannot_establish", "provider-foreign", None),
         ("malformed", "cannot_establish", "projection-invalid", None),
         ("tampered", "cannot_establish", "provider-missing", "provider_missing"),
@@ -784,23 +569,18 @@ def test_provider_limitations_and_missing_or_untrusted_inputs_never_inherit(
             max_phase2_claim="none",
             codes=["marker-only" if fault == "blocked" else "projection-invalid"],
         )
-    elif fault in ("authorized", "unauthorized-policy"):
+    elif fault == "retired-policy":
         payload.update(
             state="authorized_model_only",
             validation="unvalidated",
             max_phase2_claim="structural_only",
             codes=["brief-model-only", "human-authorize"],
         )
-        if fault == "authorized":
-            brief = provider / "migration-brief.md"
-            brief.write_text(
-                brief.read_text(encoding="utf-8").replace('"stop"', '"model_only_unvalidated"'), encoding="utf-8"
-            )
     elif fault == "recursive":
         payload.update(
             state="provider_inherited",
             provider_unit="provider-ref:v1:sha256:" + "a" * 64,
-            provider_state="live_data_ok",
+            provider_state="live_unproven",
             codes=["provider-exact"],
         )
     elif fault == "scope-mismatch":
@@ -870,7 +650,6 @@ def test_mixed_published_and_direct_consumers_refuse_the_authoritys_inheritance_
             root,
             package_spec=spec,
             package_data_sources=local,
-            fallback_authorization="stop",
             requested_scope="report_only_shared_model",
             provider=provider_pair,
         ).state
@@ -921,7 +700,7 @@ def _shared_bundle(parent: Path) -> tuple[Path, Path]:
     return bundle, oracle
 
 
-def _package_command(bundle: Path, oracle: Path, out: Path, unit: str, brief: Path) -> list[str]:
+def _package_command(bundle: Path, oracle: Path, out: Path, unit: str) -> list[str]:
     return [
         "--bundle",
         str(bundle),
@@ -933,8 +712,6 @@ def _package_command(bundle: Path, oracle: Path, out: Path, unit: str, brief: Pa
         str(oracle),
         "--assets",
         str(bundle.parent / "assets"),
-        "--brief",
-        str(brief),
         "--quiet",
     ]
 
@@ -989,10 +766,9 @@ def test_canonical_datasource_model_only_package_publishes_from_staged_input(
     elif fault == "missing-candidate":
         asset.unlink()
     write_rows(bundle, rows)
-    brief = _brief(tmp_path, DS_UNIT, "model_only", numeric_obligation="none")
     out = tmp_path / "out"
 
-    assert pkg.main(_package_command(bundle, oracle, out, DS_UNIT, brief)) == expected_exit
+    assert pkg.main(_package_command(bundle, oracle, out, DS_UNIT)) == expected_exit
     package = out / DS_UNIT
     if reason is not None:
         assert reason in capsys.readouterr().err
@@ -1003,7 +779,7 @@ def test_canonical_datasource_model_only_package_publishes_from_staged_input(
     assert manifest["construction_status"] == pkg.STATUS_ASSEMBLED
     assert manifest["artifacts"]["asset"] == f"assets/{asset.name}"
     assert (package / "assets" / asset.name).read_bytes() == asset.read_bytes()
-    assert (package / "migration-brief.md").read_bytes() == brief.read_bytes()
+    assert pkg.pri.read_current_brief_policy(package) == (None, pkg.pri.BriefPolicy("model_only", "none"))
     assert pkg.data_access.read_data_access(package / "data-access.json").effective_scope == "model_only"
     assert pkg.pri.verify_s1(package).integrity.is_clean
     assert pkg.pri.verify_phase1_role_identity([package])[0].is_start_ready
@@ -1168,8 +944,6 @@ def test_canonical_shared_packages_resolve_raw_sources_and_ship_redacted_handove
     s2._write(handover_path, raw)
     original_handover = handover_path.read_bytes()
 
-    assert pkg._brief_scope(bundle, DS_UNIT, assets) == "model_only"
-    assert pkg._brief_scope(bundle, UNIT, assets) == "report_only_shared_model"
     assert pkg._predicted_asset(bundle, DS_UNIT, assets) == provider
     assert pkg._predicted_asset(bundle, UNIT, assets) == consumer
     out = tmp_path / "out"
@@ -1177,8 +951,7 @@ def test_canonical_shared_packages_resolve_raw_sources_and_ship_redacted_handove
         (DS_UNIT, provider, "model_only"),
         (UNIT, consumer, "report_only_shared_model"),
     ):
-        brief = _brief(tmp_path, unit, scope, numeric_obligation="none")
-        command = _package_command(bundle, oracle, out, unit, brief)
+        command = _package_command(bundle, oracle, out, unit)
         if unit == UNIT:
             command.extend(["--provider-package", str(out / DS_UNIT)])
         assert pkg.main(command) == 0, f"canonical {scope} source must publish"
@@ -1187,7 +960,7 @@ def test_canonical_shared_packages_resolve_raw_sources_and_ship_redacted_handove
         assert manifest["construction_status"] == pkg.STATUS_ASSEMBLED
         assert manifest["artifacts"]["asset"] == f"assets/{asset.name}"
         assert (package / "assets" / asset.name).read_bytes() == asset.read_bytes()
-        assert (package / "migration-brief.md").read_bytes() == brief.read_bytes()
+        assert pkg.pri.read_current_brief_policy(package) == (None, pkg.pri.BriefPolicy(scope, "none"))
         assert pkg.data_access.read_data_access(package / "data-access.json").effective_scope == scope
         assert pkg.pri.verify_s1(package).integrity.is_clean
     assert all(result.is_start_ready for result in pkg.pri.verify_phase1_role_identity([out / DS_UNIT, out / UNIT]))
@@ -1203,25 +976,22 @@ def test_canonical_shared_packages_resolve_raw_sources_and_ship_redacted_handove
         assert shipped["workbook"]["source_id"] == source_id
 
 
-def test_an_identity_less_published_reference_has_no_brief_scope_but_a_known_one_is_shared(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import parse_tableau
-
+@pytest.mark.parametrize("extra_provider", [False, True])
+def test_a_batch_datasource_is_never_implicit_shared_delivery(tmp_path: Path, extra_provider: bool) -> None:
+    """An unrelated provider is not permission to substitute a matching batch sibling."""
     bundle, oracle = _shared_bundle(tmp_path)
-    assets = bundle.parent / "assets"
-    assert pkg._brief_scope(bundle, UNIT, assets) == "report_only_shared_model"
-    monkeypatch.setattr(parse_tableau, "parse_workbook", lambda path: {"data_sources": [{"published_datasource": {}}]})
-    with pytest.raises(pkg.PackagingError, match="^brief_scope_unassessable$"):
-        pkg.package_unit(
-            bundle,
-            UNIT,
-            tmp_path / "out",
-            oracle_dir=oracle,
-            assets_dir=assets,
-            brief=_brief(tmp_path, UNIT, "report_only_shared_model", numeric_obligation="none"),
-        )
-    assert not (tmp_path / "out").exists()
+    out = tmp_path / "out"
+    args = ["--bundle", str(bundle), "--oracle", str(oracle), "--out", str(out), "--quiet"]
+    if extra_provider:
+        unrelated = _direct_provider(tmp_path / "unrelated", luid="77777777-7777-7777-7777-777777777777")
+        args.extend(["--provider-package", str(unrelated)])
+    assert pkg.main(args) == 0
+    consumer = out / UNIT
+    assert pkg.pri.verify_phase1_role_identity([out / DS_UNIT])[0].is_start_ready
+    assert pkg.data_access.read_data_access(consumer / "data-access.json").state == "cannot_establish"
+    if not extra_provider:
+        assert 'scope = "model_and_report"' in (consumer / "migration-brief.md").read_text(encoding="utf-8")
+        assert pkg.pri.CODE_BRIEF_SCOPE in pkg.pri.verify_phase1_role_identity([out / DS_UNIT, consumer])[-1].codes()
 
 
 @pytest.mark.parametrize("failure", ["refused"])
@@ -1230,7 +1000,7 @@ def test_selected_failed_provider_never_reuses_even_an_explicit_stale_output(
 ) -> None:
     bundle, oracle = _shared_bundle(tmp_path)
     out = tmp_path / "out"
-    assert pkg.main(_package_command(bundle, oracle, out, DS_UNIT, _brief(tmp_path, DS_UNIT, "model_only"))) == 0
+    assert pkg.main(_package_command(bundle, oracle, out, DS_UNIT)) == 0
     provider = out / DS_UNIT
     prior = (provider / "package-manifest.json").read_bytes()
     observed = []
@@ -1308,7 +1078,7 @@ def test_invalid_explicit_gate_root_refuses_before_writes(
     """A bad override must not create output or replace an earlier publication."""
     bundle, oracle, _ = _bundle(tmp_path, covered=None)
     out = tmp_path / "out"
-    command = _package_command(bundle, oracle, out, UNIT, _brief(tmp_path, UNIT))
+    command = _package_command(bundle, oracle, out, UNIT)
     override = bundle.parent if fault == "run-parent" else tmp_path / "PRIVATE-spec.json"
     if fault in ("malformed", "wrong-shape"):
         override.write_text("PRIVATE-invalid" if fault == "malformed" else "[]", encoding="utf-8")
@@ -1332,7 +1102,7 @@ def test_default_gate_root_preserves_malformed_sibling_evidence(tmp_path: Path) 
     bundle, oracle, _ = _bundle(tmp_path, covered=None)
     (bundle / "handover" / "sibling.json").write_text("{", encoding="utf-8")
     out = tmp_path / "out"
-    assert pkg.main(_package_command(bundle, oracle, out, UNIT, _brief(tmp_path, UNIT))) == 0
+    assert pkg.main(_package_command(bundle, oracle, out, UNIT)) == 0
     actual = pkg.data_access.read_data_access(out / UNIT / "data-access.json")
     assert (actual.state, actual.codes) == ("cannot_establish", ("projection-invalid",))
 
@@ -1365,7 +1135,7 @@ def test_real_packaging_binds_only_the_exact_original_gate_root(
         return assess(gate_root, **kwargs)
 
     monkeypatch.setattr(pkg.data_access, "assess_data_access", exact_gate)
-    command = _package_command(bundle, oracle, tmp_path / "out", DS_UNIT, _brief(tmp_path, DS_UNIT, "model_only"))
+    command = _package_command(bundle, oracle, tmp_path / "out", DS_UNIT)
     if selection != "default-engine":
         command.extend(["--gate-root", str(bundle if selection == "explicit-bundle" else root / "migration-spec.json")])
     assert pkg.main(command) == 0
@@ -1398,7 +1168,6 @@ def test_s1_hashes_projection_bytes_but_does_not_interpret_its_declaration(tmp_p
         tmp_path / "out",
         oracle_dir=oracle,
         assets_dir=bundle.parent / "assets",
-        brief=_brief(tmp_path, UNIT),
     )
     package = tmp_path / "out" / UNIT
     path = package / "data-access.json"
@@ -1441,7 +1210,10 @@ def test_strict_serialization_refuses_unsafe_or_lossy_authority_output(
         payload["codes"] = list(reversed(payload["codes"]))
     elif fault == "keys":
         payload.update(
-            state="live_data_ok", source_keys=[authority.KEY, authority.KEY], codes=["probe-cleared", "probe-data-ok"]
+            state="live_unproven",
+            validation="unvalidated",
+            source_keys=[authority.KEY, authority.KEY],
+            codes=["live-unproven"],
         )
     elif fault == "provider":
         payload.update(
@@ -1524,7 +1296,7 @@ def test_publication_failure_or_edit_cannot_replace_a_prior_package(
 ) -> None:
     bundle, oracle, _objects = _bundle(tmp_path, covered=None)
     out = tmp_path / "out"
-    options = {"oracle_dir": oracle, "assets_dir": bundle.parent / "assets", "brief": _brief(tmp_path, UNIT)}
+    options = {"oracle_dir": oracle, "assets_dir": bundle.parent / "assets"}
     pkg.package_unit(bundle, UNIT, out, **options)
     final = out / UNIT
     previous = {path.relative_to(final).as_posix(): path.read_bytes() for path in final.rglob("*") if path.is_file()}
@@ -1558,7 +1330,7 @@ def test_final_s1_refuses_digest_drift_after_the_last_manifest_write(
 ) -> None:
     bundle, oracle, _objects = _bundle(tmp_path, covered=None)
     out = tmp_path / "out"
-    options = {"oracle_dir": oracle, "assets_dir": bundle.parent / "assets", "brief": _brief(tmp_path, UNIT)}
+    options = {"oracle_dir": oracle, "assets_dir": bundle.parent / "assets"}
     pkg.package_unit(bundle, UNIT, out, **options)
     prior = (out / UNIT / "package-manifest.json").read_bytes()
     write = pkg.write_json
@@ -1581,30 +1353,6 @@ def test_final_s1_refuses_digest_drift_after_the_last_manifest_write(
     assert not pkg.staging_dir(out, UNIT).exists()
 
 
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        ('schema = "phase1-start-ready/v1"', 'schema = "unknown"'),
-        ('fallback_authorization = "stop"', "fallback_authorization = true"),
-        ('fallback_authorization = "stop"', 'fallback_authorization = "stop"\nextra = "private-canary"'),
-    ],
-)
-def test_invalid_explicit_policy_is_refused_before_any_assembly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str
-) -> None:
-    bundle, oracle, _objects = _bundle(tmp_path, covered=None)
-    brief = _brief(tmp_path, UNIT)
-    brief.write_text(brief.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
-    calls = []
-    monkeypatch.setattr(pkg, "_assemble_unit", lambda *_args, **_kwargs: calls.append(True))
-    with pytest.raises(pkg.PackagingError, match="^brief_policy_invalid$") as caught:
-        pkg.package_unit(
-            bundle, UNIT, tmp_path / "out", oracle_dir=oracle, assets_dir=bundle.parent / "assets", brief=brief
-        )
-    assert not calls and not (tmp_path / "out").exists()
-    assert "private-canary" not in str(caught.value)
-
-
 def test_missing_staged_spec_publishes_cannot_establish_not_an_absent_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1616,7 +1364,6 @@ def test_missing_staged_spec_publishes_cannot_establish_not_an_absent_projection
         tmp_path / "out",
         oracle_dir=oracle,
         assets_dir=bundle.parent / "assets",
-        brief=_brief(tmp_path, UNIT),
     )
     final = tmp_path / "out" / UNIT
     assert result["artifacts"]["migration_spec"] is None

@@ -46,7 +46,7 @@ from _desktop_actions import (
     check_completion,
     invoke_desktop_action,
 )
-from refresh_pbip_model import UIRefreshContext
+from refresh_pbip_model import UIRefreshContext, _ui_observer_state, _wait_for_engine_completion
 
 WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Desktop UIA qualification is Windows-only")
 
@@ -938,6 +938,8 @@ def test_completion_awaits_real_bound_reader_progress_without_suppressing_refusa
 
     monkeypatch.setattr(query_probe, "_credential_state", observe)
     monkeypatch.setattr(refresh_pbip_model, "_credential_state", outer_observe)
+    monkeypatch.setattr(details.subprocess, "check_output", lambda *_a, **_k: b'["10 rows loaded. 0 errors."]')
+    monkeypatch.setattr(details, "process_start", lambda _pid: "456")
     monkeypatch.setattr(refresh_pbip_model, "REFRESH_CREDENTIAL_POLL_SECONDS", 0.01)
     context = UIRefreshContext(123, 49157, bound, 789)
     baseline = _snapshot_from_connection(connection, bound.catalogue)
@@ -1004,6 +1006,7 @@ def test_completion_wait_judges_leftover_popup_inside_the_original_deadline(
         raise query_probe.ObservationUnavailable("DIALOG_NEEDS_HUMAN")
 
     monkeypatch.setattr(refresh_pbip_model, "_in_flight_credential_state", observe)
+    monkeypatch.setattr(details.subprocess, "check_output", lambda *_a, **_k: b"")
     monkeypatch.setattr(refresh_pbip_model, "read_partition_snapshot", read)
     monkeypatch.setattr(refresh_pbip_model, "REFRESH_CREDENTIAL_POLL_SECONDS", 0.01)
     started = time.monotonic()
@@ -2659,6 +2662,7 @@ def test_real_save_failures_are_not_cleared(
     output = capsys.readouterr().out
     assert ("REFRESH: CREDENTIAL_UNKNOWN" if failure == "observer" else "REFRESH: NOT_PERSISTED") in output
     assert "REFRESH: DATA_OK" not in output
+    assert "  data   : 'Orders' - data present" in output, "a failed Save must not hide the data check"
 
 
 def _wire_main(monkeypatch: pytest.MonkeyPatch, context: UIRefreshContext, instance: dict, cache: Path) -> None:
@@ -2707,10 +2711,11 @@ def test_save_only_never_refreshes_and_earns_save_ok_only_on_a_clean_post_save_b
     output = capsys.readouterr().out
     assert "Refresh" not in calls
     assert "Save persists everything loaded in this Desktop" in output
+    assert output.count("  data   : 'Orders' - data present") == 1, "canaries print once, even if Save fails"
     if dirty_after_save:
         assert result == 1, output
         assert calls == ["canaries", "Save"]
-        assert "REFRESH: NOT_PERSISTED (post-Save verification unavailable: DesktopActionError)" in output
+        assert "verification unavailable: DesktopActionError: post-Save bridge clean state unestablished)" in output
         assert "SAVE_OK" not in output
     else:
         assert result == 0, output
@@ -2789,7 +2794,7 @@ def test_save_only_refuses_before_save_so_the_cache_is_untouched(
     if refusal == "no_data":
         assert "REFRESH: NO_DATA (empty: Orders" in output
     else:
-        assert "REFRESH: NOT_PERSISTED (UI Save was not established: ObservationUnavailable)" in output
+        assert "NOT_PERSISTED (UI Save was not established: ObservationUnavailable: CATALOGUE_CHANGED)" in output
     assert "REFRESH_SUMMARY " in output
     assert "SAVE_OK" not in output
 
@@ -3498,6 +3503,32 @@ def test_one_step_named_subset_replaces_only_verification(operator_model, capsys
     assert operator_model.targets == ["Returns"]
     assert operator_model.calls == ["Refresh", "Save"]
     assert "REFRESH: DATA_OK + PERSISTED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("during_wait", [True, False], ids=["refreshing", "settling"])
+def test_observed_load_errors_stop_before_canaries_save_and_close(
+    operator_model, monkeypatch, capsys, during_wait
+) -> None:
+    ready = operator_model.controls["observer"]
+    popup = DialogFinding(DesktopWindow("", "", 400, 300, hwnd=888, owner_hwnd=789))
+    states = iter([ready, replace(ready, dialog=popup)])  # The human closes it after this observation.
+    lines = ["Orders", "1.234 rows loaded.", "Other", "41 rows loaded. 2 errors."]
+    if during_wait:
+        lines = ["1 of the loaded queries contained errors."]
+        monkeypatch.setattr(refresh_pbip_model, "_wait_for_engine_completion", _wait_for_engine_completion)
+        monkeypatch.setattr(refresh_pbip_model, "check_completion", lambda *_a: CompletionResult(True, "advanced"))
+    monkeypatch.setattr(refresh_pbip_model, "_ui_observer_state", _ui_observer_state)
+    monkeypatch.setattr(refresh_pbip_model, "_in_flight_credential_state", lambda *_a, **_k: next(states, ready))
+    monkeypatch.setattr(details, "process_start", lambda _pid: "456")
+    monkeypatch.setattr(details.subprocess, "check_output", lambda *_a, **_k: json.dumps(lines))
+    monkeypatch.setattr(refresh_pbip_model, "collect_command", lambda *_a: pytest.fail("Copy details"))
+    monkeypatch.setattr(open_desktop, "_release", lambda *_a: pytest.fail("Desktop close"))
+
+    assert open_desktop.main([str(operator_model.pbip), "--refresh", "--canaries", "Orders"]) == 1
+    assert operator_model.calls == ["Refresh"] and not operator_model.targets
+    output = capsys.readouterr()
+    assert "REFRESH: DATA_ERRORS" in output.out and "PID 123 left open" in output.out
+    assert output.err.splitlines() == [f"DESKTOP_DETAILS: {line}" for line in lines]
 
 
 @pytest.mark.parametrize("mode", ["one-step", "direct", "save-only", "verify-only"])

@@ -1130,7 +1130,10 @@ def _role_blocked(
     if integrity is not None:
         report["package_integrity"] = [_integrity_block(classification, integrity)]
     report["role_identity"] = [_role_identity_block(classification, roles)]
-    return _package_verdict(report, status, "role_identity", roles.codes())
+    report = _package_verdict(report, status, "role_identity", roles.codes())
+    if any(row.role == pri.ROLE_MIGRATION_BRIEF and row.blocks for row in roles.roles):
+        report["package_readiness"][0]["guidance"] = pri.REPACKAGE_GUIDANCE
+    return report
 
 
 @dataclass(frozen=True)
@@ -1158,6 +1161,8 @@ def _package_verdict(
     """Keep the dispatch verdict separate from the unmodified reference rows and counters."""
     report["status"] = status
     report["package_readiness"] = [{"ordinal": 0, "status": status, "failed_stage": stage, "codes": list(codes)}]
+    if stage == "brief" or "projection-invalid" in codes:
+        report["package_readiness"][0]["guidance"] = pri.REPACKAGE_GUIDANCE
     report["packages_scanned"] = 1
     report["packages_start_ready"] = int(status == STATUS_START_READY)
     report["packages_cannot_establish"] = int(status == STATUS_CANNOT_ESTABLISH)
@@ -1439,17 +1444,17 @@ def _brief_code(role: Phase1RoleIdentityResult) -> str | None:
         or type(policy.numeric_obligation) is not str
         or policy.numeric_obligation not in ("none", "required")
     ):
-        return pri.CODE_BRIEF_NUMERIC_UNKNOWN
+        return pri.CODE_BRIEF_REPACKAGE
     return None
 
 
 def _read_package_data(
     role: Phase1RoleIdentityResult, provider: tuple[str, data_access.DataAccessAssessment] | None = None
 ) -> _PackageData:
-    """Consume S2's held facts and strict v2 policy; never reopen/reclassify a spec or earn proof."""
+    """Consume S2's held facts and strict v3 policy; never reopen/reclassify a spec or earn proof."""
     policy = role.brief_policy
     if _brief_code(role) is not None:
-        return _PackageData(STATUS_CANNOT_ESTABLISH, "brief", (pri.CODE_BRIEF_NUMERIC_UNKNOWN,))
+        return _PackageData(STATUS_CANNOT_ESTABLISH, "brief", (pri.CODE_BRIEF_REPACKAGE,))
     handoff = role.data_access_handoff(role.verified.root)
     if type(handoff) is PackageFilesystemResult:
         return _PackageData(STATUS_CANNOT_ESTABLISH, "data_access", handoff.codes() or (CODE_INPUT_INVALID,))
@@ -1464,7 +1469,6 @@ def _read_package_data(
             stored,
             handoff.facts,
             requested_scope=policy.requested_scope,
-            fallback_authorization=policy.fallback_authorization,
             provider=provider,
         )
         if type(assessment) is not data_access.DataAccessAssessment or not data_access._is_data_access_assessment(  # pylint: disable=protected-access
@@ -2062,6 +2066,8 @@ def render(report: dict[str, Any], *, verbose: bool = False) -> str:
                 f"  target {row['ordinal']}: {row['status']}; stage={row['failed_stage'] or 'complete'}; "
                 f"codes={','.join(row['codes']) or 'none'}"
             )
+            if row.get("guidance"):
+                lines.append(f"    {row['guidance']}")
         lines.append(
             f"  Reference: {report['pages_ready']}/{report['pages_expected']} pages; "
             f"cannot-establish packages={report['packages_cannot_establish']}. "
