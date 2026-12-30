@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPanel } from "../server.mjs";
 import { readRun, summarize } from "../status.mjs";
-import { recordedCost, selectBooks } from "../workspace.mjs";
+import { displayNames, lineageOnly, recordedCost, scatterLayout, selectBooks, usageCuts } from "../workspace.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "t2p-canvas-")));
@@ -66,6 +66,65 @@ test("a complexity range does not select an unknown score as zero", () => {
     const filters = {q: "", min: "", max: "0"};
     assert.deepEqual(selectBooks(plan, filters), [measured]);
     assert.deepEqual(selectBooks(plan, {...filters, max: ""}), [measured, unknown]);
+});
+
+test("only a lone partial assessment lineage finding belongs inside the tab", () => {
+    const finding = { reason: "lineage_incomplete" };
+    const mixed = { reason: "report_stale" };
+    const envelope = {
+        intent: "assessment", assessment: {assessment: "established", assessment_reason: finding.reason},
+        planning: {degraded: false}, findings: [finding],
+        next_action: {gate: "evidence_unassessable", details: [finding]},
+    };
+    const snapshot = summarize({state: "partial", exitCode: 1, envelope});
+    assert.ok(lineageOnly(snapshot));
+    assert.equal(snapshot.state, "partial");
+    for (const change of [
+        {findings: [finding, mixed]}, {findings: [mixed]}, {planning: null}, {planning: {degraded: true}},
+        {recorded_failures: [{phase: "survey"}]}, {next_action: {...envelope.next_action, details: [mixed]}},
+    ]) assert.equal(lineageOnly({...snapshot, envelope: {...envelope, ...change}}), false);
+    assert.equal(lineageOnly({...snapshot, exitCode: 2}), false);
+});
+
+test("duplicate labels use exact project IDs, with record IDs for legacy or indistinguishable projects", () => {
+    const items = ["east", "west", "legacy", "west"].map((project_luid, i) =>
+        ({name: "Orders", project_luid, luid: `source-${i}`, consumers: [`wb-${i}`]}));
+    const name = displayNames(items, new Map([["east", "Europe"], ["west", "Americas"]]));
+    assert.deepEqual(items.map(name), ["Orders · Europe", "Orders · Americas · source-1", "Orders · source-2", "Orders · Americas · source-3"]);
+    const plan = {datasources: items, workbooks: [{luid: "wb-1"}, {luid: "wb-3"}]};
+    assert.deepEqual(selectBooks(plan, {q: "", min: "", max: "", source: "source-3"}), [plan.workbooks[1]]);
+});
+
+test("coverage labels retain the recorded overshoot and both targets even at the same final rank", () => {
+    const workbooks = [0.79, 0.96, 1].map((cumulative_share, i) => ({rank: i + 1, cumulative_share, views_lifetime: [79, 17, 4][i]}));
+    const plan = {workbooks, coverage: {80: 2, 99: 3}};
+    assert.deepEqual(usageCuts(plan), [{target: "80", rank: 2, share: 0.96}, {target: "99", rank: 3, share: 1}]);
+    const shared = {workbooks: [{rank: 1, cumulative_share: 1, views_lifetime: 30}], coverage: {80: 1, 99: 1}};
+    assert.deepEqual(usageCuts(shared), [{target: "80", rank: 1, share: 1}, {target: "99", rank: 1, share: 1}]);
+    assert.deepEqual(usageCuts({...plan, sparse: true}), []);
+    assert.deepEqual(usageCuts({...plan, workbooks: [...workbooks, {rank: 4, views_lifetime: null}]}), []);
+});
+
+test("the plot uses linear scores and count-labelled log1p views; unknown is not zero", () => {
+    const books = [
+        {complexity: 0, views_lifetime: 0}, {complexity: 10, views_lifetime: 9},
+        {complexity: 20, views_lifetime: 99}, {complexity: null, views_lifetime: 200},
+        {complexity: 90, views_lifetime: null},
+    ];
+    const {groups, ticks} = scatterLayout(books, 320, 154);
+    assert.deepEqual(groups.map(g => [g.x, g.y]), [[0, 0], [0.5, 0.5], [1, 1]]);
+    assert.equal(ticks[0].views, 0);
+    assert.equal(ticks.at(-1).views, 99);
+    assert.ok(ticks.length > 2);
+    for (const {views, y} of ticks) assert.equal(Math.round(100 ** y - 1), views);
+    assert.deepEqual(scatterLayout(books.slice(0, 1), 320, 154).ticks, [{views: 0, y: 0}]);
+});
+
+test("coincident and near points remain individually selectable after resizing", () => {
+    const books = [0, 0, 5, 100].map((complexity, i) => ({luid: String(i), name: "Sales", complexity, views_lifetime: 0}));
+    const groups = width => scatterLayout(books, width, 154).groups.map(g => g.books.map(b => b.luid));
+    assert.deepEqual(groups(260), [["0", "1", "2"], ["3"]]);
+    assert.deepEqual(groups(800), [["0", "1"], ["2"], ["3"]]);
 });
 
 test("only one exact, attributable exported run may supply combined cost", () => {

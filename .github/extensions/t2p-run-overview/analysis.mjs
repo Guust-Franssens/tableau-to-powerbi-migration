@@ -1,18 +1,21 @@
+import { scatterLayout } from "./workspace.mjs";
+
 // One chart at a time. Estate-wide evidence stays distinct from the filtered workbook list.
-export function analysisPanel(h, env, state, focusSource, openBook, coverageButton) {
+export function analysisPanel(h, env, state, { focusSource, openBook, bookName, sourceName, projectOf, cuts, coverage, percent, scoreMark }) {
     const plan = env.planning;
     const books = plan.workbooks;
+    const incomplete = env.assessment.assessment_reason === "lineage_incomplete";
+    const referenceRows = new Map();
     const number = n => n.toLocaleString();
     const count = (n, noun) => `${number(n)} ${noun}${n === 1 ? "" : "s"}`;
-    const percent = share => `${Number((100 * share).toFixed(1))}%`;
     const caption = text => h("p", { class: "muted" }, text);
     const title = text => h("h2", {}, text);
     const note = text => h("div", { class: "tag" }, text);
-    const bar = (name, value, max) => [
+    const bar = (name, value, max, mark = null) => [
         h("span", {}, name),
         h("span", { class: "track", "aria-hidden": "true" },
             h("span", { style: `width:${percent(value / (max || 1))}` })),
-        h("b", {}, number(value)),
+        h("b", {}, number(value), mark),
     ];
     function bars(rows) {
         const max = rows.reduce((high, [, n]) => Math.max(high, n), 0);
@@ -21,21 +24,16 @@ export function analysisPanel(h, env, state, focusSource, openBook, coverageButt
     }
 
     function usage() {
-        const first = plan.coverage["80"];
-        const cut = books.find(b => b.rank === first);
-        if (plan.sparse || env.assessment.assessment === "degraded_primary" || !cut) {
+        if (!cuts.length) {
             return h("div", {}, title("Usage is sparse or incomplete"),
                 caption("Choose scope manually. The recorded tiers are unproven."));
         }
-        const share = percent(cut.cumulative_share);
-        const later = plan.coverage["99"];
-        const headline = first === 1 ? `One workbook accounts for ${share} of views` :
-            `${first} of ${books.length} workbooks account for ${share} of views`;
         const curve = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         curve.setAttribute("viewBox", "0 0 300 96");
         curve.setAttribute("preserveAspectRatio", "none");
         curve.setAttribute("role", "img");
-        curve.setAttribute("aria-label", "Cumulative lifetime views by workbook rank, from zero to 100 percent");
+        curve.setAttribute("aria-label", "Cumulative lifetime views by workbook rank. " +
+            cuts.map(c => `${c.target}% target first reached at rank ${c.rank}: ${percent(c.share)}.`).join(" "));
         const x = rank => 300 * rank / books.length;
         const y = b => 96 * (1 - b.cumulative_share);
         function line(points, cls) {
@@ -44,42 +42,80 @@ export function analysisPanel(h, env, state, focusSource, openBook, coverageButt
             path.setAttribute("class", cls);
             curve.append(path);
         }
-        const points = `0,96 ${books.map((b, i) => `${x(i + 1)},${y(b)}`).join(" ")}`;
+        const points = `0,96 ${books.map(b => `${x(b.rank)},${y(b)}`).join(" ")}`;
         line(`${points} 300,96`, "area");
+        const annotations = [];
+        for (const {target, rank, share} of cuts) {
+            const height = 96 * (1 - Number(target) / 100);
+            line(`0,${height} 300,${height}`, `guide cut-${target}`);
+            line(`${x(rank)},${96 * (1 - share)} ${x(rank)},96`, `guide cut-${target}`);
+            annotations.push(h("span", {class: `target cut-${target}`, style: `bottom:${target}%`}, `${target}%`),
+                h("span", {class: `crossing cut-${target}`, style: `left:${percent(rank / books.length)};bottom:${percent(share)}`}),
+                h("span", {class: `callout cut-${target}`, style: `--rank:${percent(rank / books.length)}`},
+                    `${target}%: #${rank} · ${percent(share)}`));
+        }
         line(points, "curve");
-        const marker = x(books.indexOf(cut) + 1);
-        line(`0,${y(cut)} ${marker},${y(cut)} ${marker},96`, "guide");
         return h("div", { class: "chart-pair" },
-            h("div", {}, note("Lifetime usage"), title(headline),
-                h("div", { class: "chips" }, [first, later].map((rank, i) =>
-                    rank && rank < books.length && (!i || rank !== first) ? coverageButton(i ? "99" : "80") : null))),
-            h("div", { class: "coverage" }, h("div", { class: "axis" }, "Cumulative views", h("span", {}, "100%")),
-                curve, h("div", { class: "axis" }, "0", h("span", {}, `${books.length} workbooks by rank`))));
+            h("div", {}, note("Lifetime usage · whole estate"), title("Where usage targets are reached"),
+                h("div", { class: "cutoffs" }, coverage),
+                caption("Select a target to filter the list. Select again to clear.")),
+            h("div", { class: "coverage" }, h("div", {class: "axis"}, "Cumulative share of views"),
+                h("div", {class: "curve-plot"}, curve, annotations),
+                h("div", { class: "axis" }, "0", h("span", {}, `${books.length} workbooks by rank`))));
     }
 
     function complexity(shown) {
         const scored = shown.filter(b => b.complexity != null);
         if (!scored.length) return caption("No measured complexity scores in this selection.");
-        const highest = scored.reduce((high, b) => Math.max(high, b.complexity), 0);
-        const mostViews = scored.reduce((high, b) => Math.max(high, b.views_lifetime), 0);
-        const detail = h("div", { class: "point-label" }, "Select a point to open its workbook.");
-        const plot = h("div", { class: "scatter" });
-        for (const book of scored) {
-            const text = `${book.name} · ${number(book.views_lifetime)} views · score ${book.complexity}${book.complexity_understated ? " (understated)" : ""}`;
-            const preview = () => { detail.textContent = text; };
-            plot.append(h("button", { type: "button", class: book.complexity_understated ? "dot hollow" : "dot",
-                title: text, "aria-label": text, onfocus: preview, onmouseenter: preview, onclick: () => openBook(book),
-                style: `left:${percent(book.complexity / (highest || 1))};bottom:${percent(book.views_lifetime / (mostViews || 1))}` }));
-        }
         const ranked = [...scored].sort((a, b) => b.complexity - a.complexity).slice(0, 5);
+        const highest = ranked[0].complexity;
+        const measured = scored.filter(b => b.views_lifetime != null);
+        const instruction = "Select a point to open a workbook or a number to choose from nearby workbooks.";
+        const detail = h("div", { class: "point-label" }, instruction);
+        const choices = h("div", {class: "point-choices"});
+        const plot = h("div", { class: "scatter" });
+        const axis = h("div", { class: "axis" });
+        const describe = b => `${bookName(b)} · ${number(b.views_lifetime)} views · score ${b.complexity}`;
+        function draw({width, height}) {
+            const layout = scatterLayout(measured, width, height);
+            choices.replaceChildren();
+            detail.textContent = instruction;
+            plot.replaceChildren(...layout.ticks.map(tick => h("span", { class: "tick", style: `bottom:${percent(tick.y)}` },
+                h("span", {}, number(tick.views)))));
+            axis.replaceChildren("0", h("span", {}, `Complexity (linear) → ${layout.highest}`));
+            for (const {x, y, books: members} of layout.groups) {
+                const group = members.length > 1;
+                const book = members[0];
+                const text = group ? `${count(members.length, "workbook")} nearby · select to choose` : describe(book);
+                const preview = () => {
+                    detail.textContent = text;
+                    const mark = !group && scoreMark(book);
+                    if (mark) detail.append(mark);
+                };
+                const choose = () => {
+                    if (!group) return openBook(book);
+                    choices.replaceChildren(...members.map(b => h("button", {type: "button", onclick: () => openBook(b)},
+                        describe(b), scoreMark(b))));
+                    choices.firstElementChild.focus();
+                };
+                plot.append(h("button", { type: "button", class: group ? "dot cluster" : "dot",
+                    title: text, "aria-label": !group && book.complexity_understated ? `${text}, possibly understated` : text,
+                    onfocus: preview, onmouseenter: preview, onclick: choose,
+                    style: `left:${percent(x)};bottom:${percent(y)}` }, group ? number(members.length) : null));
+            }
+        }
+        if (measured.length) {
+            state.observer = new ResizeObserver(([entry]) => draw(entry.contentRect));
+            state.observer.observe(plot);
+        }
         return h("div", {}, h("div", { class: "chart-pair" },
             h("details", { class: "ranking", open: window.matchMedia("(min-width: 581px)").matches },
                 h("summary", { class: "tag" }, "Highest complexity · filtered"), h("div", { class: "chart-list" },
                 ranked.map(b => h("button", { type: "button", class: "chart-row", onclick: () => openBook(b) },
-                    ...bar(b.name, b.complexity, highest))))),
-            h("div", {}, caption(`${number(mostViews)} lifetime views ↑`), plot,
-                h("div", { class: "axis" }, "0", h("span", {}, `Complexity → ${highest}`)), detail)),
-            caption(`${scored.length} of ${shown.length} scored · hollow points may understate effort. Scores are not time estimates.`),
+                    ...bar(bookName(b), b.complexity, highest, scoreMark(b)))))),
+            measured.length ? h("div", {}, caption("Lifetime views ↑ · log(1 + views)"),
+                plot, axis, detail, choices) : caption("Lifetime views unknown.")),
+            caption(`${scored.length} of ${shown.length} scored · ${measured.length} with known views. Scores are not time estimates.`),
             h("details", {}, h("summary", {}, "How scores are calculated"),
                 Object.entries(plan.weights).map(([field, weight]) => `${weight} × ${field.replaceAll("_", " ")}`).join(" + ")));
     }
@@ -92,30 +128,38 @@ export function analysisPanel(h, env, state, focusSource, openBook, coverageButt
         const ambiguous = plan.ambiguous_references;
         const workbook = id => {
             const book = byId.get(id);
-            return book ? h("span", { class: "consumer" }, book.name, h("small", {}, book.project || "Project unknown")) :
+            return book ? h("span", { class: "consumer" }, book.name, h("small", {}, projectOf(book))) :
                 h("span", {}, "Workbook outside observed inventory");
         };
+        function reference(ref) {
+            const book = byId.get(ref.workbook);
+            const row = h("details", {}, h("summary", {}, h("span", {}, ref.name || "Unnamed source"), " → ",
+                book ? bookName(book) : "Workbook outside inventory", ` · ${count(ref.candidates.length, "candidate")}`),
+                h("div", {class: "muted"}, `Workbook ID: ${ref.workbook}`),
+                ref.candidates.map(candidate => h("div", { class: "candidate" }, candidate.project || "Project unknown",
+                    h("code", {}, candidate.luid))));
+            referenceRows.set(ref, row);
+            return row;
+        }
         return h("div", {}, note("Published source → workbook · whole estate"),
             title(`${count(edges, "confirmed link")} · ${plan.unresolved} unresolved`),
-            linked.length ? caption("Select a published source to filter the workbook list.") : null,
-            h("div", { class: "flow" }, linked.map(s =>
-                h("div", { class: "branch" },
-                    h("button", { type: "button", class: "provider", value: s.luid, title: s.luid,
-                        "aria-pressed": String(state.source === s.luid), onclick: () => focusSource(s.luid) },
-                        s.name, h("small", {}, `${count(s.consumers.length, "workbook")}${s.platform ? " · platform" : ""}`)),
-                    h("div", { class: "consumers" }, s.consumers.map(workbook))))),
-            ambiguous.length ? h("details", { class: "ambiguous", open: true },
-                h("summary", {}, `Needs review · ${count(ambiguous.length, "ambiguous reference")}`),
-                caption("Expand a reference to compare possible projects. No candidate has been selected."),
-                h("div", { class: "flow" }, ambiguous.map(ref =>
-                    h("details", {}, h("summary", {}, h("span", {}, ref.name || "Unnamed source"), " → ",
-                        byId.get(ref.workbook)?.name ?? "Workbook outside inventory", ` · ${count(ref.candidates.length, "candidate")}`),
-                        h("div", {class: "muted"}, `Workbook ID: ${ref.workbook}`),
-                        ref.candidates.map(candidate => h("div", { class: "candidate" }, candidate.project || "Project unknown",
-                            h("code", {}, candidate.luid))))))) : null,
+            incomplete ? h("div", {class: "banner warn", role: "status"},
+                h("strong", {}, "Partial inventory. "), "Lineage is incomplete. Migration order cannot be established.") : null,
+            h("div", {class: "lineage-links"},
+                linked.length ? h("div", {}, caption("Select a published source to filter the workbook list."),
+                    h("div", { class: "flow" }, linked.map(s =>
+                        h("div", { class: "branch" },
+                            h("button", { type: "button", class: "provider", value: s.luid, title: s.luid,
+                                "aria-pressed": String(state.source === s.luid), onclick: () => focusSource(s.luid) },
+                                sourceName(s), h("small", {}, `${count(s.consumers.length, "workbook")}${s.platform ? " · platform" : ""}`)),
+                            h("div", { class: "consumers" }, s.consumers.map(workbook)))))) : null,
+                ambiguous.length ? h("details", { class: "ambiguous", open: true },
+                    h("summary", {}, `Needs review · ${count(ambiguous.length, "ambiguous reference")}`),
+                    caption("Compare possible projects. No candidate has been selected."),
+                    h("div", { class: "flow" }, ambiguous.map(reference))) : null),
             other.length ? h("details", {}, h("summary", {}, `Sources without confirmed links (${other.length})`),
-                h("div", { class: "flow" }, other.map(s => h("div", {}, `${s.name}${s.platform ? " · platform" : ""} · ${s.luid}`)))) : null,
-            caption(`${count(plan.embedded, "embedded record")} · partial lineage. No upstream tables inferred. Missing links do not prove disuse.`));
+                h("div", { class: "flow" }, other.map(s => h("div", {}, `${s.name} · ${projectOf(s)}${s.platform ? " · platform" : ""} · ${s.luid}`)))) : null,
+            caption(`${count(plan.embedded, "embedded record")}${incomplete ? "" : " · partial lineage"}. No upstream tables inferred. Missing links do not prove disuse.`));
     }
 
     function activity() {
@@ -142,13 +186,23 @@ export function analysisPanel(h, env, state, focusSource, openBook, coverageButt
     const nav = h("div", { class: "analysis-nav", role: "group", "aria-label": "Assessment analysis" });
     let selection = books;
     function show(name) {
+        state.observer?.disconnect();
+        referenceRows.clear();
         state.view = name;
-        for (const button of nav.children) button.setAttribute("aria-pressed", String(button.textContent === name));
+        for (const button of nav.children) button.setAttribute("aria-pressed", String(button.value === name));
         body.replaceChildren(views[name](selection));
     }
-    for (const name of Object.keys(views)) nav.append(h("button", { type: "button", onclick: () => show(name) }, name));
+    for (const name of Object.keys(views)) nav.append(h("button", { type: "button", value: name, onclick: () => show(name) }, name,
+        name === "Lineage" && incomplete ? h("span", { class: "indicator", role: "img", "aria-label": "Incomplete lineage", title: "Incomplete lineage" }, "!") : null));
     return {
         element: h("section", { class: "analysis" }, nav, body),
+        openReference(ref) {
+            show("Lineage");
+            const row = referenceRows.get(ref);
+            row.open = true;
+            row.querySelector("summary").focus();
+            row.scrollIntoView({block: "center"});
+        },
         update(shown) {
             selection = shown;
             if (!body.childElementCount || state.view === "Complexity") show(state.view);

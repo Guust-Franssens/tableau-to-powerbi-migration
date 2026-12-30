@@ -1,5 +1,5 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
-import { recordedCost, selectBooks } from "./workspace.mjs";
+import { displayNames, lineageOnly, recordedCost, selectBooks, usageCuts } from "./workspace.mjs";
 import { analysisPanel } from "./analysis.mjs";
 
 const key = new URLSearchParams(location.search).get("k") ?? "";
@@ -32,6 +32,9 @@ const label = (s) => String(s ?? "unknown").replaceAll("_", " ");
 const tail = (p) => String(p ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
 const chip = (text, cls = "") => h("span", { class: `chip ${cls}` }, text);
 const banner = (cls, strong, text) => h("div", { class: `banner ${cls}`, role: "status" }, h("strong", {}, strong), text ? ` ${text}` : "");
+const percent = share => `${Number((100 * share).toFixed(2))}%`;
+const scoreMark = book => book.complexity_understated && book.complexity != null ?
+    h("sup", { class: "flag", role: "img", "aria-label": "Possibly understated", "aria-describedby": "score-note" }, "*") : null;
 
 async function api(path, body) {
     const res = await fetch(path, {
@@ -91,6 +94,11 @@ function assessmentView(env) {
     if (!plan) return banner("warn", "Assessment inventory unavailable.", label(env.assessment.assessment_reason));
     const books = plan.workbooks;
     const incomplete = env.assessment.assessment === "degraded_primary";
+    const cuts = incomplete ? [] : usageCuts(plan);
+    const projectNames = new Map((plan.project_tree ?? []).map(p => [p.luid, p.name]));
+    const bookName = displayNames(books, projectNames);
+    const sourceName = displayNames(plan.datasources, projectNames);
+    const projectOf = item => projectNames.get(item.project_luid) || item.project || "Project unknown";
     const sources = plan.datasources.filter(s => s.consumers.length).sort((a, b) => b.consumers.length - a.consumers.length);
     const projects = new Map(books.filter(b => b.project_luid).map(b => [b.project_luid, b.project]));
     const tiers = new Map();
@@ -110,28 +118,36 @@ function assessmentView(env) {
     const buttons = [];
     const rows = new Map();
     const activeFilters = h("div", { class: "active-filters" });
-    const maxViews = books.reduce((max, b) => Math.max(max, b.views_lifetime), 1);
+    const maxViews = books.reduce((max, b) => Math.max(max, b.views_lifetime ?? 0), 1);
     const providers = new Map();
     for (const s of sources) for (const id of s.consumers) {
         if (!providers.has(id)) providers.set(id, []);
-        providers.get(id).push(s.name);
+        providers.get(id).push(sourceName(s));
+    }
+    const references = new Map();
+    for (const ref of plan.ambiguous_references) {
+        if (!references.has(ref.workbook)) references.set(ref.workbook, []);
+        references.get(ref.workbook).push(ref);
     }
     function bookRow(b) {
         const complexity = b.complexity == null ? "Unknown" : show(b.complexity);
         const uncertain = plan.tiers_provisional || plan.sparse;
+        const refs = references.get(b.luid);
         return h("details", { class: "book" },
-            h("summary", {}, h("span", { class: "book-name" }, show(b.name), h("small", {}, b.project || "Project unknown")),
+            h("summary", {}, h("span", { class: "book-name" }, show(b.name), h("small", {}, projectOf(b))),
+                b.views_lifetime == null ? h("span", { class: "volume" }, "Unknown") :
                 h("span", { class: "volume" }, h("span", {class: "track", "aria-hidden": "true"},
                     h("span", {style: `width:${100 * b.views_lifetime / maxViews}%`})),
                     `${b.views_lifetime.toLocaleString()}`, h("span", {class: "compact"}, " views")),
-                h("span", {class: "score"}, complexity, b.complexity_understated ? h("span", {class: "flag", title: "May be understated"}, " *") : null),
+                h("span", {class: "score"}, h("span", {class: "compact"}, "Score: "), complexity, scoreMark(b)),
                 h("span", {class: "tier"}, h("span", {class: "compact"}, "Tier: "), label(b.tier), uncertain ? " (unproven)" : "")),
             h("p", {}, uncertain ? "Incomplete signals. Do not rely on the proposed tier." : b.tier_reason),
-            b.complexity_understated ? banner("warn", "Complexity may be understated.", "Check published sources.") : null,
             h("dl", {}, [
                 ["Workbook ID", b.luid], ["Sources", providers.get(b.luid)?.join(", ") || "No confirmed links"],
-                ["Complexity", complexity],
-                ["Cumulative usage", `${(100 * b.cumulative_share).toFixed(1)}% at rank ${b.rank}`],
+                ...(refs ? [["Unresolved", h("div", {class: "references"}, refs.map((ref, i) =>
+                    h("button", {type: "button", onclick: () => analysis.openReference(ref)},
+                        `${ref.name || "Unnamed source"}${refs.length > 1 ? ` (${i + 1})` : ""} → Lineage`)))]] : []),
+                ["Cumulative usage", b.cumulative_share == null ? "Unknown" : `${percent(b.cumulative_share)} at rank ${b.rank}`],
                 ["Sheets / dashboards", `${show(b.sheets)} / ${show(b.dashboards)}`],
                 ["Calculations", `${show(b.calcs)} total · ${show(b.lods)} LOD · ${show(b.table_calcs)} table`],
                 ["Other signals", plan.degraded ? "Incomplete listings" : `${show(b.subscriptions)} subscriptions · ${show(b.alerts)} alerts · ${show(b.custom_views)} custom views`],
@@ -141,7 +157,6 @@ function assessmentView(env) {
         for (const [button, field, value] of buttons) {
             const active = planFilters[field] === value;
             button.setAttribute("aria-pressed", String(active));
-            if (field === "coverage") button.textContent = active ? "Clear focus" : `Focus on top ${plan.coverage[value]}`;
         }
         const { min, max } = planFilters;
         const advanced = ["tier", "source", "project", "min", "max"].filter(k => planFilters[k] !== "").length;
@@ -155,7 +170,13 @@ function assessmentView(env) {
         list.replaceChildren(...rows.values());
         if (!shown.length) list.append(h("p", { class: "empty" }, invalid ? "Check the minimum and maximum complexity." : "No matching workbooks. Reset the filters to see all."));
         const source = sources.find(s => s.luid === planFilters.source);
-        activeFilters.textContent = [source && `Source: ${source.name}`, planFilters.coverage && `Top ${plan.coverage[planFilters.coverage]} by lifetime views`].filter(Boolean).join(" · ");
+        const cut = cuts.find(c => c.target === planFilters.coverage);
+        activeFilters.textContent = [
+            cut && `${cut.target}% target: top ${cut.rank} · ${percent(cut.share)} of estate views`,
+            planFilters.project && `Project: ${projects.get(planFilters.project) || planFilters.project}`,
+            source && `Source: ${sourceName(source)}`, planFilters.tier && `Tier: ${label(planFilters.tier)}`,
+            min !== "" && `Score ≥ ${min}`, max !== "" && `Score ≤ ${max}`,
+        ].filter(Boolean).join(" · ");
         analysis.update(shown);
     }
     function toggle(field, value, text) {
@@ -178,9 +199,9 @@ function assessmentView(env) {
         return el;
     }
     if (!tiers.has(planFilters.tier)) planFilters.tier = "";
-    if (plan.sparse || incomplete || !plan.coverage[planFilters.coverage]) planFilters.coverage = "";
+    if (!cuts.some(c => c.target === planFilters.coverage)) planFilters.coverage = "";
     const search = control("q", "Search workbooks or projects");
-    const sourceSelect = control("source", "All data sources", sources.map(s => [s.luid, `${s.name} (${s.consumers.length}) · ${s.luid}`]));
+    const sourceSelect = control("source", "All data sources", sources.map(s => [s.luid, `${sourceName(s)} (${s.consumers.length})`]));
     controls.append(
         control("project", "All projects", [...projects].map(([id, name]) => [id, `${name || "Unknown"} · ${id}`])),
         sourceSelect,
@@ -198,9 +219,15 @@ function assessmentView(env) {
         row.querySelector("summary").focus();
         row.scrollIntoView({ block: "nearest" });
     }
-    const coverage = {80: toggle("coverage", "80", ""), 99: toggle("coverage", "99", "")};
+    const coverage = cuts.map(({ target, rank, share }) => {
+        const button = toggle("coverage", target, `${target}% target · top ${rank} → ${percent(share)}`);
+        button.classList.add(`cut-${target}`);
+        return button;
+    });
     analysisState.view ??= plan.ambiguous_references.length ? "Lineage" : "Usage";
-    const analysis = analysisPanel(h, env, analysisState, focusSource, openBook, target => coverage[target]);
+    const analysis = analysisPanel(h, env, analysisState, {
+        focusSource, openBook, bookName, sourceName, projectOf, cuts, coverage, percent, scoreMark,
+    });
     redraw();
     return h("section", { class: "assessment" },
         plan.degraded ? banner("warn", plan.degraded_secondary ? "Incomplete supporting data." : "Partial listings.",
@@ -209,10 +236,12 @@ function assessmentView(env) {
         h("p", { class: "totals" }, `${plan.published_views} published views · ${plan.datasources.length} data sources · ${plan.projects} projects`),
         h("div", { class: "toolbar" }, search, filtersLabel, reset, options),
         activeFilters,
+        books.some(b => b.complexity_understated && b.complexity != null) ?
+            h("p", { id: "score-note", class: "muted" }, "* Complexity may be understated. Check published sources.") : null,
         h("div", {class: "columns"}, h("strong", {}, "Workbooks ", count), h("span", {}, "Lifetime views ↓"),
             h("span", {class: "score"}, "Complexity"), h("span", {}, "Proposed tier")),
         list,
-        h("p", { class: "muted" }, "* Complexity may be understated. Zero views do not prove disuse. Tiers are suggestions, not approvals."));
+        h("p", { class: "muted" }, "Zero views do not prove disuse. Tiers are suggestions, not approvals."));
 }
 
 function reviewPanel(review) {
@@ -312,6 +341,8 @@ function unitList(env, units) {
 }
 
 function render() {
+    analysisState.observer?.disconnect();
+    analysisState.observer = null;
     const view = current;
     document.getElementById("refresh").disabled = !view?.run;
     picker.open = !view?.run;
@@ -324,13 +355,13 @@ function render() {
     const env = snap.envelope;
     const out = [];
     if (view.notice) out.push(banner("warn", view.notice));
-    if (snap.state === "partial") out.push(banner("warn", `Partial (exit ${snap.exitCode}).`,
-        env.assessment?.assessment_reason === "lineage_incomplete" ?
-            "Lineage is incomplete. Review the inventory, not migration order." : "Showing only what run_status could record."));
+    const localLineage = lineageOnly(snap);
+    if (snap.state === "partial" && !localLineage) out.push(banner("warn", `Partial (exit ${snap.exitCode}).`,
+        "Showing only what run_status could record."));
     const p = problemList(env);
     out.push(h("div", {class: "eyebrow"}, snap.mode === "assessment" ? "Estate assessment · planning only" : `Migration · ${scopeText(env)} · Certification: ${label(env.current_certification).toLowerCase()}`),
-        nextAction(env));
-    if (p.count) {
+        localLineage ? null : nextAction(env));
+    if (p.count && !localLineage) {
         out.push(h("button", { type: "button", class: "chip btn problems has", "aria-expanded": String(showProblems),
             onclick: () => { showProblems = !showProblems; render(); } },
             `⚠ ${p.count} recorded problem${p.count > 1 ? "s" : ""} · ${showProblems ? "Hide" : "Inspect"}`),
