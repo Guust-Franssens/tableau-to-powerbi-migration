@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPanel } from "../server.mjs";
 import { readRun, summarize } from "../status.mjs";
-import { bindingHeadline, displayNames, lineageOnly, projectLabels, reconcileFilters, recordedCost, scatterLayout, selectBooks, unitEvidence, usageCuts } from "../workspace.mjs";
+import { bindingHeadline, displayNames, lineageOnly, needsPanelRead, projectLabels, reconcileFilters, recordedCost, scatterLayout, selectBooks, unitEvidence, usageCuts } from "../workspace.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "t2p-canvas-")));
@@ -23,13 +23,30 @@ test("binding refusals survive even if a different package has an actionable com
 });
 
 test("a display-name collision, null or ambiguous identity never acquires another unit's action", () => {
-    const units = [{unit:"U001"}, {unit:"U002", name:"U001"}, {unit:null}];
-    const env = {units, findings:[{unit:"U001"}, {unit:null}], next_action:{affected_units:["U001"]}};
+    const pkg = {unit:"U001", kind:"workbook", relative_path:"packages/U001", scope:"associated"};
+    const units = [{unit:"U001", scope:"scoped", kind:"workbook", package:pkg}, {unit:"U002", scope:"scoped", name:"U001"}, {unit:null}];
+    const env = {units, findings:[{unit:"U001", source:pkg.relative_path}, {unit:null}], next_action:{gate:"data_binding",affected_units:["U001"]}};
     assert.equal(unitEvidence(env, units[0]).action, env.next_action);
     assert.deepEqual(unitEvidence(env, units[0]).findings, [env.findings[0]]);
     for (const unit of units.slice(1)) assert.deepEqual(unitEvidence(env, unit), {action:null, findings:[]});
     units.push({unit:"U001"});
     assert.deepEqual(unitEvidence(env, units[0]), {action:null, findings:[]});
+});
+
+test("an unscoped datasource cannot lend its findings or next step to a namesake workbook", () => {
+    const book = {unit:"Sales", scope:"scoped", kind:"workbook", package:null};
+    const env = {units:[book], findings:[{unit:"Sales", source:"packages/sales-source", code:"PACKAGE_DATA_ACCESS"}],
+        unscoped_packages:[{unit:"Sales", kind:"datasource"}], next_action:{gate:"package_association",affected_units:["Sales"]}};
+    assert.deepEqual(unitEvidence(env, book), {action:null, findings:[]});
+    book.package = {unit:"Sales", scope:"associated", kind:"workbook", relative_path:"packages/sales-book"};
+    assert.deepEqual(unitEvidence(env, book), {action:null, findings:[]});
+});
+
+test("a completion arriving during navigation supersedes a busy response of the same generation", () => {
+    assert.ok(needsPanelRead({busy:true, generation:2}, 2));
+    assert.ok(!needsPanelRead({busy:false, generation:2}, 2));
+    assert.ok(!needsPanelRead({busy:true, generation:3}, 2));
+    assert.ok(needsPanelRead({busy:false, generation:1}, 2));
 });
 
 test("refresh drops vanished stage and kind filters but retains the search", () => {

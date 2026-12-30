@@ -6,13 +6,24 @@ export function bindingHeadline(action) {
 export function unitEvidence(env, unit) {
     // Findings identify an engine unit, not a display name. Ambiguity stays at run level.
     const key = unit.unit;
-    if (!key || unit.scope === "ambiguous" || env.units.filter(row => row.unit === key).length !== 1) {
+    if (!key || unit.scope !== "scoped" || env.units.filter(row => row.unit === key).length !== 1) {
         return { findings: [], action: null };
     }
+    const pkg = unit.package;
+    const associated = pkg?.scope === "associated" && pkg.kind === unit.kind && pkg.unit === key && pkg.relative_path;
+    const next = env.next_action;
+    // Run-wide actions can include names of unscoped packages. Only repeat targeted guidance.
+    const targeted = next?.gate === "not_packaged" ? !pkg :
+        associated && ["data_binding", "reference_readiness"].includes(next?.gate);
     return {
-        findings: (env.findings ?? []).filter(row => row.unit === key),
-        action: env.next_action?.affected_units?.includes(key) ? env.next_action : null,
+        findings: associated ? (env.findings ?? []).filter(row => row.unit === key && row.source === pkg.relative_path) : [],
+        action: targeted && next.affected_units?.includes(key) ? next : null,
     };
+}
+
+export function needsPanelRead(current, completed) {
+    return current?.generation != null &&
+        (completed > current.generation || (current.busy && completed === current.generation));
 }
 
 export function reconcileFilters(units, filters) {
