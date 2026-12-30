@@ -751,7 +751,13 @@ def _validate_manifest(path: Path, payload: Any) -> dict[str, Any]:
     _refuse_untyped_views(path, views)
     if "captured_at" in payload:
         payload["captured_at"] = _normalize_timestamp(path, "manifest 'captured_at'", payload["captured_at"])
+    # Check each batch before merging: another view's render requests must not apply here.
+    requested = () if "recovery" in payload else payload.get("requested_renders") or ()
     for index, view in enumerate(views):
+        if tableau_oracle_manifest.FLAG_DATA_NOT_REQUESTED in (view.get("flags") or []):
+            for leg, kind in tableau_oracle_manifest.LEG_TO_KIND.items():
+                if kind in requested and not (view.get(leg) or {}).get("status"):
+                    raise MalformedCaptureManifest(f"{path}: view {index} lacks a requested {kind} status.")
         for field in ("captured_at", "updated_at"):
             if field in view:
                 view[field] = _normalize_timestamp(path, f"view {index}'s {field!r}", view[field])

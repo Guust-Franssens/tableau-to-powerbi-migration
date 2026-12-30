@@ -371,7 +371,6 @@ def test_the_manifest_counts_and_names_the_views_with_no_establishable_render(tm
         frozenset({"png"}),
     )
     verdict.write_manifest([record], run)
-    import json  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
     manifest = json.loads((tmp_path / "oracle-manifest.json").read_text(encoding="utf-8"))
 

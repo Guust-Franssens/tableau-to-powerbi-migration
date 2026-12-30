@@ -142,6 +142,24 @@ def test_a_cross_project_caption_suffix_is_reported_unmatched_not_silently_match
 # --------------------------------------------------------------------------- evidence grade
 
 
+@pytest.mark.parametrize("missing", ["image", "svg", "pdf", None])
+def test_visual_batch_requires_requested_render_statuses(tmp_path: Path, missing: str | None) -> None:
+    """Recorded failures are counted; a missing status is a malformed capture."""
+    view = _view("Sales", "Detail", "aaa")
+    del view["data"]
+    view.update(flags=["data_not_requested"], svg={"status": "transient"}, pdf={"status": "ok", "path": "images/a.pdf"})
+    if missing:
+        del view[missing]
+    payload = {"schema": grp.CAPTURE_SCHEMA, "views": [view], "requested_renders": ["png", "svg", "pdf"]}
+    (tmp_path / grp.MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
+    if missing:
+        with pytest.raises(grp.MalformedCaptureManifest, match="lacks a requested"):
+            grp.load_manifest(tmp_path)
+    else:
+        manifest = grp.load_manifest(tmp_path)
+        assert grp.subset_manifest(manifest, "Sales", manifest["views"])["failed"] == 1
+
+
 @pytest.mark.parametrize(
     ("image", "failed", "blocked"),
     [("ok", 0, 0), ("transient", 1, 0), ("source_credential", 0, 1)],
