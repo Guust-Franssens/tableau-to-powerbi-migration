@@ -583,8 +583,9 @@ def _reference(
         return {"status": "unassessable"}
     omissions = len(oracle["omissions"])
     has_reason = bool(oracle.get("reason"))
-    status = "recorded_present" if images or data or captures else "recorded_missing"
-    if (images or data) and (omissions or has_reason):
+    has_oracle = bool(images or data)
+    status = "recorded_present" if has_oracle or captures else "recorded_missing"
+    if status == "recorded_present" and (omissions or (has_oracle and has_reason)):
         status = "recorded_partial"
     artifacts = manifest.get("artifacts")
     no_report = isinstance(artifacts, dict) and "report" in artifacts and artifacts["report"] is None
@@ -973,19 +974,21 @@ def _retained_file(run: Path, selection: dict[str, Any]) -> tuple[Path | None, s
 
     relative = selection.get("file")
     name = relative.removeprefix("assets/") if isinstance(relative, str) else ""
+    digest = selection.get("sha256")
+    if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        return None, "invalid_file_selection"
     if (
         set(selection) != {"file", "sha256"}
         or relative != f"assets/{name}"
         or not _safe_name(name)
         or Path(name).suffix.lower() not in (".twb", ".twbx")
-        or not isinstance(selection["sha256"], str)
     ):
         return None, "invalid_file_selection"
     asset = run / "assets" / name
     if _entry_state(asset.parent) != "directory" or _entry_state(asset) != "regular":
         return None, "retained_file_missing_or_unsafe"
     try:
-        if sha256_file(asset) != selection["sha256"]:
+        if sha256_file(asset) != digest:
             return None, "retained_file_digest_mismatch"
     except OSError:
         return None, "retained_file_unreadable"
@@ -1181,7 +1184,9 @@ def _next_action(  # pylint: disable=too-many-arguments
         affected = sorted(unit.unit for unit in units if unit.unit is not None and unit.package is None)
         kind, owner, gate = "agent", "tableau-migrator", "not_packaged"
     else:
-        headline = "Dispatch @tableau-migrator per unit; it checks START_READY. This command did not check it."
+        headline = (
+            "Dispatch @tableau-migrator per unit to check reference coverage and START_READY. Status checked neither."
+        )
         kind, owner, gate = "agent", "check_reference_readiness.py", "START_READY"
     return {
         "headline": headline,

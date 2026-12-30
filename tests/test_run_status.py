@@ -993,6 +993,14 @@ def test_manual_package_is_recorded_without_certifying(tmp_path: Path) -> None:
     assert not status["findings"] and status["next_action"]["gate"] == "START_READY"
     assert status["units"][0]["current_certification"] == "NOT_CHECKED"
 
+    marker = root / "package-manifest.json"
+    manifest = json.loads(marker.read_bytes())
+    manifest["oracle"]["omissions"] = [{"reason": "missing view"}]
+    _write_json(marker, manifest)
+    status, _ = rs.build_status(run)
+    assert status["units"][0]["package"]["reference"]["status"] == "recorded_partial"
+    assert status["next_action"]["gate"] == "reference_readiness"
+
     (root / "reference" / "tableau-Sales.png").unlink()
     status, _ = rs.build_status(run)
     assert status["units"][0]["package"]["reference"]["images"] == 0
@@ -1555,6 +1563,7 @@ def test_file_retry_requires_exact_retained_bytes_and_file_front_door(
     for invalid in (
         None,
         {},
+        {**selection, "sha256": "A" * 64},
         {"file": "../One Book.twbx", "sha256": selection["sha256"]},
         {**selection, "project": "X"},
     ):
