@@ -19,7 +19,6 @@ ORIGINS = {
     "docs/operator-runbook.md": (("-Update", "-CheckUpstream"), ()),
     "docs/start-with-one-workbook.md": (("-Update",),),
     "scripts/README.md": (("-Update", "-CheckUpstream"),),
-    ".github/agents/tableau-migrator.agent.md": ((),),
     ".github/agents/dry-run-operator.agent.md": ((),),
 }
 ENTRY = re.compile(r"powershell -ExecutionPolicy Bypass -File scripts[\\/]preflight\.ps1[^\r\n`]*")

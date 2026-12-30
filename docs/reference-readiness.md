@@ -202,33 +202,25 @@ interaction is verified. Package `START_READY` does not certify fidelity or comp
 
 ### Resuming package review
 
-**First package dispatch requires current `START_READY` and process exit 0.** A later integrity
-refusal still stands. To resume, the operator must know the original check returned both before
-authoring for this same run, exact package roots, provider/consumer cohort, unit, v3 brief and
-original seal. Never infer admission from run status, redacted JSON, a stored flag or a new
-receipt. Unknown or different admission is a human stop.
+**First package dispatch requires current `START_READY` and process exit 0.** This section applies
+**only** to `package_file_digest_mismatch` and/or `package_file_undeclared` from intentional `fabric/`
+edits or retained repair evidence, when the operator knows the original check returned both for this
+same run, package roots, provider/consumer cohort, unit, v3 brief and seal. Never infer admission
+from run status, redacted JSON, a stored flag or a new receipt. Do not rerun the engine or entry
+check, reseal, or move or delete evidence.
 
-This guidance applies **only** to `package_file_digest_mismatch` and/or `package_file_undeclared`
-from intentional `fabric/` edits or retained repair evidence. Privately reconcile **every** path
-and hash across the cohort against the preserved original seal, not just the possibly truncated
-tamper listing. Check the owner's before/after hashes and replay records. Confirm protected inputs
-(brief, source, data, references and other non-working files) are unchanged. **Stop for a human**
-on any missing or unreadable file, damaged or changed manifest, unexplained change, altered
-protected input or other failure. Do not rerun the engine, reseal or delete evidence.
+**Stop for a human** on unknown or different admission; any change to a protected input (brief,
+source, data, references, spec, oracle) or other path outside `fabric/` and retained repair evidence,
+checked across the whole cohort, not just the possibly truncated tamper listing; a missing or
+unreadable file; a damaged or changed manifest; a change its owner cannot explain; a dirty Desktop
+session (preserve it; do not reload, save or discard); or any other integrity refusal.
 
-Preserve any dirty Desktop session and stop for a human; do not reload, save or discard it.
-Disk hashes do not establish live state. Once reconciled and all human stops resolved, record
-the human's inspection approval and scope privately **outside the package**, tied to the original
-admission and the exact current paths and hashes. Any further change voids that review; no tool
-verifies intent or the note.
-
-Hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
-inspection, not a new entry check. Inspection neither grants `START_READY` nor establishes
-receipt acceptance, numeric parity, `COMPLETE` or promotion. Completion checks the set of working
-files, not why they changed: a new receipt or clean namespace does not show a human reconciled the
-edits. Keep **new** replay and repair evidence in the private run outside the package from the
-outset; any extra file in the package fails the exact namespace check. Never move or delete
-existing in-package evidence, or reseal, just to pass. DAX and refresh rules are unchanged.
+Otherwise hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
+inspection. It is read-only, so it needs no prior approval, and grants none of `START_READY`, receipt
+acceptance, numeric parity, `COMPLETE` or promotion; `COMPLETE` checks which working files changed,
+not why. Keep **new** replay and repair evidence in the private run outside the package; any extra
+file in the package fails the exact namespace check. The `--approval-record` at `COMPLETE`, DAX and
+refresh rules are unchanged.
 
 ---
 

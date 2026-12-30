@@ -32,7 +32,7 @@ description: Orchestrates end-to-end migration of a Tableau workbook (.twb/.twbx
 
 ## Owns / does not own
 
-- Owns: dispatch order, barriers, handoff gates, `limitations_encountered` updates, closeout report, `check_unit.py`, promotion.
+- Owns: dispatch order, barriers, handoff gates, proposed limitations, closeout report, `check_unit.py`, promotion.
 - Does not own: TMDL/DAX/local AI (`pbi-semantic-builder`, S), PBIR (`pbi-report-builder`, R), independent fidelity sign-off (`pbi-migration-validator`, V), requested delivery (the dispatcher), deployment (only by separate explicit agreement).
 - Route every repair, even a one-line one, to its owner.
 - Order: V triages every handover row first (fixable, human-accepted limitation, false-claim). Then S, then a verified saved warm cache (`--handoff` exit 0, rows for every commissioned table), then R, then a fresh V. Never run model and report work concurrently on one bundle.
@@ -41,10 +41,7 @@ description: Orchestrates end-to-end migration of a Tableau workbook (.twb/.twbx
 
 ## Inputs
 
-Run `powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1` first. Nonzero: stop with its repair hints; never add `-Update`.
-**Only after an actual unsigned/ExecutionPolicy startup refusal**, follow
-[preflight cannot start](../../docs/operator-runbook.md#preflight-cannot-start).
-If recovery is allowed, retry the **exact originating command and arguments**.
+Preflight already ran at session and migration start; do not rerun it, and never add `-Update` mid-migration.
 
 Require the request, restrictions, exact run/unit, source, bundle, working, handover and reference paths, and any requested provider. Missing or conflicting inputs: BLOCKED. Never allocate a run, invent a spec or rerun the engine.
 Before packaging, [check delivery](../../docs/operator-runbook.md#15-scope-and-handoff). Default to one owned model/report per workbook. If the requested plan must change, stop before provider work. Use `--provider-package` only for explicit shared delivery and `--require-numeric-comparison` only on explicit request (warn that COMPLETE is then unavailable).
@@ -68,7 +65,7 @@ Give V the limitations the human approved separately. That is the only accepted 
 
 ## Output and handoff
 
-- Keep `limitations_encountered` current: drop entries the current artifacts show are no longer true and put every entry no builder will fix to the human. Updating approves nothing.
+- Never edit the sealed packaged `migration-spec.json` (including `limitations_encountered`); report limitations in the closeout.
 - Hold the caller's exact 64-hex H unchanged. V signs off the same H and shipped bytes.
 - Only `python scripts\check_unit.py <package> --scope all --receipt-sha256 <H>` establishes COMPLETE.
 - If the generated brief says `numeric_obligation = "none"`, disclose `numbers_not_compared` even on an early stop. For `required` or unreadable policy, report `CANNOT_ESTABLISH(NUMERIC)`.

@@ -363,7 +363,7 @@ A **blind** page means an equivalent fidelity bug there is *structurally unfalsi
 unverified. Detail: [`docs/reference-readiness.md`](reference-readiness.md).
 
 ⚠️ An oracle capture is **layout/text grade only** — default view state, no `?vf_` filter pinning —
-regardless of render leg. Record that ceiling in `limitations_encountered`; a visual PASS signed off
+regardless of render leg. Report that ceiling as a limitation; a visual PASS signed off
 on oracle imagery alone is overstated (issue #194).
 
 ---

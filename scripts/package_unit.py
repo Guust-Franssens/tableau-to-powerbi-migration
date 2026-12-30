@@ -2184,7 +2184,7 @@ expected set is every dashboard PLUS every worksheet not placed on one.
 | `migration-spec.json` | the parsed source; the expected page set both gates grade against |
 | `migration-brief.md` | Generated unit, delivery scope and numeric comparison policy. Do not edit it. To change scope, preserve working edits, re-package and certify again. |
 | `data-access.json` | The strict nine-field authority projection, declared as `artifacts.data_access` and hashed in `contents.files`. Blocked/cannot-establish never mean ready; authorized model-only remains **UNVALIDATED**, with a structural-only ceiling. A live source ships as `live_unproven`: dispatchable but **UNVALIDATED** until `check_unit.py`'s `data-evidence` row proves real rows at sign-off. |
-| `migration-spec.schema.json` | the CONTRACT `validate_spec.py` enforces. Read it before appending a `limitations_encountered` entry: exactly `item`/`issue`/`severity`/`stage`, `additionalProperties: false`, so one invented field rejects every entry. |
+| `migration-spec.schema.json` | the contract `migration-spec.json` was validated against. Both are sealed: never edit them, including `limitations_encountered`; report limitations in your handoff instead. |
 | `reference/` | explicitly supplied original Tableau screenshots plus their existing `manifest.json`; only manifest-declared image bytes are copied. The manifest's source/image hashes, provider, kind and capability ceiling are preserved rather than restamped. |
 | `oracle/` | this unit's Tableau reference, split `dashboard/` vs `worksheet/` vs `unknown/` (**singular** - the directory is the object kind, not a plural). `oracle/*/data/*.csv` is the NUMERIC oracle - exact labels and figures, no OCR and no judgement. |
 | `report.json` | **gate input, and readable.** The engine's classification of THIS unit - workbook vs datasource - which is what earns a datasource-only unit `NOT_APPLICABLE` instead of a finding. Scoped to this unit. |
@@ -2194,8 +2194,8 @@ expected set is every dashboard PLUS every worksheet not placed on one.
 
 `oracle/` images are **layout/text grade only**: a capture is taken in the view's default state with
 no `?vf_` filter pinning, so a visual PASS signed off on one alone is overstated, and it is no claim
-of byte-faithfulness - see `ORACLE_ATTRIBUTION ... match=` in `handover.md`, and log the ceiling in
-`limitations_encountered`. The `.png` is the only leg you can LOOK at; the `.svg` carries labels and
+of byte-faithfulness - see `ORACLE_ATTRIBUTION ... match=` in `handover.md`, and report the ceiling
+as a limitation. The `.png` is the only leg you can LOOK at; the `.svg` carries labels and
 values as greppable `<text>` elements, except where labels render as paths - zero text is not zero
 content.
 
@@ -4633,9 +4633,7 @@ def package_contents(root: Path) -> dict[str, str]:
 def package_edits(root: Path) -> tuple[list[str], str | None]:
     """`(paths that differ from what packaging wrote, reason it could not be established)`.
 
-    Whole-package, not just `fabric/`: the package README also tells an agent to append
-    `limitations_encountered` entries to `migration-spec.json`, and losing those silently is the same
-    defect wearing different clothes.
+    Whole-package, not just `fabric/`: an edit to the sealed `migration-spec.json` counts too.
 
     A package with no recorded digest returns a REASON, never an empty change list. "I cannot tell
     whether this was edited" is not "it was not edited" - collapsing the two is how unassessable

@@ -173,7 +173,7 @@ def test_an_unverifiable_engine_check_fails_rather_than_being_skipped() -> None:
 def test_the_upstream_engine_check_stays_opt_in_and_advisory() -> None:
     """Being behind upstream is not an error, and preflight must not pay for the network by default.
 
-    The orchestrator runs plain preflight on EVERY migration; a mandatory round trip there is a tax
+    The dispatcher runs plain preflight at EVERY migration start; a mandatory round trip there is a tax
     on every run, and the timing rule already says upgrading mid-migration is the worse mistake.
     """
     source = _preflight_source()
