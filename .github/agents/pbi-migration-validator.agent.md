@@ -71,5 +71,5 @@ Unknown identity or proof: stop that review and ask.
 - Per figure: "no discrepancy found" or a finding row: page, visual, severity, what Tableau shows, what Power BI shows, what to change, owner, evidence.
 - Per page and dashboard: yes, no or cannot-establish, and a fidelity score from 1 to 5: 5 a user would see the same page, 3 same numbers but a clearly different look, 1 hardly recognisable.
 - A finding the owner could not fix stays open and goes back to the orchestrator; only the human accepts it.
-- Follow the generated brief. If comparison was not requested, disclose `numbers_not_compared`. For each requested value, compare a Power BI DAX result with Tableau in the same context or mark `numeric_status: unverified`. Spot checks cannot establish COMPLETE.
+- If the generated brief says `numeric_obligation = "none"`, disclose `numbers_not_compared`. For each requested value, compare a Power BI DAX result with Tableau in the same context or mark `numeric_status: unverified`. Spot checks cannot establish COMPLETE.
 - Return findings and sign-off to the orchestrator; receipt-bound sign-off carries the identical H. The sole COMPLETE authority is `python scripts\check_unit.py <package> --scope all --receipt-sha256 <H>`. Never self-promote.
