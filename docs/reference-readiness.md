@@ -222,9 +222,9 @@ session (preserve it; do not reload, save or discard); or any other integrity re
 Otherwise hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
 inspection. It is read-only, so it needs no prior approval, and grants none of `START_READY`, receipt
 acceptance, numeric parity, `COMPLETE` or promotion; `COMPLETE` checks which working files changed,
-not why. Keep **new** replay and repair evidence in the private run outside the package; any extra
-file in the package fails the exact namespace check. The `--approval-record` at `COMPLETE`, DAX and
-refresh rules are unchanged.
+not why. Keep **new** replay and repair evidence in the private run outside the package; other than
+Desktop's Save files and `definition/` adds or removes, any extra file fails the exact namespace check.
+The `--approval-record` at `COMPLETE`, DAX and refresh rules are unchanged.
 
 ---
 
