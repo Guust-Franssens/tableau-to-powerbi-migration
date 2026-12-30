@@ -214,17 +214,19 @@ def test_request_only_missing_visible_pages_and_refresh_manual_files(tmp_path: P
     assert capture.main(args) == 0
     assert caplog.text.count("Please save") == 1
     assert '1. " Detail"\n2. "Trend"\n3. "Notes"' in caplog.text
-    assert '4. "' not in caplog.text and "Server" not in caplog.text
+    assert '4. "' not in caplog.text and "Server" not in caplog.text and "tableau-<page>" not in caplog.text
     assert path.read_bytes() == prior
 
     caplog.clear()
-    write_png(reference / "tableau-Public.png")
-    write_png(reference / "tableau-Oracle.png")
-    added = write_png(reference / "tableau-detail.png")
+    write_png(reference / "Public.png")
+    write_png(reference / "Oracle.png")
+    write_png(reference / "powerbi-Notes.png")
+    added = write_png(reference / "detail.png")
     assert capture.main(args) == 0
     assert '1. "Trend"\n2. "Notes"' in caplog.text
     recorded = json.loads(path.read_bytes())
     assert recorded["dashboards"][1]["name"] == " Detail"
+    assert recorded["dashboards"][1]["states"][0]["image"] == "detail.png"
     assert recorded["dashboards"][0] == json.loads(prior)["dashboards"][0]
     assert recorded["workbook_luid"] == UNIT_LUID
     assert all(p.read_bytes() == data for p, data in original.items())
@@ -241,18 +243,37 @@ def test_request_only_missing_visible_pages_and_refresh_manual_files(tmp_path: P
     assert json.loads(path.read_bytes()) == json.loads(prior)
 
 
+def test_bare_name_is_ready_without_renaming_and_a_competing_drop_needs_mapping(tmp_path: Path, caplog) -> None:
+    """A second spelling cannot replace a valid assignment or cause another screenshot request."""
+    bundle = tmp_path / "bundle"
+    build_unit(bundle, "Book", worksheets=["Sales"])
+    source = tmp_path / "assets" / "Book.twb"
+    args = [str(tmp_path), "--bundle", str(bundle), "--source", str(source)]
+    image = write_png(tmp_path / "reference" / "Sales.png")
+    original = image.read_bytes()
+    assert capture.main(args) == 0
+    assert readiness.scan(bundle, explicit_source=source)["pages_ready"] == 1
+    assert image.read_bytes() == original
+    assert "Which Tableau page" not in caplog.text and "Please save" not in caplog.text
+    write_png(image.parent / "tableau-Sales.png")
+    assert capture.main(args) == 0
+    assert "Which Tableau page" in caplog.text and "tableau-Sales.png" in caplog.text
+    assert "Please save" not in caplog.text
+    assert readiness.scan(bundle, explicit_source=source)["pages_ready"] == 1
+
+
 def test_resolve_unmapped_screenshots_before_requesting_more(tmp_path: Path, caplog) -> None:
     """Replacing an explicitly mapped image must not silently reassign it by filename."""
     bundle = tmp_path / "bundle"
     build_unit(bundle, "Book", worksheets=["Sales", "tableau-Sales", "Trend", "Detail"])
     args = [str(tmp_path), "--bundle", str(bundle), "--source", str(tmp_path / "assets" / "Book.twb")]
-    shot = write_png(tmp_path / "reference" / "tableau-Other.png")
+    shot = write_png(tmp_path / "reference" / "Other.png")
     assert capture.main(args) == 0
     assert "Which Tableau page" in caplog.text and "Please save" not in caplog.text
 
     path = shot.parent / "manifest.json"
     manifest = json.loads(path.read_bytes())
-    shot = shot.rename(shot.with_name("tableau-Detail.png"))
+    shot = shot.rename(shot.with_name("Detail.png"))
     entry = manifest["dashboards"][0]
     entry["states"][0].update(image=shot.name, view_type="worksheet")
     for name in ("Nonexistent", "tableau-Sales"):

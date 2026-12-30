@@ -256,7 +256,7 @@ def extract_embedded_thumbnail(twb_or_twbx: Path, out_dir: Path) -> list[dict] |
 
 
 def _manual_rejection(path: Path) -> str | None:
-    """Why this `tableau-*.png` cannot serve as a reference, or None when it is fit to adopt."""
+    """Why this screenshot cannot serve as a reference, or None when it is fit to adopt."""
     try:
         size = path.stat().st_size
     except OSError as exc:
@@ -271,25 +271,31 @@ def _manual_rejection(path: Path) -> str | None:
     return None
 
 
-def collect_manual(reference_dir: Path, reserved: set[str] | None = None) -> ManualScan:
+def _manual_image(name: str, allow_bare: bool) -> bool:
+    """Use the same loose-file boundary for discovery and existing manifest refresh."""
+    name = name.lower()
+    if "/" in name or "\\" in name or name.startswith(_OUR_OUTPUT_NAMES):
+        return False
+    return Path(name).suffix == ".png" and (allow_bare or name.startswith(MANUAL_PREFIX))
+
+
+def collect_manual(reference_dir: Path, reserved: set[Path] | None = None, *, allow_bare: bool = False) -> ManualScan:
     """Scan case-insensitively on every platform and report near misses, not other providers' files."""
     scan = ManualScan()
     if not reference_dir.is_dir():
         return scan
     for path in sorted(reference_dir.iterdir()):
-        if not path.is_file() or (reserved and path.name in reserved):
+        if not path.is_file() or (reserved and path in reserved):
             continue
         name = path.name.lower()
         if name.startswith(_OUR_OUTPUT_NAMES) or name == "manifest.json":
             continue
-        if not name.startswith(MANUAL_PREFIX):
-            if path.suffix.lower() in _IMAGE_SUFFIXES:
-                scan.rejected.append(
-                    (path, f"name must start with '{MANUAL_PREFIX}' - rename it to {MANUAL_PREFIX}<page>.png")
-                )
-            continue
-        if path.suffix.lower() != ".png":
-            scan.rejected.append((path, f"'{path.suffix}' is not read - export the page as .png"))
+        if not _manual_image(name, allow_bare):
+            if name.startswith(MANUAL_PREFIX) or path.suffix.lower() in _IMAGE_SUFFIXES:
+                reason = f"'{path.suffix}' is not read - export the page as .png"
+                if path.suffix.lower() == ".png":
+                    reason = f"standalone capture expects {MANUAL_PREFIX}<page>.png"
+                scan.rejected.append((path, reason))
             continue
         reason = _manual_rejection(path)
         if reason is None:
@@ -353,10 +359,10 @@ def _manual_capabilities(args: argparse.Namespace) -> list[str]:
 
 
 def _manual_records(
-    reference_dir: Path, objects: list[oid.ObjectIdentity], args: argparse.Namespace, reserved: set[str]
+    reference_dir: Path, objects: list[oid.ObjectIdentity], args: argparse.Namespace, reserved: set[Path]
 ) -> tuple[dict[str, dict], set[str]]:
     """Keep unresolved images untyped. A kind assertion cannot choose between two page names."""
-    scan = collect_manual(reference_dir, reserved)
+    scan = collect_manual(reference_dir, reserved, allow_bare=bool(args.bundle))
     for path, reason in scan.rejected:
         log.error("REJECTED, not missing: %s: %s", path.name, reason)
     assignments = {}
@@ -389,7 +395,9 @@ def _refresh_assignment(
     """A filename must not silently supersede a prior explicit page assignment."""
     image = state["image"]
     fresh = record["states"][0]
-    if entry["name"] not in (Path(image).stem, record["name"]):
+    if entry["name"] not in (Path(image).stem, record["name"]) or (
+        image in unmapped and reference_candidate(entry, state).kind != readiness.KIND_UNKNOWN
+    ):
         if fresh["sha256"] != state["sha256"]:
             raise ValueError(f"{image} changed. Which Tableau page does it show? Confirm the mapping before updating.")
         if len(_matches(entry["name"], objects, reference_candidate(entry, state).kind)) == 1:
@@ -410,7 +418,12 @@ def _refresh_assignment(
 
 
 def _merge_manual(
-    previous: list[dict], current: dict[str, dict], unmapped: set[str], objects: list[oid.ObjectIdentity]
+    previous: list[dict],
+    current: dict[str, dict],
+    unmapped: set[str],
+    objects: list[oid.ObjectIdentity],
+    *,
+    allow_bare: bool,
 ) -> list[dict]:
     """Replace only loose manual files managed by this scan, not a provider's other states."""
     result = []
@@ -421,7 +434,7 @@ def _merge_manual(
         kept = []
         for state in entry["states"]:
             image = state["image"]
-            if state["provider"] != "manual" or not re.fullmatch(r"tableau-[^/\\]*\.png", image, re.I):
+            if state["provider"] != "manual" or not _manual_image(image, allow_bare):
                 kept.append(state)
                 continue
             if image in seen:
@@ -510,14 +523,16 @@ def _capture(args: argparse.Namespace, slug_dir: Path, workbook: Path | None) ->
     previous = manifest["dashboards"]
     if manifest["source_workbook_sha256"] != digest or manifest.get("synthetic") or not isinstance(previous, list):
         raise ValueError("Existing references do not belong to this workbook. Keep them separate.")
-    reserved = {state["image"] for entry in previous for state in entry["states"] if state["provider"] != "manual"}
+    reserved = {
+        reference / state["image"] for entry in previous for state in entry["states"] if state["provider"] != "manual"
+    }
     if existing and not digest and reserved:
         raise ValueError("Cannot establish the workbook for the existing provider records.")
     if existing and args.manual_validation_grade:
         raise ValueError("An existing manifest cannot be promoted. An explicit standalone rebuild requires --force.")
     objects = _identities(slug_dir, workbook)
     current, unmapped = _manual_records(reference, objects, args, reserved)
-    records = _merge_manual(previous, current, unmapped, objects)
+    records = _merge_manual(previous, current, unmapped, objects, allow_bare=bool(args.bundle))
     if unmapped:
         log.warning("Which Tableau page does each of these files show? %s", ", ".join(sorted(unmapped)))
     if current and args.bundle and workbook and not args.force:
@@ -547,7 +562,7 @@ def _request_screenshots(bundle: Path, workbook: Path, reference: Path) -> bool:
     ]
     if missing:
         log.warning(
-            "Please save one full-page Tableau screenshot for each page below in %s as tableau-<page>.png:\n%s",
+            "Please save one full-page Tableau screenshot for each page below in %s as <page>.png:\n%s",
             reference,
             "\n".join(f'{i}. "{name}"' for i, name in enumerate(missing, 1)),
         )

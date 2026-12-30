@@ -78,12 +78,13 @@ After conversion, the capture command below lists visible pages still missing a 
 Save one legible, full-page PNG per listed page. For example, for `Sales Overview`:
 
 ```
-reference/tableau-Sales Overview.png
+reference/Sales Overview.png
 ```
 
-Keep the exact Tableau name, including spaces. If the file could refer to more than one page,
-identify which screenshot belongs to which page. A name that cannot be represented uniquely
-remains unresolved. Keep the original files; the command never renames them.
+Use the Tableau page name, including spaces. With `--bundle`, no prefix is needed.
+Existing `tableau-` screenshots still work when the match is unique. If a name is unfamiliar
+or ambiguous, identify the page it shows instead of exporting it again. Keep the original
+files; the command never renames them.
 
 ## 3. What you get, and what you do not
 
