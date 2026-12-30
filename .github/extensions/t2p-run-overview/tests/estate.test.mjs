@@ -4,7 +4,41 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPanel } from "../server.mjs";
-import { projectIndex } from "../estate.mjs";
+import { inventoryProjects, projectIndex, workbookProject } from "../estate.mjs";
+
+test("identical workbook, root and immediate parent labels retain the distinguishing intermediate path", () => {
+    const books = ["a", "b"].map(id => ({name: "Orders", project_luid: id}));
+    const index = projectIndex({
+        project_tree: [
+            {luid: "root", name: "Sales"},
+            {luid: "eu", name: "Europe", parent_luid: "root"},
+            {luid: "us", name: "Americas", parent_luid: "root"},
+            {luid: "a", name: "Forecast", parent_luid: "eu"},
+            {luid: "b", name: "Forecast", parent_luid: "us"},
+        ],
+        workbooks: books, datasources: [],
+    });
+    const projects = inventoryProjects(index, books);
+    assert.deepEqual(books.map(b => projects.get(b).showPath && projects.get(b).path),
+        ["Sales / Europe / Forecast", "Sales / Americas / Forecast"]);
+});
+
+test("workbook project column distinguishes the top level from the direct owner without splitting names", () => {
+    const index = projectIndex({
+        project_tree: [
+            {luid: "site-root", name: "Finance / West"},
+            {luid: "mid", name: "Consolidation", parent_luid: "site-root"},
+            {luid: "leaf", name: "Forecast", parent_luid: "mid"},
+            {luid: "orphan", name: "Local", parent_luid: "missing"},
+        ],
+        workbooks: [], datasources: [],
+    });
+    const project = id => workbookProject(index, {project_luid: id});
+    assert.deepEqual(project("leaf"), {top: "Finance / West", parent: "Forecast", path: "Finance / West / Consolidation / Forecast"});
+    assert.deepEqual(project("site-root"), {top: null, parent: "Finance / West", path: "Finance / West"});
+    assert.equal(project("orphan").top, "Top level unknown");
+    assert.equal(project("unlisted").path, null);
+});
 
 test("project paths retain same-name siblings, empty ancestors and separate asset kinds", () => {
     const index = projectIndex({
