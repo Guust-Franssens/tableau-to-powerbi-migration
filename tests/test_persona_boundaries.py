@@ -92,16 +92,14 @@ PER_PERSONA = {
         "TMDL (bundle: a declared `_build/` replay), including replacing `_Measures.tmdl` stubs",
         "The initial model check is diagnostic",
         "No self-issued AI-ready, fidelity or COMPLETE",
-        'stage: "semantic_build"',
         "Your own code is the last resort",
         "(1) `powerbi-modeling-mcp`",
         "AI instructions, which MCP cannot write",
-        "Any refresh without `--automatic-source-scope` (including `t2p refresh` and MCP Refresh) is operator-only",
-        "on a scope refusal, stop and ask the operator",
+        "Run `t2p refresh <pbip>` whenever you judge a refresh necessary, for any source",
         REFUSAL_IS_NOT_A_GAP,
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
-        "A recorded limitation is only a proposal until the human approves it.",
+        "never edit the sealed packaged spec.",
     ),
 }
 

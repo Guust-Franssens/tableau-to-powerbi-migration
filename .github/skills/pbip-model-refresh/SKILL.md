@@ -1,6 +1,6 @@
 ---
 name: pbip-model-refresh
-description: Refresh a local PBIP/TMDL semantic model open in Power BI Desktop through Desktop's own Refresh (UI Automation), prove it with named row canaries, and persist it to .pbi/cache.abf through Desktop's own guarded Save. Saving is the default; `--no-save` skips Save but not source execution. The run streams `REFRESH_STATUS` progress lines, stops for a human on any Desktop dialog, and refuses a Desktop with unsaved changes (hasUnsavedChanges), except a Desktop it opened itself via `open_desktop.py <pbip> --refresh` (also `t2p refresh`), which opens, refreshes, Saves and closes in one step for an operator. For DAX-only edits, recalculate (MCP Calculate, or a reload of a clean Desktop) and then run `--save-only`; never a full source refresh just to recalculate. Use after finishing TMDL edits, before handing a model to report authoring, or whenever Desktop reopens a migrated model empty. Windows only. The model is already Power BI, so this works for any source tool.
+description: Refresh a local PBIP/TMDL semantic model open in Power BI Desktop through Desktop's own Refresh (UI Automation), prove it with named row canaries, and persist it to .pbi/cache.abf through Desktop's own guarded Save. Saving is the default; `--no-save` skips Save but not source execution. The run streams `REFRESH_STATUS` progress lines, stops for a human on any Desktop dialog, and refuses a Desktop with unsaved changes (hasUnsavedChanges), except a Desktop it opened itself via `open_desktop.py <pbip> --refresh` (also `t2p refresh`), which opens, refreshes, Saves and closes in one step. For DAX-only edits, recalculate (MCP Calculate, or a reload of a clean Desktop) and then run `--save-only`; never a full source refresh just to recalculate. Use after finishing TMDL edits, before handing a model to report authoring, or whenever Desktop reopens a migrated model empty. Windows only. The model is already Power BI, so this works for any source tool.
 ---
 
 # Refresh a local PBIP model, and make the data survive a close
@@ -80,7 +80,7 @@ python scripts/open_desktop.py <pbip-or-folder> --refresh [--canaries <table> ..
 t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
 ```
 
-For an operator who wants the whole sequence in one command. It opens the model in a NEW Desktop,
+It opens the model in a NEW Desktop,
 runs the default refresh on that PID, Saves, then closes that PID with its engine child
 (`taskkill /T`), so an idle Desktop does not stay in RAM, apart from the cases below. The PID is printed at once, and the run streams
 `OPEN_DESKTOP:` and `REFRESH_STATUS` lines before the one `REFRESH:` verdict. The exit code is that
@@ -108,15 +108,14 @@ one row, not the table's total row count.
   the command stops before Save.
 - Named `--canaries` replace those checks, not the whole-model Refresh. Every named table must
   return rows or Save is withheld. `--no-save` discards the refreshed data on close.
-- This form passes no `--automatic-source-scope`, so it is operator-run only, like any scopeless
-  refresh. An agent's automatic refresh keeps the two-step route below with the scope file.
+- Agents may run it whenever they judge a refresh necessary, for any source. A Desktop dialog is
+  still a human stop (exit 3): never click it or enter credentials.
 - Give the path before `--canaries`, which takes several names. A folder must hold exactly one `.pbip`.
 
 ## Run it
 
 ```
 python scripts/refresh_pbip_model.py --pid <pid> [--canaries <table> ...] [--no-save]
-                                     [--automatic-source-scope <expected-sources.json>]
 python scripts/refresh_pbip_model.py --save-only --pid <pid> --canaries <table> ...
 python scripts/refresh_pbip_model.py --verify-only --pid <pid> [--canaries <table> ...]
 ```
@@ -126,13 +125,6 @@ Invoke), typed completion, canaries, guarded Desktop Save, verdict. `--verify-on
 `--port`, if given, must equal the port derived from `--pid`. `--refresh-absolute-timeout-seconds`
 (default 3600) is a backstop, not a schedule. The old recalculation, table-narrowing and
 progress-tuning flags were removed and fail at argument parsing with exit 2.
-
-⚠️ **Operator-only source-execution consent:** the default refresh executes **all current M**,
-including native/custom SQL and unknown or indirect query forms, with potential source-side costs or
-effects. There is no custom-query admission screen. A refresh without `--automatic-source-scope` is
-operator-only. **`--no-save` prevents Save, not source execution.** Automatic callers add
-`--automatic-source-scope` ([#780](https://github.com/Guust-Franssens/tableau-to-powerbi-migration/issues/780),
-linked [#692](https://github.com/Guust-Franssens/tableau-to-powerbi-migration/issues/692)); see below.
 
 - **Preflight.** The bridge must report that exact PID connected to a current file with
   `hasUnsavedChanges: false` as an actual Boolean; dirty, missing or non-Boolean values refuse, so
@@ -153,60 +145,18 @@ linked [#692](https://github.com/Guust-Franssens/tableau-to-powerbi-migration/is
   Save after a UI refresh wrote `.pbi/cache.abf`, and a cold reopen without refresh showed correct
   rows and measures. That is evidence for the route, not proof for your run.
 
-### Automatic callers: `--automatic-source-scope` (#780)
-
-Agent-directed source refreshes delegate to this procedure; automatic callers never refresh without
-the scope. They add `--automatic-source-scope <expected-sources.json>` (requires `--canaries`).
-After the READY baseline and before any Refresh, canary read or Save, the script reads the live
-model (partition M, `TMSCHEMA_EXPRESSIONS`, `TMSCHEMA_REFRESH_POLICIES`) and refuses unless:
-
-- every shared expression is a text literal, optionally with a literal `meta` record;
-- every partition is `calculated`, or `m` in the exact engine template
-  `let S = <Root>(<arg>, <arg>), N1 = S{[F="..."]}[Data], ... in Nk` (1 to 3 hops, `F` one of
-  `Schema`, `Item`, `Name`, `Kind`), roots `Sql.Database`, `PostgreSQL.Database`, `MySQL.Database`,
-  `AmazonRedshift.Database`, `Snowflake.Databases`, `Databricks.Catalogs`, or
-  `Oracle.Database(<arg>, [HierarchicalNavigation=false])`; each `<arg>` is a text literal or a
-  shared literal parameter; no refresh policy exists; every canary is such a connector table;
-- the resolved identities equal the file exactly: same tables, no extras, byte-equal values.
-
-Custom SQL, files, comments, numbers, `#(...)` text escapes, other functions and any metadata read
-error all refuse. The refusal is `REFRESH: UI_PREFLIGHT_REFUSED (DesktopActionError: automatic source scope: <name>: <clause>)`,
-exit 2, no action; it names tables and fields, never values. Stop and route the reported cause:
-this structural refusal is not proof of missing credentials. Never remove the flag or switch
-refresh routes to evade qualification; any actual Desktop dialog needs a human.
-
 **When verification stops (#859), give one summary:** relay the failed check and its evidence,
-the stages withheld and the decision needed. For these preflight refusals, use the `next` line:
+the stages withheld and the decision needed. For a preflight refusal, use the `next` line:
 no Refresh, canaries or Save ran. Stop dependent work and validation. A model-only delivery
 still needs real-data proof. Get explicit consent before
 changing any connection setting or storage mode.
 
-- **Unresolved argument:** confirm the allowed literal against the trusted emission. A nonliteral
-  shared expression can fail first; that alone identifies no connector.
-- **Snowflake options:** keep the requested options and escalate the unsupported verification
-  route. A third argument always refuses. `Role` and `Implementation` are field names only;
-  the requested role is unverified whether `Role` appears or not.
 - **DirectQuery:** the model default or a partition failed the Import check, not a connector
   test. Request separate DirectQuery verification. Import success is not proof.
 
 A real sign-in prompt requires the human to sign in. Report a permissions problem only with an
 explicit access denial; ask the source owner to review it. Never infer either from a structural
 refusal, mine dialog titles or diagnostic text for a diagnosis, or retry authentication.
-
-```json
-{"version": 1, "sources": [
-  {"table": "Orders", "connector": "Sql.Database", "server": "srv", "database": "Sales",
-   "navigation": [{"Schema": "dbo", "Item": "Orders"}]},
-  {"table": "Flights", "connector": "Snowflake.Databases", "server": "acct", "warehouse": "WH",
-   "navigation": [{"Name": "DB", "Kind": "Database"}, {"Name": "PUB", "Kind": "Schema"},
-                  {"Name": "FLIGHTS", "Kind": "Table"}]}]}
-```
-
-The second argument key is `database` (Sql, PostgreSQL, MySQL, AmazonRedshift), `warehouse`
-(Snowflake), `http_path` (Databricks) or absent (Oracle). Derive the file from a trusted snapshot of
-the engine emission with `_source_scope.resolve_partition_identity`, never from the live model.
-This bundle supplies no expected-sources producer. If trusted emission evidence is unavailable,
-stop rather than fabricate identities that match the model being checked.
 
 ### Progress, and how to relay it (#831)
 
@@ -272,15 +222,10 @@ Desktop diagnosis is `t2p desktop observe <pbip-or-folder>` and, for a dialog's 
 > `open_desktop.py`. The bridge does not expose the exe path; to see which executable a PID runs, use
 > `Get-CimInstance Win32_Process -Filter "ProcessId=<pid>" | Select-Object CommandLine`.
 
-> ⚠️ **A `Value.NativeQuery` partition, which migrated custom SQL emits, can block a refresh on
-> Desktop's approval modal** *"Permission is required to run this native database query"*, governed by
-> **Options > Global > Security > "Require user approval for new native database queries"**
-> ([Microsoft Learn](https://learn.microsoft.com/en-us/power-query/native-database-query)). Approval
-> is keyed to the exact query text and the user and machine, and is not stored in the PBIP, so
-> regenerated M re-arms it. `[EnableFolding=true]` and `Sql.Database(..., [Query="..."])` do not avoid
-> it. The online registry recipe is undocumented and does not apply to a Store Desktop; set the option
-> in the Options UI once per agent profile. The observer stops on it like any modal:
-> **`DIALOG_NEEDS_HUMAN`, exit 3**. Read the prompt on screen; the tool does not classify it.
+> **One-time setup:** migrated custom SQL can raise Desktop's native-query approval dialog. Switch off
+> Options > Global > Security > "Require user approval for new native database queries" once per
+> Desktop profile and it will not stop agent refreshes. If it still appears, it is a dialog: a human
+> stop (exit 3) that the agent never clicks.
 
 ## Read-only probe and canaries
 
@@ -335,7 +280,7 @@ Desktop **discards `cache.abf` when the model definition is newer than the cache
 > ([`powerbi-ai-readiness`](../powerbi-ai-readiness/SKILL.md#descriptions-cache-first-no-refresh)) is
 > the exception: it does not by itself require or trigger a refresh or save.
 
-For an operator, [one step](#one-step-open-refresh-save-close-863) does the reopen, refresh and save
+[One step](#one-step-open-refresh-save-close-863) does the reopen, refresh and save
 in one command. It opens a fresh Desktop on the current disk definition, so finish all edits first.
 
 `powerbi-desktop reload` does **not** reread edited TMDL: measured, it returned `{"success": true}`
@@ -352,7 +297,7 @@ byte-identical rewrite also invalidates it is **UNMEASURED**.
 > ⚠️ **Do NOT gate on `cache.abf` mtime >= newest definition-file mtime.** That cache 15 s newer than
 > its definition is exactly the false green it would pass. A refused timestamp gate after a
 > metadata-only description pass (`powerbi-ai-readiness`) never triggers an automatic refresh or save;
-> report it. When handoff evidence needs fresh data, an operator-directed refresh and save, then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
+> report it. When handoff evidence needs fresh data, refresh and save, then prove it with a cold reopen (`Stop-Process -Id <literal pid> -Force`, reopen,
 > `PREFLIGHT: DATA_OK` with no refresh). Compare behaviour, never timestamps.
 
 > **Hand-off rule:** leave the model **localized + refreshed**, and tell whoever commits to refresh

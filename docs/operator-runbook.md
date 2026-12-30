@@ -586,8 +586,8 @@ licensed identity suffices ✅ verified from the module's own comment.
 
 **Steps 1–6 never open Desktop** ✅ verified (`run_estate.py`: *"never opens Power BI Desktop"*).
 Prepare Desktop for the per-workbook agent phase and visual verification. Preflight checks
-installation; the privacy and native-query choices below require informed human decisions,
-not mandatory setting changes.
+installation; the privacy choice below requires an informed human decision, not a mandatory
+setting change.
 
 **a. Desktop and its bundled client: preflight checks both, and nothing needs pinning.** Open a model
 with `python scripts/open_desktop.py <pbip>`. It looks Desktop up live at every launch (a valid
@@ -605,19 +605,10 @@ the **real working artifact**, not an isolated probe, so there is no probe-based
 cross-source disclosure. Leave isolation on whenever the sources require it and have a human
 resolve the dialog without weakening that policy.
 
-**c. Native-query approval is a separate human choice.** Tableau custom SQL can produce a
-`Value.NativeQuery(...)` partition. Desktop may ask permission to execute it under the user's
-database credentials. **Options → Global → Security → "Require user approval for new native
-database queries"** controls this safeguard. Disabling it is not a toolkit prerequisite.
-Consider the risk before changing it, particularly on an analyst's laptop.
-
-Approval is keyed to the exact query text and is user- and machine-scoped; changed SQL or another
-recipient can require fresh approval. The prompt is Desktop-specific, not a Service/gateway/XMLA
-refresh prompt. Neither `EnableFolding` nor an alternative `Sql.Database(..., [Query=...])` removes
-the approval requirement. See [Microsoft's native-query guidance](https://learn.microsoft.com/en-us/power-query/native-database-query).
-Any setting change belongs to a human in the Desktop UI, never registry workarounds or automated
-prompt dismissal. Neither privacy isolation nor native-query approval must be disabled to use
-this toolkit; resulting dialogs remain human stops.
+**c. Native-query approval: one-time setup.** Migrated custom SQL can raise Desktop's native-query
+approval dialog. Switch off **Options → Global → Security → "Require user approval for new native
+database queries"** once per Desktop profile and it will not stop agent refreshes. If it still
+appears, it is a dialog: a human stop that the agent never clicks.
 
 Concurrent Desktop instances are **fine** — the Bridge addresses one by `--pid` natively. What is
 *not* fine is an unnamed lookup with several running: that is a coin flip, and it is a deliberate
@@ -678,15 +669,12 @@ Builders and validator wait for the complete current package-cohort
 The verified contract comes from `refresh_pbip_model.py`; re-read it before quoting a timeout. The
 [refresh skill](../.github/skills/pbip-model-refresh/SKILL.md) owns the procedure.
 
-Desktop UI Automation is the standard refresh route. Agents use the skill's qualified
-`--automatic-source-scope` procedure for Desktop's Refresh and guarded Save; never drop the flag
-or switch routes on refusal. The absolute backstop is **3600 s**, configurable with
+Desktop UI Automation is the standard refresh route. The absolute backstop is **3600 s**, configurable with
 `--refresh-absolute-timeout-seconds`. `REFRESH_STATUS` lines report phase, Process job count and
 dialog title; `REFRESH_SUMMARY` summarizes progress. Only the `REFRESH:` verdict decides.
 
-An operator can run the whole sequence in one command: `t2p refresh <pbip-or-folder>` opens a new
-Desktop, refreshes it, Saves and closes it (a skipped or failed close prints the PID and can leave that Desktop running), and streams the same progress. It passes no
-`--automatic-source-scope`, so agents keep the two-step route
+`t2p refresh <pbip-or-folder>` runs the whole sequence in one command: it opens a new
+Desktop, refreshes it, Saves and closes it (a skipped or failed close prints the PID and can leave that Desktop running), and streams the same progress
 ([refresh skill](../.github/skills/pbip-model-refresh/SKILL.md#one-step-open-refresh-save-close-863)).
 
 While a launch waits, `t2p desktop observe --pid <pid>` (`t2p refresh` prints the PID at once), or
