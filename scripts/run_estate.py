@@ -3767,7 +3767,7 @@ def build_parser() -> argparse.ArgumentParser:
         "the engine migrates datasources before workbooks and feeds the result through ds_catalog",
     )
     parser.add_argument("--output", type=Path, required=True, help="bundle output folder")
-    prov.add_lookup_argument(parser)
+    parser.add_argument("--tableau-live-lookup", dest="live_lookup", action="store_true", help=prov.LIVE_ACCESS)
     parser.add_argument(
         "--engine",
         type=Path,

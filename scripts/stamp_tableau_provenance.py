@@ -1865,11 +1865,6 @@ def _derived_only(record: dict[str, Any]) -> dict[str, Any]:
 LIVE_ACCESS = "Sign in, inventory site workbooks, fetch matched content and check published datasource authority."
 
 
-def add_lookup_argument(parser: argparse.ArgumentParser) -> None:
-    """Credentials alone never authorize a Tableau Server or Cloud request."""
-    parser.add_argument("--tableau-live-lookup", dest="live_lookup", action="store_true", help=LIVE_ACCESS)
-
-
 def announce_lookup(live_lookup: bool) -> None:
     """Describe authorization, not whether the configured site was reachable."""
     print("Tableau access: " + (LIVE_ACCESS if live_lookup else "not requested (local files only)."), flush=True)
@@ -1881,7 +1876,7 @@ def main() -> int:
     parser.add_argument("--input", required=True, type=Path, help=".twb/.twbx file, or a folder of them")
     parser.add_argument("--env", type=Path, default=Path(".env"), help="git-ignored KEY=VALUE credentials file")
     parser.add_argument("--out", type=Path, help="output JSON (default: source-provenance.json beside the input)")
-    add_lookup_argument(parser)
+    parser.add_argument("--tableau-live-lookup", dest="live_lookup", action="store_true", help=LIVE_ACCESS)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
