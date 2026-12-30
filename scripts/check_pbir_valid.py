@@ -187,6 +187,16 @@ def scan(root: Path, cli_path: str | None = None, report_free: bool = False) -> 
     }
 
 
+def warning_note(report: dict) -> str:
+    """Keep passing warnings visible in both the estate and the per-unit check."""
+    findings = report.get("findings", [])
+    warnings = sum(f.get("warnings", 0) for f in findings)
+    if not warnings:
+        return ""
+    codes = sorted({code for f in findings for code in f.get("warning_codes", [])})
+    return f" {warnings} non-blocking warning(s): {', '.join(codes)}."
+
+
 def render(report: dict) -> str:
     """Human-readable verdict, in the shape `render_empty_model` uses."""
     status = report.get("status")
@@ -195,12 +205,7 @@ def render(report: dict) -> str:
     scanned = report.get("reports_scanned", 0)
     if status == "OK":
         result = f"PBIR VALIDITY CHECK: OK - {scanned} report(s) pass first-party structural validation."
-        findings = report.get("findings", [])
-        warnings = sum(f.get("warnings", 0) for f in findings)
-        if warnings:
-            codes = sorted({code for f in findings for code in f.get("warning_codes", [])})
-            result += f" {warnings} non-blocking warning(s): {', '.join(codes)}."
-        return result
+        return result + warning_note(report)
     if status == "ERROR":
         lines = [
             f"PBIR VALIDITY CHECK: ERROR - the validator could not form an opinion on "

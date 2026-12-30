@@ -1873,6 +1873,14 @@ def test_unestablished_pbir_validation_propagates_through_the_real_adapter(tmp_p
     assert check["status"] == cu.STATUS_NOT_CHECKED
 
 
+def test_pbir_warning_stays_visible_on_a_passing_unit() -> None:
+    """The quiet checker passes its notices through the payload, not stdout."""
+    finding = {"warnings": 38, "warning_codes": ["PBIR_SLICER_HEADER_MAY_CLIP"]}
+    check = {"id": "pbir-valid", "status": cu.STATUS_PASS, "native_status": "OK", "native_exit": 0}
+    text = _render_one({**check, "payload": {"findings": [finding]}})
+    assert "pbir-valid: PASS" in text and "38 non-blocking warning(s): PBIR_SLICER_HEADER_MAY_CLIP" in text
+
+
 def test_pbir_defect_beside_a_schema_gap_reaches_the_operator_output(tmp_path: Path) -> None:
     """A real defect plus the schema gap both survive the checker, the adapter and the rendered findings."""
     data = {

@@ -95,6 +95,7 @@ def test_unusable_or_inconsistent_output_never_passes(monkeypatch: pytest.Monkey
     [
         (0, CLEAN, 0, "OK"),
         (1, CLEAN, 2, "TOOLING fault"),
+        (1, {**FAIL, "errorCount": 0}, 2, "TOOLING fault"),
         (1, '{"error":{"code":"REPORT_PATH_NOT_FOUND"}}', 2, "TOOLING fault"),
         (0, {**WARN, "diagnostics": {GAP: WARNING}}, 2, "schema validation was not established"),
         (1, {**FAIL, "diagnostics": {ROLE: ERROR}}, 1, ROLE),
