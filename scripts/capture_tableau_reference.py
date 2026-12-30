@@ -354,7 +354,7 @@ def _manual_capabilities(args: argparse.Namespace) -> list[str]:
 
 def _manual_records(
     reference_dir: Path, objects: list[oid.ObjectIdentity], args: argparse.Namespace, reserved: set[str]
-) -> dict[str, dict]:
+) -> tuple[dict[str, dict], set[str]]:
     """Keep unresolved images untyped. A kind assertion cannot choose between two page names."""
     scan = collect_manual(reference_dir, reserved)
     for path, reason in scan.rejected:
@@ -365,7 +365,7 @@ def _manual_records(
         assignments[img] = hits[0] if len(hits) == 1 else None
 
     records = {}
-    unmapped = []
+    unmapped = set()
     capabilities = _manual_capabilities(args)
     for img, obj in assignments.items():
         # Writing the exact source spelling can itself introduce a second prefix alias.
@@ -373,19 +373,38 @@ def _manual_records(
             kind = obj.kind
         else:
             kind = args.manual_object_type if not _matches(img.stem, objects, None) else None
-            unmapped.append(img.name)
+            unmapped.add(img.name)
         records[img.name] = _dashboard_record(
             obj.name if obj else img.stem,
             img,
             reference_dir,
             {"provider": "manual", "capabilities": capabilities, "view_type": kind},
         )
-    if unmapped:
-        log.warning("Which Tableau page does each of these files show? %s", ", ".join(unmapped))
-    return records
+    return records, unmapped
 
 
-def _merge_manual(previous: list[dict], current: dict[str, dict]) -> list[dict]:
+def _refresh_assignment(entry: dict, state: dict, record: dict, unmapped: set[str]) -> tuple[dict, dict]:
+    """A filename must not silently supersede a prior explicit page assignment."""
+    image = state["image"]
+    fresh = record["states"][0]
+    if entry["name"] not in (Path(image).stem, record["name"]):
+        if fresh["sha256"] != state["sha256"]:
+            raise ValueError(f"{image} changed. Which Tableau page does it show? Confirm the mapping before updating.")
+        unmapped.discard(image)
+        return entry, state
+    if fresh["sha256"] != state["sha256"]:
+        return record, fresh
+    if reference_candidate(entry, state).kind != reference_candidate(record, fresh).kind:
+        if "object_type" in entry or "view_type" in entry or "object_type" in state:
+            raise ValueError(f"Cannot change the existing assignment of {image} automatically.")
+        state = {**state}
+        state.pop("view_type", None)
+        if "view_type" in fresh:
+            state["view_type"] = fresh["view_type"]
+    return {**entry, "name": record["name"]}, state
+
+
+def _merge_manual(previous: list[dict], current: dict[str, dict], unmapped: set[str]) -> list[dict]:
     """Replace only loose manual files managed by this scan, not a provider's other states."""
     result = []
     seen = set()
@@ -405,25 +424,14 @@ def _merge_manual(previous: list[dict], current: dict[str, dict]) -> list[dict]:
             if not record:
                 log.warning("No usable screenshot at %s; removing its stale reference.", image)
                 continue
-            fresh = record["states"][0]
-            if fresh["sha256"] != state["sha256"]:
-                result.append(record)
-                continue
-            if entry["name"] not in (Path(image).stem, record["name"]):
-                # A pre-existing explicit mapping is stronger than a filename guess.
-                kept.append(state)
-                continue
-            if reference_candidate(entry, state).kind != reference_candidate(record, fresh).kind:
-                if "object_type" in entry or "view_type" in entry or "object_type" in state:
-                    raise ValueError(f"Cannot change the existing assignment of {image} automatically.")
-                state = {key: value for key, value in state.items() if key != "view_type"}
-                state.update({key: value for key, value in fresh.items() if key == "view_type"})
-            if len(entry["states"]) == 1:
-                entry = {**entry, "name": record["name"]}
-            kept.append(state)
+            refreshed, updated = _refresh_assignment(entry, state, record, unmapped)
+            if refreshed != entry:
+                result.append({**refreshed, "states": [updated]})
+            else:
+                kept.append(updated)
         if kept:
             result.append({**entry, "states": kept})
-    return result + list(current.values())
+    return result
 
 
 def _run_providers(args: argparse.Namespace, reference_dir: Path, workbook: Path | None, slug_dir: Path) -> list[dict]:
@@ -459,7 +467,31 @@ def _capture_requested_server(slug_dir: Path) -> tuple[int, list[dict] | None]:
     return 0, server_records
 
 
-def _capture(args: argparse.Namespace, slug_dir: Path, workbook: Path | None) -> bool:
+def _bundle_unit(bundle: Path, workbook: Path, reference: Path) -> dict | None:
+    report = readiness.scan(bundle, explicit_source=workbook, reference_dir=reference)
+    if report["package_readiness"] or report["units_scanned"] != 1:
+        log.warning("Cannot identify one workbook report. Check the selected conversion bundle.")
+        return None
+    unit = report["units"][0]
+    if not unit["pages"] or unit["source"] != str(workbook):
+        log.warning("Cannot establish visible pages: %s", unit["detail"])
+        return None
+    return unit
+
+
+def _skip_covered(current: dict[str, dict], unit: dict) -> None:
+    covered = {
+        (page["source_type"], page["source_object"])
+        for page in unit["pages"]
+        if page["readiness"] == readiness.READY and page["evidence"] == "present"
+    }
+    for image, entry in list(current.items()):
+        if (reference_candidate(entry, entry["states"][0]).kind, entry["name"]) in covered:
+            log.info("Not adding %s: %s already has a reference.", image, entry["name"])
+            del current[image]
+
+
+def _capture(args: argparse.Namespace, slug_dir: Path, workbook: Path | None) -> tuple[bool, bool]:
     """Refresh manual screenshots without rebuilding or rebinding earlier evidence."""
     reference = slug_dir / "reference"
     path = reference / "manifest.json"
@@ -476,24 +508,25 @@ def _capture(args: argparse.Namespace, slug_dir: Path, workbook: Path | None) ->
         raise ValueError("Cannot establish the workbook for the existing provider records.")
     if existing and args.manual_validation_grade:
         raise ValueError("An existing manifest cannot be promoted. An explicit standalone rebuild requires --force.")
-    current = _manual_records(reference, _identities(slug_dir, workbook), args, reserved)
-    records = _merge_manual(previous, current)
+    current, unmapped = _manual_records(reference, _identities(slug_dir, workbook), args, reserved)
+    records = _merge_manual(previous, current, unmapped)
+    if unmapped:
+        log.warning("Which Tableau page does each of these files show? %s", ", ".join(sorted(unmapped)))
+    if current and args.bundle and workbook and not args.force:
+        if unit := _bundle_unit(args.bundle, workbook, reference):
+            _skip_covered(current, unit)
+    records.extend(current.values())
     if not existing and (not args.bundle or args.public_url):
         records.extend(_run_providers(args, reference, workbook, slug_dir))
     if records != previous or (not existing and args.structural_only):
         write_json(path, {**manifest, "dashboards": records}, atomic=True)
-    return bool(records)
+    return bool(records), bool(unmapped)
 
 
 def _request_screenshots(bundle: Path, workbook: Path, reference: Path) -> bool:
     """Only readiness can establish coverage; only emitted pages establish visibility."""
-    report = readiness.scan(bundle, explicit_source=workbook, reference_dir=reference)
-    if report["package_readiness"] or report["units_scanned"] != 1:
-        log.warning("Cannot identify one workbook report. Check the selected conversion bundle.")
-        return False
-    unit = report["units"][0]
-    if not unit["pages"] or unit["source"] != str(workbook):
-        log.warning("Cannot establish visible pages: %s", unit["detail"])
+    unit = _bundle_unit(bundle, workbook, reference)
+    if not unit:
         return False
     visibility, problems = readiness.page_map(Path(unit["report"]))
     if problems:
@@ -510,9 +543,9 @@ def _request_screenshots(bundle: Path, workbook: Path, reference: Path) -> bool:
             reference,
             "\n".join(f'{i}. "{name}"' for i, name in enumerate(missing, 1)),
         )
-    if report["pages_unverifiable"] or report["pages_blind"] > len(missing):
+    if sum(page["readiness"] != readiness.READY for page in unit["pages"]) > len(missing):
         log.warning("Reference readiness also reports hidden, unverified or unconverted pages.")
-    return report["status"] == readiness.STATUS_READY
+    return unit["status"] == readiness.STATUS_READY
 
 
 def resolve_and_capture(args: argparse.Namespace) -> int:
@@ -544,10 +577,10 @@ def resolve_and_capture(args: argparse.Namespace) -> int:
         )
         return 0
 
-    captured = _capture(args, slug_dir, workbook)
+    captured, needs_mapping = _capture(args, slug_dir, workbook)
     if args.bundle and workbook:
         reference_dir.mkdir(exist_ok=True)
-        if _request_screenshots(args.bundle, workbook, reference_dir):
+        if not needs_mapping and _request_screenshots(args.bundle, workbook, reference_dir):
             return 0
     elif not args.structural_only:
         log.info("To identify missing visible pages, provide the source workbook and its conversion --bundle.")
