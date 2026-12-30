@@ -19,6 +19,7 @@ If recovery is allowed, retry the **exact originating command and arguments**; t
 call retains `-Update -CheckUpstream`. Do not run policy diagnostics first.
 
 Nonzero preflight blocks agent/Desktop work; use its repair hints.
+Use the prepared `.\.venv\Scripts\t2p.exe` and `.\.venv\Scripts\python.exe` in each new shell.
 Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 Setup details live in [runbook §1.1](../docs/operator-runbook.md#11-tooling).
 

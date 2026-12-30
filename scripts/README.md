@@ -1361,7 +1361,9 @@ t2p desktop observe {--pid <pid> [--process-start <token>] | <pbip-or-folder>} [
 t2p desktop collect {--pid <pid> --process-start <token> | <pbip-or-folder>} --out <private-file>
 ```
 
-`uv sync --all-extras --no-editable` is the operator setup in the selected checkout. No-sync alone
+Session preflight (`-Update`) runs `uv sync --all-extras --no-editable` for the selected checkout,
+keeping extra packages (`--inexact`) and requesting a project reinstall for a missing or stale launcher. It verifies
+the installed checkout and `.\.venv\Scripts\t2p.exe` before continuing. No-sync alone
 does not select an environment from another project, and default uv sync/run can restore editable
 mode. The directory being installed is the toolkit checkout, not Tableau inputs or migration outputs.
 For an already selected environment, regular local-directory compatibility forms are:
@@ -1374,7 +1376,7 @@ uv pip install --python '<absolute-selected-python>' '<absolute-toolkit>'
 & '<absolute-selected-python>' -B -m t2p --help
 ```
 
-No pip bootstrapper or external-tool installer is added. Normal Python resolution installs the
+Only session preflight can use user pip to bootstrap a missing `uv`. Normal Python resolution installs the
 declared dependencies/requested extras; [runbook tooling](../docs/operator-runbook.md#11-tooling)
 owns Desktop, Copilot, plugins, MCP servers, Node and native drivers.
 Required qualification covers canonical regular uv-sync and ordinary pip on plain/spaced **and**

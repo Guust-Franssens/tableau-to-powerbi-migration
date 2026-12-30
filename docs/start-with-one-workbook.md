@@ -6,20 +6,9 @@ same chat. No "continue" message is needed. For live projects, see the [runbook]
 
 ## Start once
 
-The agent runs the [session preflight](../AGENTS.md#session-start-do-this-first-before-any-other-work)
-first. In a fresh worktree or to repair missing Python dependencies, run this once from the
-toolkit root. If repairing a failed session preflight, repeat it with the original flags and
-this environment. Never proceed past a failed check or reinstall during a migration.
-
-```powershell
-$env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location) '.venv'
-uv sync --all-extras --no-editable --inexact
-if ($LASTEXITCODE -ne 0) { throw 'Toolkit setup failed' }
-$env:Path = "$(Join-Path (Get-Location) '.venv\Scripts');$env:Path"
-```
-
-Use this checkout's `.venv\Scripts` for each command, including in a new shell. Default `uv run`
-can switch the launcher back to an editable install. For **manual setup only**, run:
+The agent's [session preflight](../AGENTS.md#session-start-do-this-first-before-any-other-work)
+prepares and checks this checkout's `.venv`. Do not run setup again. For **manual setup only**,
+run this from the toolkit root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 -Update
@@ -28,7 +17,8 @@ powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 -Update
 **Only after an actual unsigned/ExecutionPolicy startup refusal**, follow
 [preflight cannot start](operator-runbook.md#preflight-cannot-start).
 If allowed, retry the **exact originating command and arguments**, retaining `-Update`.
-Stop on nonzero. The start command runs plain tooling preflight, without updates.
+Stop on nonzero. Preflight does not change your shell's PATH. In each new shell use the local
+launcher below and `.\.venv\Scripts\python.exe` for `python`. Start runs plain preflight without updates.
 
 ```powershell
 .\.venv\Scripts\t2p.exe start --file 'C:\inputs\Sales.twbx' --session-id '<real-session-UUID>'
@@ -38,7 +28,7 @@ Use one file, not `--project` or `--env`. Leave the original unchanged. Use `--r
 for a requested external output root; verify in-repo outputs with `git check-ignore -v -- <path>`.
 Keep the printed run and all evidence private. **Exit 0 means conversion only.**
 If setup failed before allocation, repair it and retry the same request. After allocation,
-inspect `t2p status --run <absolute-run>` first. Continue verified, in-scope steps without asking.
+inspect `.\.venv\Scripts\t2p.exe status --run <absolute-run>` first. Continue verified, in-scope steps without asking.
 Never guess whether conversion ran, replay a partial bundle or bypass a failed gate.
 
 ## Supply only missing screenshots

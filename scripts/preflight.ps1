@@ -21,7 +21,8 @@
   absent.
 
 .PARAMETER Update
-  Session-start only. Upgrades the npm bridge CLIs, but ONLY when they are below the correctness
+  Session-start only. Syncs this checkout's .venv with uv (bootstraps missing uv with user pip)
+  and verifies the installed t2p launcher. Upgrades npm bridge CLIs ONLY below the correctness
   FLOOR (see $cliFloor) -- a floor check, not a blind `@latest`. Being above the floor is fine and is
   left alone; being above the recorded known-good matrix raises a WARN instead, because that is when
   the version-specific Gotchas in .github/agents/ need re-verification.
@@ -131,6 +132,68 @@ function Add-Cli([string]$Cmd, [string]$Tier, [string]$Hint, [string]$DoctorId =
         -DoctorId $DoctorId -DoctorReason 'command_missing' -DoctorRemedy $DoctorRemedy
 }
 
+function Initialize-ToolkitPython {
+    $ErrorActionPreference = 'Stop'
+    $env:UV_PROJECT_ENVIRONMENT = Join-Path $repoRoot '.venv'
+    $existing = Get-Item -LiteralPath $env:UV_PROJECT_ENVIRONMENT -Force -ErrorAction SilentlyContinue
+    if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The checkout .venv is redirected. Use a local directory in this checkout.'
+    }
+    $bin = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts'
+    $runner = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $prefix = @()
+    if (-not $runner) {
+        # A user pip install need not put Scripts on PATH, even in the next shell.
+        foreach ($name in 'py.exe', 'python.exe') {
+            $runner = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $runner) { continue }
+            $prefix = @()
+            if ($name -eq 'py.exe') { $prefix = @('-3') }
+            & $runner @prefix -I -c 'import sys; sys.exit(sys.version_info < (3,11) or sys.prefix != sys.base_prefix)'
+            if ($LASTEXITCODE -eq 0) { break }
+            $runner = $null
+        }
+        if (-not $runner) { throw 'Install uv or Python 3.11+ with pip outside a virtual environment.' }
+        $prefix += @('-E', '-P')
+        & $runner @prefix -c 'import importlib.util,sys; sys.exit(10 if importlib.util.find_spec(''uv'') is None else 0)'
+        if ($LASTEXITCODE -eq 10) {
+            & $runner @prefix -m pip install --user --no-input uv
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install uv. Check user pip access or install uv separately.' }
+        }
+        elseif ($LASTEXITCODE -ne 0) { throw 'Cannot check for the uv module. Check the system Python installation.' }
+        $prefix += @('-m', 'uv')
+    }
+
+    # uv's local wheel cache need not notice a change to scripts/t2p.py alone.
+    $refresh = @()
+    $facade = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Lib\site-packages\t2p.py'
+    if (-not (Test-Path -LiteralPath (Join-Path $bin 't2p.exe') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $facade -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $facade).Hash -ne (Get-FileHash -LiteralPath (Join-Path $repoRoot 'scripts\t2p.py')).Hash) {
+        $refresh = @('--reinstall-package', 'tableau-to-pbi-migration')
+    }
+    & $runner @prefix sync --project $repoRoot --all-extras --no-editable --inexact @refresh
+    if ($LASTEXITCODE -ne 0) { throw 'uv sync failed. Check package access and close processes using this .venv.' }
+
+    # --help alone exits before the CLI checks its installed checkout.
+    $probe = 'import os,sys,t2p; root,reason,code=t2p._installed_root(); sys.exit(code or not os.path.samefile(root,sys.argv[1]))'
+    & (Join-Path $bin 'python.exe') -I -B -c $probe $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw 'The installed t2p is not bound to this checkout. Check its .venv.' }
+    & (Join-Path $bin 't2p.exe') start --help > $null
+    if ($LASTEXITCODE -ne 0) { throw 'The local t2p launcher failed. Check its .venv.' }
+    $env:Path = "$bin;$env:Path"
+}
+
+if ($DoctorDiagnostics) { $Update = $false }
+if ($Update) {
+    Write-Host 'Preparing the checkout environment and checking .venv\Scripts\t2p.exe ...'
+    try { Initialize-ToolkitPython }
+    catch {
+        Write-Host "TOOLKIT SETUP FAILED: $($_.Exception.Message) Rerun session preflight after repair."
+        exit 1
+    }
+}
+
 # --- Python (the bootstrap-critical one this whole file exists to check without needing Python) ---
 $py = Get-Command python -ErrorAction SilentlyContinue
 if ($py) {
@@ -144,13 +207,13 @@ if ($py) {
         'Install Python 3.11+ (pyproject requires >=3.11); ensure it precedes the Store alias on PATH.' `
         -DoctorId 'python_runtime' -DoctorReason 'runtime_unavailable_or_old' -DoctorRemedy 'install_python'
     foreach ($m in @(
-            @('lxml', 'critical', 'uv sync - the deterministic parser imports lxml.etree.'),
-            @('jsonschema', 'critical', 'uv add jsonschema (validates migration-spec.json against the schema).'),
-            @('tableauhyperapi', 'optional', 'uv sync --extra extract (materializes .hyper extracts to CSV).'),
-            @('playwright', 'optional', 'uv add playwright (harvester + validator screenshots).'),
-            @('PIL', 'optional', 'uv add pillow (showcase gallery composition).'))) {
+            @('lxml', 'critical', 'the deterministic parser'),
+            @('jsonschema', 'critical', 'migration-spec.json validation'),
+            @('tableauhyperapi', 'optional', 'extract materialization'),
+            @('playwright', 'optional', 'screenshots'),
+            @('PIL', 'optional', 'showcase gallery composition'))) {
         & python -c "import $($m[0])" 2>$null
-        Add-Check "python: $($m[0])" $m[1] ($LASTEXITCODE -eq 0) $(if ($LASTEXITCODE -eq 0) { 'importable' } else { 'not importable' }) $m[2] `
+        Add-Check "python: $($m[0])" $m[1] ($LASTEXITCODE -eq 0) $(if ($LASTEXITCODE -eq 0) { 'importable' } else { 'not importable' }) "Use the checkout's .venv for $($m[2]); repair with -Update at session start." `
             -DoctorId "python_$($m[0])" -DoctorReason 'import_failed' -DoctorRemedy 'sync_python_dependencies'
     }
 }
@@ -741,7 +804,7 @@ Add-Check 'ADOMD client (bundled with Desktop)' 'critical' $adomdOk $adomdDetail
     'For missing pythonnet, run uv sync --all-extras --no-editable and use the toolkit .venv. Otherwise install or repair Power BI Desktop. Then re-run.' `
     -DoctorId 'adomd_client' -DoctorReason $adomdReason -DoctorRemedy 'restore_adomd'
 
-Add-Cli 'uv' 'optional' 'Install uv for env/dependency management (uv venv && uv sync).'
+Add-Cli 'uv' 'optional' 'Session-start -Update can also run uv as a Python module without a PATH entry.'
 Add-Cli 'az' 'optional' 'Azure CLI - only for Fabric REST / token-based operations.'
 
 # --- Fabric token TENANT: a token that mints successfully can still be for the WRONG tenant (#124) --

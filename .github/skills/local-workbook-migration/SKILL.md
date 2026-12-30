@@ -8,8 +8,8 @@ description: Use this skill whenever the user asks to migrate one attached or na
 Follow the [dispatcher contract](../../../AGENTS.md) and [one-workbook steps](../../../docs/start-with-one-workbook.md).
 The toolkit calls the installed engine. Do not also start its standalone skill or allocate a second run.
 
-1. **New request:** the file plus migration intent is enough. Prepare the checkout and start locally
-   without asking for confirmation, Tableau credentials or a Fabric destination.
+1. **New request:** after session preflight succeeds, run `.\.venv\Scripts\t2p.exe start --file`
+   with the workbook and session ID. No bare `t2p`, extra sync, confirmation or Tableau login.
 2. **Existing request:** a screenshot reply is input, not a new migration. Ingest it in the retained
    run. If pages are missing, list only those pages together and ask for full-page PNGs in chat.
    A yes/no form cannot receive files.
