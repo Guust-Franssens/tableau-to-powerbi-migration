@@ -587,6 +587,27 @@ def test_workspace_withholds_private_project_labels_without_losing_links(tmp_pat
     assert not any(label in json.dumps(status) for label in labels)
 
 
+def test_workspace_withholds_the_same_project_label_across_all_references(tmp_path: Path) -> None:
+    root = _planning_run(tmp_path) / "assessment"
+    label = "analyst@example.invalid"
+    assessment = json.loads((root / "assessment.json").read_bytes())
+    assessment["workbooks"][0]["project"] = label
+    _write_json(root / "assessment.json", assessment)
+    survey = json.loads((root / "estate_survey.json").read_bytes())
+    survey["workbooks"][0]["published_dependencies"][1]["candidates"][0]["project"] = label
+    _write_json(root / "estate_survey.json", survey)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE project SET name=?", (label,))
+        connection.execute("UPDATE workbook SET project=?", (label,))
+    result, code = rs.build_status(root.parent, workspace=True)
+    assert code == 0 and label not in json.dumps(result)
+    plan = result["planning"]
+    assert plan["project_tree"] == [{"luid": "p1", "name": None, "parent_luid": None}]
+    assert plan["locked_projects"] == [None]
+    assert plan["workbooks"][0]["project"] is None and plan["workbooks"][0]["project_luid"] == "p1"
+    assert plan["ambiguous_references"][0]["candidates"] == [{"luid": "ds-2", "project": None}]
+
+
 def test_workspace_project_and_site_identity_are_independent_of_process_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -607,12 +628,18 @@ def test_workspace_project_and_site_identity_are_independent_of_process_secrets(
         "UPDATE datasource SET project_luid=x'ff'",
         "UPDATE project SET parent_luid=x'ff'",
         "UPDATE datasource SET project_luid='https://bi.example'",
+        "UPDATE workbook SET project_luid='https://bi.example'",
         "UPDATE project SET parent_luid='analyst@example.invalid'",
         "UPDATE project SET luid='private.env'",
     ],
 )
 def test_workspace_link_validation_does_not_change_ordinary_status(tmp_path: Path, mutation: str) -> None:
     run = _planning_run(tmp_path)
+    # Historical JSON can omit the link, so only SQLite can establish it.
+    path = run / "assessment" / "assessment.json"
+    assessment = json.loads(path.read_bytes())
+    assessment["workbooks"][0].pop("project_luid")
+    _write_json(path, assessment)
     before, code = rs.build_status(run)
     assert code == 0
     with sqlite3.connect(run / "assessment" / "estate.db") as connection:
@@ -708,6 +735,36 @@ def test_workspace_keeps_same_name_lineage_candidates_out_of_confirmed_edges(tmp
     ]
     assert plan["unresolved"] == 1
     assert [source["consumers"] for source in plan["datasources"]] == [["workbook-1"], []]
+
+
+@pytest.mark.parametrize("failed,views", [(False, 0), (True, 0), (True, 1)])
+def test_workspace_distinguishes_failed_views_from_measured_zero(tmp_path: Path, failed: bool, views: int) -> None:
+    root = _planning_run(tmp_path) / "assessment"
+    assessment = json.loads((root / "assessment.json").read_bytes())
+    share = float(views)
+    assessment["workbooks"][0].update(views_lifetime=views, view_count=views, cumulative_share=share)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute(
+            "UPDATE workbook SET views_lifetime=?, view_count=?, cumulative_share=?", (views, views, share)
+        )
+        if failed:
+            for record in (assessment, assessment["summary"]):
+                record.update(degraded=True, degraded_primary=True)
+            assessment["listing_errors"] = [{"listing": "views", "severity": "primary", "status": 503}]
+            connection.execute("UPDATE assessment_run SET degraded=1, degraded_primary=1, listing_errors=1")
+            connection.execute("INSERT INTO listing_error (listing, severity, status) VALUES ('views', 'primary', 503)")
+    _write_json(root / "assessment.json", assessment)
+    result, code = rs.build_status(root.parent, workspace=True)
+    assert code == int(failed)
+    plan = result["planning"]
+    book = plan["workbooks"][0]
+    assert book["views_lifetime"] == (None if failed else 0)
+    assert book["rank"] == (None if failed else 1)
+    assert book["cumulative_share"] == (None if failed else 0.0)
+    assert plan["published_views"] == (None if failed else 0)
+    assert plan["sparse"] is (None if failed else True)
+    assert plan["coverage"] == {"80": None, "99": None}
+    assert assessment_report.main(["--run", str(root)]) == 0
 
 
 def test_degraded_datasource_listing_retains_unresolved_inventory(tmp_path: Path) -> None:

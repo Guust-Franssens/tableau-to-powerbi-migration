@@ -744,9 +744,9 @@ def _project_link(value: Any) -> str | None:
     return value
 
 
-def _project_label(name: str) -> str | None:
+def _project_label(name: str | None) -> str | None:
     """Withhold account, host, path and credential-shaped labels without losing the project."""
-    if not re.fullmatch(r"[\w &'+(),-]+", name) or _CREDENTIAL_SHAPE_RE.search(name):
+    if name is None or not re.fullmatch(r"[\w &'+(),-]+", name) or _CREDENTIAL_SHAPE_RE.search(name):
         return None
     return name
 
@@ -758,6 +758,19 @@ def _workspace_planning(evidence: dict[str, Any]) -> dict[str, Any]:
         raise EvidenceError("assessment_unrecognized")
     db = evidence["database"]
     plan = _planning(evidence)
+    # The producer scores an unavailable views listing as an empty list, not a measured zero.
+    views_failed = any(row["listing"] == "views" and row["severity"] == "primary" for row in db["listing_errors"])
+    if views_failed:
+        plan.update(published_views=None, sparse=None, coverage=dict.fromkeys(plan["coverage"]))
+    for book in plan["workbooks"]:
+        book["project"] = _project_label(book["project"])
+        book["project_luid"] = _project_link(book["project_luid"])
+        if views_failed:
+            book.update(views_lifetime=None, rank=None, cumulative_share=None)
+    plan["locked_projects"] = [_project_label(name) for name in plan["locked_projects"]]
+    for reference in plan["ambiguous_references"]:
+        for candidate in reference["candidates"]:
+            candidate["project"] = _project_label(candidate["project"])
     # Preserve the observed links even when a listing is incomplete. Names are not identities.
     plan["project_tree"] = [
         {
