@@ -586,8 +586,7 @@ licensed identity suffices ✅ verified from the module's own comment.
 
 **Steps 1–6 never open Desktop** ✅ verified (`run_estate.py`: *"never opens Power BI Desktop"*).
 Prepare Desktop for the per-workbook agent phase and visual verification. Preflight checks
-installation and switches off native-query approval (c); the privacy choice below requires an
-informed human decision, not a mandatory setting change.
+installation and sets the two Desktop options below, saying so when it changes one.
 
 **a. Desktop and its bundled client: preflight checks both, and nothing needs pinning.** Open a model
 with `python scripts/open_desktop.py <pbip>`. It looks Desktop up live at every launch (a valid
@@ -595,20 +594,16 @@ with `python scripts/open_desktop.py <pbip>`. It looks Desktop up live at every 
 bridge and fits the frame; `--check` starts nothing and prints which exe it would use. Leave
 `PBI_DESKTOP_PATH` unset unless you need a specific install. A Desktop auto-update needs no re-pin.
 
-**b. Privacy isolation is a human choice.** Desktop's **Options → Global → Privacy** includes
-**"Always ignore Privacy Level settings"**. Preflight cannot inspect this setting, and agents must
-not disable it automatically. Keeping isolation on can raise a multi-source security dialog
-*before the model loads*; that is a human stop, not permission to bypass the dialog.
+**b. Privacy levels: preflight sets "Always ignore Privacy Level settings".** Otherwise a
+multi-source model stops on a privacy dialog *before it loads*. The option applies to all your
+Desktop files, and Microsoft warns that ignoring privacy levels
+[could expose sensitive or confidential data](https://learn.microsoft.com/en-us/power-query/privacy-levels);
+change it back under **Options → Global → Privacy**. If preflight cannot set it, it warns. A privacy
+dialog that still appears is a human stop.
 
-Ignoring privacy levels lets Power Query combine sources without isolating them. Refresh executes
-the **real working artifact**, not an isolated probe, so there is no probe-based protection against
-cross-source disclosure. Leave isolation on whenever the sources require it and have a human
-resolve the dialog without weakening that policy.
-
-**c. Native-query approval: preflight switches it off.** Preflight turns off Desktop's approval prompt
-for native database queries and says so, so migrated custom SQL does not stop agent refreshes; if it
-cannot, it warns and you switch it off once. If the dialog still appears, it is a human stop that the
-agent never clicks.
+**c. Native-query approval: preflight switches it off,** so migrated custom SQL does not stop agent
+refreshes; if it cannot, it warns and you switch it off once. If the dialog still appears, it is a
+human stop that the agent never clicks.
 
 Concurrent Desktop instances are **fine** — the Bridge addresses one by `--pid` natively. What is
 *not* fine is an unnamed lookup with several running: that is a coin flip, and it is a deliberate

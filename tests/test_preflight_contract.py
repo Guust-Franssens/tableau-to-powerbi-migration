@@ -913,52 +913,59 @@ def test_the_desktop_pin_is_never_a_blocker() -> None:
 
 
 @pytest.mark.skipif(_PS is None, reason="no PowerShell on PATH")
-def test_native_query_approval_is_switched_off_only_when_one_entry_is_found(tmp_path: Path) -> None:
-    """Only the one approval value changes; anything unexpected leaves the file alone and warns."""
-    entry = '<Entry Type="DisableNativeDbQueries" Value="{}" />'
-    settings = '\ufeff<?xml version="1.0" encoding="utf-8"?><UISettingsConfig><Entries>{}</Entries></UISettingsConfig>'
+def test_desktop_options_are_set_only_where_exactly_one_known_entry_is_found(tmp_path: Path) -> None:
+    """Each known value moves to its target; anything unexpected leaves that entry alone and warns."""
+    nq, pl = "DisableNativeDbQueries", "GlobalPrivacyLevel"
+    wanted = "[ordered]@{ DisableNativeDbQueries = 'l1', 'l0'; GlobalPrivacyLevel = 'l0', 'l1', 'l2' }"
+
+    def settings(*entries: tuple[str, str] | str) -> bytes:
+        body = "".join(e if isinstance(e, str) else f'<Entry Type="{e[0]}" Value="{e[1]}" />' for e in entries)
+        return f'\ufeff<?xml version="1.0"?><UISettingsConfig><Entries>{body}</Entries></UISettingsConfig>'.encode()
+
     others = {"[Content_Types].xml": b"<Types/>", "Credentials/Credentials.bin": bytes(range(256)) * 9}
-    cases = {
-        "off": entry.format("l1"),
-        "on": entry.format("l0"),
-        "no-entry": "",
-        "duplicate": entry.format("l0") * 2,
-        "other-shape": entry.format("l0") + '<Entry Value="l0" Type="DisableNativeDbQueries" />',
-        "no-settings": None,
+    reversed_nq = f'<Entry Value="l0" Type="{nq}" />'
+    cases = {  # name: (entries, outcome per type, entries after; None = file unchanged)
+        "kept": ([(nq, "l1"), (pl, "l0")], ["kept", "kept"], None),
+        "both": ([(nq, "l0"), (pl, "l2")], ["set", "set"], [(nq, "l1"), (pl, "l0")]),
+        "privacy-missing": ([(nq, "l0")], ["set", None], [(nq, "l1")]),
+        "duplicate": ([(nq, "l0"), (nq, "l0"), (pl, "l1")], [None, "set"], [(nq, "l0"), (nq, "l0"), (pl, "l0")]),
+        "other-shape": ([(nq, "l0"), reversed_nq, (pl, "l0")], [None, "kept"], None),
+        "unknown": ([(nq, "l1"), (pl, "l7")], ["kept", None], None),
+        "no-settings": (None, [None, None], None),
     }
-    for name, body in cases.items():
+    for name, (entries, _, _) in cases.items():
         with zipfile.ZipFile(tmp_path / name, "w") as archive:
-            if body is not None:
-                archive.writestr("UserInterface/Settings.xml", settings.format(body).encode())
+            if entries is not None:
+                archive.writestr("UserInterface/Settings.xml", settings(*entries))
             for other, data in others.items():
                 archive.writestr(other, data)
     (tmp_path / "broken").write_bytes(b"not a zip")
     names = [*cases, "broken", "absent"]
     before = {name: (tmp_path / name).read_bytes() for name in names if (tmp_path / name).exists()}
     actual = _ps_json(
-        "Read-ZipEntries,Set-NativeQueryApprovalOff",
+        "Read-ZipEntries,Set-DesktopSettings",
         "$ErrorActionPreference = 'SilentlyContinue'\n"
-        "$out = @($inputData | ForEach-Object { Set-NativeQueryApprovalOff $_ })\n"
+        f"$out = @($inputData | ForEach-Object {{ Set-DesktopSettings $_ ({wanted}) }})\n"
         "Emit (ConvertTo-Json -Compress -InputObject $out)\n",
         [str(tmp_path / name) for name in names],
     )
 
-    assert actual == ["off", "switched", None, None, None, None, None, None]
-    with zipfile.ZipFile(tmp_path / "on") as archive:
-        assert archive.namelist() == ["UserInterface/Settings.xml", *others]
-        assert archive.read("UserInterface/Settings.xml") == settings.format(entry.format("l1")).encode()
-        assert {other: archive.read(other) for other in others} == others
-    assert {name: (tmp_path / name).read_bytes() for name in before if name != "on"} == {
-        name: data for name, data in before.items() if name != "on"
-    }
+    assert [[row[nq], row[pl]] for row in actual] == [outcome for _, outcome, _ in cases.values()] + [[None, None]] * 2
+    for name, (_, _, after) in cases.items():
+        if after is None:
+            assert (tmp_path / name).read_bytes() == before[name], name
+            continue
+        with zipfile.ZipFile(tmp_path / name) as archive:
+            assert archive.namelist() == ["UserInterface/Settings.xml", *others]
+            assert archive.read("UserInterface/Settings.xml") == settings(*after), name
+            assert {other: archive.read(other) for other in others} == others
+    assert (tmp_path / "broken").read_bytes() == before["broken"]
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(before)
     source = _preflight_source()
-    store = "Set-NativeQueryApprovalOff (Join-Path $HOME 'Microsoft\\Power BI Desktop Store App\\User.zip')"
-    assert f"if (-not $DoctorDiagnostics) {{\n    $nativeQuery = {store}\n" in source
-    assert "if ($nativeQuery -eq 'switched') {\n        Add-Check 'Native-query approval' 'recommended' $true" in source
-    assert (
-        "} elseif ($nativeQuery -ne 'off') {\n        Add-Check 'Native-query approval' 'recommended' $false" in source
-    )
+    store = "Set-DesktopSettings (Join-Path $HOME 'Microsoft\\Power BI Desktop Store App\\User.zip')"
+    assert f"if (-not $DoctorDiagnostics) {{\n    $desktopOptions = {store} `\n        ({wanted})\n" in source
+    assert "if ($desktopOptions[$row[0]] -eq 'set') { Add-Check $row[1] 'recommended' $true $row[2] }" in source
+    assert "elseif ($desktopOptions[$row[0]] -ne 'kept') { Add-Check $row[1] 'recommended' $false" in source
 
 
 @pytest.mark.skipif(
@@ -2008,9 +2015,10 @@ def test_doctor_actual_windows_child(tmp_path: Path, mode: str, ids: set) -> Non
     assert direct.returncode == child.returncode
     assert direct.stdout.count("[MISS]") == detail["critical_missing"]
     assert direct.stdout.startswith("Copilot home: ") and "== CRITICAL ==" in direct.stdout
-    # Direct mode adds one WARN that doctor mode skips: the synthetic profile has no Store User.zip.
-    assert "[WARN] Native-query approval" in direct.stdout and "Native-query" not in child.stdout
-    assert re.search(rf"\b{detail['recommended_warnings'] + 1} recommended warning\(s\)", direct.stdout)
+    # Direct mode adds two WARNs that doctor mode skips: the synthetic profile has no Store User.zip.
+    assert "[WARN] Native-query approval" in direct.stdout and "[WARN] Privacy levels" in direct.stdout
+    assert "Native-query" not in child.stdout and "Privacy levels" not in child.stdout
+    assert re.search(rf"\b{detail['recommended_warnings'] + 2} recommended warning\(s\)", direct.stdout)
     assert [call[0] for call in direct_calls] == [call[0] for call in calls], "plain checks run once in both modes"
 
 

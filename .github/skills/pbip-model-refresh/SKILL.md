@@ -222,9 +222,9 @@ Desktop diagnosis is `t2p desktop observe <pbip-or-folder>` and, for a dialog's 
 > `open_desktop.py`. The bridge does not expose the exe path; to see which executable a PID runs, use
 > `Get-CimInstance Win32_Process -Filter "ProcessId=<pid>" | Select-Object CommandLine`.
 
-> **Native-query approval:** preflight switches off Desktop's approval prompt for native database
-> queries and says so; if it cannot, it warns and you switch it off once. If the dialog still appears,
-> it is a human stop (exit 3) that the agent never clicks.
+> **Desktop options:** preflight switches off Desktop's approval prompt for native database queries and
+> sets privacy levels to always ignore, and says so; if it cannot, it warns and you change them once.
+> A dialog that still appears is a human stop (exit 3) that the agent never clicks.
 
 ## Read-only probe and canaries
 
