@@ -86,6 +86,7 @@ def _offline_validator(environment: pytest.MonkeyPatch) -> list[str]:
     return asked
 
 
+@pytest.mark.usefixtures("pipeline")
 def test_tableau_access_requires_explicit_intent(monkeypatch, tmp_path: Path):
     """The real worker and standalone CLI use ambient settings for redaction, not permission."""
     site = tableau.TableauSite()

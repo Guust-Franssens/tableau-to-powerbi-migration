@@ -660,13 +660,19 @@ def _retain_file(
             file=sys.stderr,
         )
         return None
-    relative = f"assets/{source.name}"
-    artifacts = ("run.json", relative, "bundle/report.json", "bundle/source-provenance.json", "unit-index.json")
-    if harvest.refuse_unignored_output(
-        work_dirs.runs_root(parent) / "000-front-door-preflight", None, artifacts=artifacts, hint=FRONT_DOOR_HINT
-    ):
-        emit({"event": "output_guard", "state": "blocked"})
+
+    def blocked(run_name: str) -> bool:
+        # Engine staging can hardlink the workbook under arbitrary names. Require the whole run to be ignored.
+        if harvest.refuse_unignored_output(
+            work_dirs.runs_root(parent), None, artifacts=(run_name,), hint=FRONT_DOOR_HINT
+        ):
+            emit({"event": "output_guard", "state": "blocked"})
+            return True
+        return False
+
+    if blocked("000-front-door-preflight"):
         return None
+    relative = f"assets/{source.name}"
     digest = hashlib.sha256(raw).hexdigest()
     metadata = {
         "scope": {"kind": "file", "display": source.name, "selection": {"file": relative, "sha256": digest}},
@@ -675,6 +681,9 @@ def _retain_file(
     }
     try:
         run = work_dirs.allocate_run(source.stem, repo_root=parent, extra_manifest=metadata)
+        if blocked(run.root.name):  # A Git exception can re-include this specific run.
+            run.manifest_path.unlink()  # The allocator already recorded the workbook name and digest.
+            return None
         print(run.root, flush=True)
         emit({"event": "allocated", "run": str(run.root), "output_guard": "passed"})
         args.file = run.assets / source.name

@@ -868,8 +868,24 @@ def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
     source.write_bytes(b"<workbook/>")
     assert frontdoor.main(["--file", str(source)]) == 1
     assert not (guard_repo / "_runs").exists()
-    (guard_repo / ".gitignore").write_text("/_runs/*\n", encoding="utf-8")
+    ignore = guard_repo / ".gitignore"
+    ignore.write_text(
+        "/_runs/*/run.json\n/_runs/*/unit-index.json\n/_runs/*/assets/Sales.twb\n"
+        "/_runs/*/bundle/report.json\n/_runs/*/bundle/source-provenance.json\n",
+        encoding="utf-8",
+    )
     assert frontdoor.main(["--file", str(source)]) == 1
+    assert not (guard_repo / "_runs").exists()
+
+    ignore.write_text("/_runs/*\n!/_runs/001-sales/\n", encoding="utf-8")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert not any(path.is_file() for path in (guard_repo / "_runs").rglob("*"))
+    assert "preflight failed" not in capsys.readouterr().err
+
+    ignore.write_text("/_runs/*\n", encoding="utf-8")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert "preflight failed (exit=7)" in capsys.readouterr().err
+    assert frontdoor.main(["--file", str(source), "--runs-parent", str(tmp_path)]) == 1
     assert "preflight failed (exit=7)" in capsys.readouterr().err
 
 
