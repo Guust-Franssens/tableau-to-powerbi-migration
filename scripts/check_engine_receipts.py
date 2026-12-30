@@ -50,7 +50,7 @@ def check_receipts(search_root: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print bundle receipt drift warnings; exit 1 flags them, and preflight and check_unit treat them as advisory."""
+    """Print receipt warnings and exit 1; preflight treats them as advisory, check_unit only version drift."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help="directory tree containing migration bundles")
     args = parser.parse_args(argv)

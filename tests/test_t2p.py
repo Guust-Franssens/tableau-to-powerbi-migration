@@ -1110,7 +1110,7 @@ def test_model_check_launch_failure_cleans_private_output(monkeypatch, tmp_path,
     ],
 )
 def test_model_check_real_owner_preserves_model_evidence(tmp_path, capfd, damage):
-    from test_check_unit import _freshen_clean_fixture_cache
+    from test_check_unit import _stale_clean_fixture_cache
     import check_unit
 
     package = tmp_path / "package"
@@ -1150,7 +1150,7 @@ def test_model_check_real_owner_preserves_model_evidence(tmp_path, capfd, damage
                 ),
                 encoding="utf-8",
             )
-    _freshen_clean_fixture_cache(package)
+    _stale_clean_fixture_cache(package)
     before = _snapshot(package)
     expected = 2 if damage in {"clean", "stub-exempted", "culture-unlinked"} else 1
     assert t2p.main(["check", str(package), "--scope", "model", "--json"]) == expected

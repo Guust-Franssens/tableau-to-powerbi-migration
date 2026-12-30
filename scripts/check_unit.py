@@ -3626,11 +3626,18 @@ def check_desktop_orphans(target: Path) -> dict[str, Any]:
     }
 
 
-def check_engine_receipt(target: Path) -> dict[str, Any]:
-    """A missing, unreadable or version-less receipt blocks; version drift (native exit 1) is an advisory WARN.
+_ENGINE_DRIFT = re.compile(
+    r"WARN: .+: receipt engine\.version \d\S* is (?:older than|newer than|different from) "
+    r"installed canonical engine \S+"
+)
 
-    Drift cannot be cleared mid-migration, because an engine rerun is forbidden then. Exit 2 (no
-    installed engine version to compare against) still blocks: an operator can fix that.
+
+def check_engine_receipt(target: Path) -> dict[str, Any]:
+    """Version drift is an advisory WARN: native exit 1 where every printed line is a version comparison.
+
+    Drift cannot be cleared mid-migration, because an engine rerun is forbidden then. A missing,
+    unreadable or version-less receipt anywhere under the target, a checker crash and exit 2 (no
+    installed engine version to compare against) still block.
     """
     receipt = target / "engine-output-receipt.json"
     if not receipt.is_file():
@@ -3640,15 +3647,14 @@ def check_engine_receipt(target: Path) -> dict[str, Any]:
         payload = _read_json(receipt)
     except (OSError, json.JSONDecodeError) as exc:
         return {"id": "engine-receipt", "status": STATUS_FINDINGS, "detail": f"unreadable receipt: {exc}"}
-    engine = payload.get("engine") if isinstance(payload, dict) else None
-    version = engine.get("version") if isinstance(engine, dict) else None
-    drift = proc.returncode == 1 and isinstance(version, str) and bool(version)
+    lines = proc.stdout.strip().splitlines()
+    drift = proc.returncode == 1 and bool(lines) and all(_ENGINE_DRIFT.fullmatch(line) for line in lines)
     return {
         "id": "engine-receipt",
         "status": STATUS_PASS if proc.returncode == 0 or drift else STATUS_FINDINGS,
         "native_status": "OK" if proc.returncode == 0 else "WARN",
         "native_exit": proc.returncode,
-        "engine": engine,
+        "engine": payload.get("engine") if isinstance(payload, dict) else None,
         "stdout": proc.stdout.strip(),
         "stderr": proc.stderr.strip(),
     }

@@ -57,11 +57,13 @@ def _gate_by_id(check_id: str) -> cu.Gate:
     return matches[0]
 
 
-def _freshen_clean_fixture_cache(fixture: Path | None = None) -> Path:
+def _stale_clean_fixture_cache(fixture: Path | None = None) -> Path:
+    """Seed a cache OLDER than every TMDL: cache checks judge presence, never timestamps."""
     fixture = fixture or REPO_ROOT / "tests" / "fixtures" / "check-unit-clean-integration"
     cache = fixture / "pbip" / "Book" / "Book.SemanticModel" / ".pbi" / "cache.abf"
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text("cache placeholder\n", encoding="utf-8")
+    os.utime(cache, (1, 1))
     return fixture
 
 
@@ -2466,7 +2468,7 @@ def test_gate_registrations_match_native_exit_constants() -> None:
 
 def test_cli_model_scope_reports_not_checked_for_unattributable_connection_fixture() -> None:
     """Subprocess-level proof that model scope runs real native gate wiring end to end."""
-    fixture = _freshen_clean_fixture_cache()
+    fixture = _stale_clean_fixture_cache()
     result = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "check_unit.py"), str(fixture), "--scope", "model"],
         cwd=REPO_ROOT,
@@ -5444,31 +5446,47 @@ def test_r2_desktop_save_files_and_builder_definition_edits_reach_complete(
     assert report["status"] == "COMPLETE" and row["missing"] == row["extra"] == [], cu.render(report)
 
 
+R2_DRIFTED_RECEIPT = '{"engine": {"version": "2.300.0"}}'
+
+
 @pytest.mark.parametrize(
-    "receipt,installed,status,native_exit",
+    "receipts,installed,status,native_exit",
     [
-        ('{"engine": {"version": "2.368.0"}}', "2.368.0", "PASS", 0),
-        ('{"engine": {"version": "2.300.0"}}', "2.368.0", "PASS", 1),
-        ('{"engine": {}}', "2.368.0", "FINDINGS", 1),
-        ('{"engine": {"version": 2}}', "2.368.0", "FINDINGS", 1),
-        ("{", "2.368.0", "FINDINGS", None),
-        ('{"engine": {"version": "2.300.0"}}', "", "FINDINGS", 2),
-        (None, "2.368.0", "NOT_CHECKED", None),
+        ({".": '{"engine": {"version": "2.368.0"}}'}, "2.368.0", "PASS", 0),
+        ({".": R2_DRIFTED_RECEIPT}, "2.368.0", "PASS", 1),
+        ({".": '{"engine": {}}'}, "2.368.0", "FINDINGS", 1),
+        ({".": '{"engine": {"version": 2}}'}, "2.368.0", "FINDINGS", 1),
+        ({".": '{"engine": {"version": " "}}'}, "2.368.0", "FINDINGS", 1),
+        ({".": R2_DRIFTED_RECEIPT, "sub": "{"}, "2.368.0", "FINDINGS", 1),
+        ({".": "{"}, "2.368.0", "FINDINGS", None),
+        ({".": R2_DRIFTED_RECEIPT}, "", "FINDINGS", 2),
+        ({}, "2.368.0", "NOT_CHECKED", None),
     ],
-    ids=["current", "drift", "version-less", "non-string-version", "unreadable", "no-installed-version", "missing"],
+    ids=[
+        "current",
+        "drift",
+        "version-less",
+        "non-string-version",
+        "blank-version",
+        "drift-plus-nested-unreadable",
+        "unreadable",
+        "no-installed-version",
+        "missing",
+    ],
 )
 def test_r2_engine_receipt_drift_is_advisory_but_integrity_blocks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     r2_gate_runtime: list,
-    receipt: str | None,
+    receipts: dict[str, str],
     installed: str,
     status: str,
     native_exit: int | None,
 ) -> None:
     monkeypatch.setattr(importlib.import_module("check_engine_receipts"), "engine_version", lambda _root: installed)
-    if receipt is not None:
-        (tmp_path / "engine-output-receipt.json").write_text(receipt, encoding="utf-8")
+    for folder, text in receipts.items():
+        (tmp_path / folder).mkdir(exist_ok=True)
+        (tmp_path / folder / "engine-output-receipt.json").write_text(text, encoding="utf-8")
     row = cu.check_engine_receipt(tmp_path)
     assert (row["status"], row.get("native_exit")) == (status, native_exit), row
     assert ("WARN:" in "\n".join(cu._render_check_headline(row))) is bool(native_exit)
