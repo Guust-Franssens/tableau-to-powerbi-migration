@@ -407,28 +407,30 @@ def test_full_datamodel_gate_has_no_false_positive_on_valid_model(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("locales", "reader", "culture", "warn"),
-    [
-        (["en_US", "en_GB"], "Csv.Document", "de-DE", True),
-        (["en_US"], "Csv.Document", "en-US", False),
-        (["en_US"], "Acme.Csv.Document", "de-DE", False),  # a lookalike call, step, #"name" and string
-        ([], "Csv.Document", "de-DE", False),
-        (None, "Csv.Document", "de-DE", False),  # truncated .twbx
-        *((["en_US", x], "Csv.Document", "de-DE", False) for x in ("de_DE", "nl_BE", "de_AT", "fr_FR", "ja_JP")),
-    ],
+    "locales,reader,warn",
+    [(["en_US", "en_GB"], "Csv.Document", True), (["en_US"], "Excel.Workbook", False)]
+    + [([], "Csv.Document", False), (None, "Csv.Document", False)]
+    + [(["en_US", x], "Csv.Document", False) for x in ("de_DE", "nl_BE", "de_AT", "fr_FR", "ja_JP")],
 )
-def test_csv_culture_advisory(tmp_path: Path, caplog: pytest.LogCaptureFixture, locales, reader, culture, warn) -> None:
+def test_csv_culture_advisory(tmp_path: Path, caplog: pytest.LogCaptureFixture, locales, reader, warn) -> None:
     (tmp_path / "assets").mkdir()
     columns = "".join(f'<columns locale="{x}"/>' for x in locales or [])
-    with zipfile.ZipFile(twbx := tmp_path / "assets" / "Book.twbx", "w") as archive:
+    with zipfile.ZipFile(workbook := tmp_path / "assets" / "Book.twbx", "w") as archive:
         archive.writestr("Book.twb", f"<workbook>{columns}</workbook>")
-    twbx.write_bytes(twbx.read_bytes()[: 30 if locales is None else None])
-    source = f'{reader}(File.Contents(#"Csv.Document (dir)" & "Csv.Document(1).csv"), [Delimiter=","])'
-    typed = f'Table.TransformColumnTypes(Csv.Documented, {{{{"Sales", Int64.Type}}}}, "{culture}")'
-    tmdl = f"table Sales\n\tpartition Sales = m\n\t\tsource =\n\t\t\tlet\n\t\t\t\tCsv.Documented = {source},\n\t\t\t\tTyped = {typed}\n\t\t\tin Typed\n"
+    if locales is None:
+        workbook.write_bytes(b"PK")
+    tmdl = (
+        "table Sales\n\tpartition Sales = m\n\t\tsource =\n"
+        '\t\t\tlet Fixed = Table.TransformColumnTypes(Csv.Document("A"), {{"A", Int64.Type}}, "en-US"),\n'
+        f'\t\t\t\tSource = {reader}(File.Contents("b")), Promoted = Table.PromoteHeaders(Source),\n'
+        '\t\t\t\tTyped = Table.TransformColumnTypes(Promoted, {{"A", Int64.Type}}, "de-DE")\n'
+        "\t\t\tin Table.Combine({Fixed, Typed})\n"
+    )
     assert main([str(_model(tmp_path / "fabric", "Book", {"tables/Sales.tmdl": tmdl})), "--no-oracle"]) == 0
-    shown = _render_actionable_detail({"status": "PASS", "stderr": caplog.text})
-    assert [all(s in x for s in ("Sales", "en_GB, en_US", "512,300", "do not rerun")) for x in shown] == [True] * warn
+    shown = _render_actionable_detail({"id": "data-model", "status": "PASS", "stderr": "\n".join(caplog.messages)})
+    assert len(shown) == int(warn)
+    if warn:
+        assert all(s in shown[0] for s in ("CSV_CULTURE_MISMATCH", "Sales", "en_GB, en_US", "512,300", "do not rerun"))
 
 
 def _xls_backed_model(

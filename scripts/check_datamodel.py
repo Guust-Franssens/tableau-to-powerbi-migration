@@ -71,8 +71,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import lzma
 import re
+import struct
 import sys
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -121,6 +125,7 @@ CLOSERS = {v: k for k, v in PAIRS.items()}
 _NUMBER_RE = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _BIFF8_MAGIC = b"\xd0\xcf\x11\xe0"
+_ZIP_ERRORS = (zipfile.BadZipFile, EOFError, RuntimeError, OverflowError, struct.error, zlib.error, lzma.LZMAError)
 _FILE_CONTENTS_RE = re.compile(r"File\.Contents\s*\(")
 _TYPE_CONVERSION_RE = re.compile(r"Table\.TransformColumnTypes\s*\(")
 _EXCEL_ASSIGNMENT_RE = re.compile(r'(?m)^\s*(?P<name>#"[^"]+"|[A-Za-z_]\w*)\s*=\s*Excel\.Workbook\s*\(')
@@ -422,12 +427,15 @@ def _check_expression(path: Path, text: str, offset_line: int = 0, first_col: in
     return findings
 
 
+def _type_conversions(tokens: list[Token]) -> Iterator[list[list[Token]]]:
+    for index, token in enumerate(tokens[:-1]):
+        if token.text == "Table.TransformColumnTypes" and tokens[index + 1].text == "(":
+            yield _function_arguments(tokens, index + 1)
+
+
 def _check_transform_column_type_pairs(tokens: list[Token], add: Callable[[str, str, int, int], None]) -> None:
     """Check that TransformColumnTypes receives a list of `{columnName, type}` pairs."""
-    for index, token in enumerate(tokens[:-1]):
-        if token.kind != "ident" or token.text != "Table.TransformColumnTypes" or tokens[index + 1].text != "(":
-            continue
-        arguments = _function_arguments(tokens, index + 1)
+    for arguments in _type_conversions(tokens):
         if len(arguments) < 2:
             continue
         pairs = arguments[1]
@@ -799,23 +807,39 @@ def _legacy_xls_findings(
     return findings
 
 
-def _warn_csv_culture(model_dir: Path) -> None:
-    tables = set()
-    for tmdl in sorted((model_dir / "definition" / "tables").glob("*.tmdl")):
-        for block, _, _ in _iter_m_blocks(tmdl):
-            executable = _m_code_without_strings((code := _m_code(block)).replace('#"', ' "'))  # also masks #"names"
-            cultures = {
-                "".join(_call_arguments(code, c.end())[2:3]).strip() for c in _TYPE_CONVERSION_RE.finditer(executable)
-            }
-            if re.search(r"(?<![\w.])Csv\.Document\s*\(", executable) and '"de-DE"' in cultures:
-                tables.add(tmdl.stem)
-    if not tables or len(assets := list((model_dir.parent.parent / "assets").glob("*"))) != 1:
-        return
+def _csv_typed_de(block: str) -> bool:
+    """Follow the engine's CSV, header promotion and optional numeric recovery steps."""
+    tokens, _ = _tokenize(block)
+    if any(t.text == "let" for t in tokens[1:]):  # nested scopes may shadow step names
+        return False
+    steps = {s[0].text: s[2:] for s in _split_top_level(tokens[1:]) if len(s) > 2 and s[1].text == "="}
+    for args in _type_conversions(tokens):
+        if len(args) != 3 or [t.text for t in args[2]] != ['"de-DE"']:
+            continue
+        source, remaining = args[0], steps.copy()
+        while source:
+            if len(source) == 1:
+                source = remaining.pop(source[0].text, [])
+            elif source[1].text != "(":
+                break
+            elif source[0].text == "Csv.Document":
+                return True
+            elif source[0].text in {"Table.PromoteHeaders", "Table.TransformColumns"}:
+                source = (_function_arguments(source, 1) or [[]])[0]
+            else:
+                break
+    return False
+
+
+def _warn_csv_culture(model_dir: Path, tables: set[str]) -> None:
     try:
+        (workbook,) = (model_dir.parent.parent / "assets").glob("*")
+        if workbook.suffix.lower() not in {".twb", ".twbx"}:
+            return
         from parse_tableau import load_twb_root  # pylint: disable=import-outside-toplevel
 
-        locales = sorted(set(load_twb_root(assets[0])[0].xpath(".//columns/@locale")))
-    except Exception:  # pylint: disable=broad-exception-caught  # a damaged source must never fail the model gate
+        locales = sorted(set(load_twb_root(workbook)[0].xpath(".//columns/@locale")))
+    except (ImportError, OSError, ValueError, SyntaxError, *_ZIP_ERRORS):
         return
     if locales and all(locale.lower().startswith("en") for locale in locales):
         log.warning(
@@ -840,6 +864,7 @@ def check_model_counted(model_dir: Path) -> tuple[list[Finding], int]:
     """
     findings: list[Finding] = []
     scanned = 0
+    csv_tables = set()
     definition = model_dir / "definition"
     parameters = model_parameters(model_dir)
     files = sorted(definition.glob("expressions.tmdl")) + sorted(definition.glob("tables/*.tmdl"))
@@ -849,6 +874,10 @@ def check_model_counted(model_dir: Path) -> tuple[list[Finding], int]:
                 scanned += 1
                 findings.extend(_check_expression(tmdl, block, offset_line=start_line - 1, first_col=first_col))
                 findings.extend(_legacy_xls_findings(tmdl, block, start_line - 1, first_col, parameters))
+                if tmdl.parent.name == "tables" and '"de-DE"' in block and _csv_typed_de(block):
+                    csv_tables.add(tmdl.stem)
+    if csv_tables:
+        _warn_csv_culture(model_dir, csv_tables)
     return findings, scanned
 
 
@@ -925,7 +954,6 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     advisory_total = 0
     for model in targets:
         m_findings, m_scanned, tmdl_findings, tmdl_scanned = check_datamodel(model)
-        _warn_csv_culture(model)
         m_scanned_total += m_scanned
         tmdl_scanned_total += tmdl_scanned
         if m_scanned == 0:
