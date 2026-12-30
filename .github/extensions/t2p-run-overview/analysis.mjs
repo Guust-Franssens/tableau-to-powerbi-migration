@@ -42,26 +42,34 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
             path.setAttribute("class", cls);
             curve.append(path);
         }
+        const total = books.reduce((sum, book) => sum + book.views_lifetime, 0);
         const points = `0,96 ${books.map(b => `${x(b.rank)},${y(b)}`).join(" ")}`;
         line(`${points} 300,96`, "area");
-        const annotations = [];
+        line("0,48 300,48", "gridline");
+        const annotations = [h("span", { class: "target", style: "bottom:50%" }, "50%"),
+            h("span", { class: "target", style: "bottom:0" }, "0%")];
+        const sharedRank = cuts.length === 2 && cuts[0].rank === cuts[1].rank;
         for (const {target, rank, share} of cuts) {
             const height = 96 * (1 - Number(target) / 100);
-            line(`0,${height} 300,${height}`, `guide cut-${target}`);
-            line(`${x(rank)},${96 * (1 - share)} ${x(rank)},96`, `guide cut-${target}`);
-            annotations.push(h("span", {class: `target cut-${target}`, style: `bottom:${target}%`}, `${target}%`),
-                h("span", {class: `crossing cut-${target}`, style: `left:${percent(rank / books.length)};bottom:${percent(share)}`}),
-                h("span", {class: `callout cut-${target}`, style: `--rank:${percent(rank / books.length)}`},
-                    `${target}%: #${rank} · ${percent(share)}`));
+            line(`0,${height} 300,${height}`, `gridline cut-${target}`);
+            annotations.push(h("span", {class: `target cut-${target}`, style: `bottom:${target}%`}, `${target}%`));
+            if (sharedRank && target === "99") continue;
+            const key = sharedRank ? "both-cuts" : `cut-${target}`;
+            line(`${x(rank)},${96 * (1 - share)} ${x(rank)},96`, `guide ${key}`);
+            annotations.push(h("span", {class: `crossing ${key}`, style: `left:${percent(rank / books.length)};bottom:${percent(share)}`}),
+                h("span", {class: `rank ${key}`, style: `left:${percent(rank / books.length)}`}, number(rank)));
         }
         line(points, "curve");
-        return h("div", { class: "chart-pair" },
-            h("div", {}, note("Lifetime usage · whole estate"), title("Where usage targets are reached"),
-                h("div", { class: "cutoffs" }, coverage),
-                caption("Select a target to filter the list. Select again to clear.")),
-            h("div", { class: "coverage" }, h("div", {class: "axis"}, "Cumulative share of views"),
+        return h("div", { class: "usage" },
+            h("div", { class: "usage-summary" },
+                h("h2", {}, number(total), h("span", {}, " lifetime views")),
+                h("p", {}, `Across ${count(books.length, "workbook")} in this assessment`),
+                h("div", { class: "cutoffs", role: "group", "aria-label": "Filter by cumulative lifetime views" },
+                    h("div", { class: "cut-head" }, h("span", {}, "Target"), h("span", {}, "Workbooks"), h("span", {}, "View share")),
+                    coverage)),
+            h("figure", { class: "coverage" },
                 h("div", {class: "curve-plot"}, curve, annotations),
-                h("div", { class: "axis" }, "0", h("span", {}, `${books.length} workbooks by rank`))));
+                h("figcaption", {}, "Cumulative share by workbook rank")));
     }
 
     function complexity(shown) {
@@ -193,6 +201,18 @@ export function analysisPanel(h, env, state, { focusSource, openBook, bookName, 
         state.view = name;
         for (const button of nav.children) button.setAttribute("aria-pressed", String(button.value === name));
         body.replaceChildren(views[name](selection));
+        const plot = body.querySelector(".curve-plot");
+        if (plot) {
+            // The crossings can have the same rank, or be just one workbook apart.
+            const [first, last] = plot.querySelectorAll(".rank");
+            if (last) {
+                state.observer = new ResizeObserver(() => {
+                    const gap = last.offsetLeft - first.offsetLeft;
+                    plot.classList.toggle("close-ranks", gap < (first.offsetWidth + last.offsetWidth) / 2 + 8);
+                });
+                state.observer.observe(plot);
+            }
+        }
     }
     for (const name of Object.keys(views)) nav.append(h("button", { type: "button", value: name, onclick: () => show(name) }, name,
         name === "Lineage" && incomplete ? h("span", { class: "indicator", role: "img",

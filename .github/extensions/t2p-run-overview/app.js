@@ -196,7 +196,7 @@ function assessmentView(env) {
         const source = sources.find(s => s.luid === planFilters.source);
         const cut = cuts.find(c => c.target === planFilters.coverage);
         activeFilters.textContent = [
-            cut && `${cut.target}% target: top ${cut.rank} · ${percent(cut.share)} of estate views`,
+            cut && `Top ${cut.rank} by lifetime views`,
             planFilters.project && `Project: ${projectNames.get(planFilters.project) || planFilters.project}`,
             source && `Source: ${sourceName(source)}`, planFilters.tier && `Tier: ${label(planFilters.tier)}`,
             min !== "" && `Score ≥ ${min}`, max !== "" && `Score ≤ ${max}`,
@@ -246,7 +246,13 @@ function assessmentView(env) {
         row.scrollIntoView({ block: "nearest" });
     }
     const coverage = cuts.map(({ target, rank, share }) => {
-        const button = toggle("coverage", target, `${target}% target · top ${rank} → ${percent(share)}`);
+        const button = toggle("coverage", target, [
+            h("span", { class: "cut-key" }, `${target}%`),
+            h("span", {}, `Top ${rank}`),
+            h("span", {}, percent(share)),
+        ]);
+        button.setAttribute("aria-label", `Filter to the top ${rank} workbooks for the ${target}% target, covering ${percent(share)} of lifetime views`);
+        button.title = `Filter to the top ${rank} workbooks. Select again to clear.`;
         button.classList.add(`cut-${target}`);
         return button;
     });
