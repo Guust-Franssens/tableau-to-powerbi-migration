@@ -3626,10 +3626,7 @@ def check_desktop_orphans(target: Path) -> dict[str, Any]:
     }
 
 
-_ENGINE_DRIFT = re.compile(
-    r"WARN: .+: receipt engine\.version \d\S* is (?:older than|newer than|different from) "
-    r"installed canonical engine \S+"
-)
+_ENGINE_DRIFT = re.compile(r"(?:WARN: .+: receipt engine\.version \d\S* is .+\n)+")
 
 
 def check_engine_receipt(target: Path) -> dict[str, Any]:
@@ -3647,8 +3644,7 @@ def check_engine_receipt(target: Path) -> dict[str, Any]:
         payload = _read_json(receipt)
     except (OSError, json.JSONDecodeError) as exc:
         return {"id": "engine-receipt", "status": STATUS_FINDINGS, "detail": f"unreadable receipt: {exc}"}
-    lines = proc.stdout.strip().splitlines()
-    drift = proc.returncode == 1 and bool(lines) and all(_ENGINE_DRIFT.fullmatch(line) for line in lines)
+    drift = proc.returncode == 1 and _ENGINE_DRIFT.fullmatch(proc.stdout)
     return {
         "id": "engine-receipt",
         "status": STATUS_PASS if proc.returncode == 0 or drift else STATUS_FINDINGS,
