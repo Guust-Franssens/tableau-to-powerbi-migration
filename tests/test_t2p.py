@@ -644,11 +644,9 @@ def test_start_owner_parity_and_native_stages(monkeypatch, tmp_path, capsys, nat
     assert result["run_location"]["physical_run"] in err
     assert err.splitlines()[0].startswith("RUN NOT_ALLOCATED; runs_root=")
     assert err.splitlines()[-1] == "RUN " + result["run_location"]["physical_run"]
-    assert all(
-        "--reference-best" in command and "--images-only" in command and "--images" not in command
-        for command in pipeline.commands
-        if "capture_tableau_oracle.py" in " ".join(command)
-    )
+    if "capture_tableau_oracle.py" in expected_names:
+        capture = pipeline.commands[actual.index("capture_tableau_oracle.py")]
+        assert "--reference-best" in capture and "--images-only" in capture and "--images" not in capture
     assert all(options["stdout"] is None and options["stderr"] is None for options in pipeline.options), (
         "stage output must stream without buffering"
     )
@@ -663,8 +661,9 @@ def test_file_start_requests_pages_in_the_retained_run(monkeypatch, tmp_path, ca
     build_unit(bundle, "Book", worksheets=["Placed"], dashboards={"Sales Overview": ["Placed"]}, luid=None)
     source = bundle.parent / "assets" / "Book.twb"
 
-    def convert(name, _index, _command, _env, output, **_kwargs):
+    def convert(name, _index, command, _env, output, **_kwargs):
         assert name == "bundle"
+        assert not {"--tableau-live-lookup", "--scope-survey", "--env"}.intersection(command)
         shutil.copytree(bundle, output.parent, dirs_exist_ok=True)
         stamp = start_migration.provenance.build(output.parent.parent / "assets", {})
         (output.parent / "source-provenance.json").write_text(json.dumps(stamp), encoding="utf-8")
