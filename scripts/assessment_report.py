@@ -22,8 +22,8 @@ from typing import Any
 import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from host_paths import discloses_host_location  # noqa: E402  # pylint: disable=wrong-import-position
-from tableau_env import contains_credential  # noqa: E402  # pylint: disable=wrong-import-position
+# Only inspect recorded text: contains_credential also consults unrelated process secrets.
+from tableau_env import _CREDENTIAL_SHAPE_RE  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_lineage import load_survey  # noqa: E402  # pylint: disable=wrong-import-position
 
 INPUTS = ("estate_survey.json", "assessment.json", "estate.db", "admin_insights.json")
@@ -738,7 +738,7 @@ def _platform_sources(db: dict[str, Any]) -> set[str]:
 def _project_link(value: Any) -> str | None:
     """Keep missing links distinct from malformed ones; never turn a bad parent into a root."""
     if value is not None and (
-        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]*", value) or contains_credential(value)
+        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]*", value) or _CREDENTIAL_SHAPE_RE.search(value)
     ):
         raise EvidenceError("assessment_unrecognized")
     return value
@@ -746,12 +746,7 @@ def _project_link(value: Any) -> str | None:
 
 def _project_label(name: str) -> str | None:
     """Withhold account, host, path and credential-shaped labels without losing the project."""
-    if (
-        not name.isprintable()
-        or re.search(r"[@\\]|://|\w\.\w|\.env\b", name, re.IGNORECASE)
-        or discloses_host_location(name)
-        or contains_credential(name)
-    ):
+    if not re.fullmatch(r"[\w &'+(),-]+", name) or _CREDENTIAL_SHAPE_RE.search(name):
         return None
     return name
 

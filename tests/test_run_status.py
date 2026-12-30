@@ -563,7 +563,17 @@ def test_workspace_keeps_nested_duplicate_and_unmatched_project_links(tmp_path: 
 
 def test_workspace_withholds_private_project_labels_without_losing_links(tmp_path: Path) -> None:
     run = _planning_run(tmp_path)
-    labels = ("analyst@example.invalid", "bi.example", "https://host", "token=synthetic", "C:\\private.env")
+    labels = (
+        "analyst@example.invalid",
+        "bi.example",
+        "https://host",
+        "token=synthetic",
+        "C:\\private.env",
+        "bi-internal:8443",
+        "[2001:db8::12]:8443",
+        "analyst%40example%2Einvalid",
+        "Bearer synthetic",
+    )
     with sqlite3.connect(run / "assessment" / "estate.db") as connection:
         connection.executemany(
             "INSERT INTO project (luid, name, parent_luid) VALUES (?, ?, 'p1')",
@@ -575,6 +585,20 @@ def test_workspace_withholds_private_project_labels_without_losing_links(tmp_pat
         {"luid": f"q{i}", "name": None, "parent_luid": "p1"} for i in range(len(labels))
     ]
     assert not any(label in json.dumps(status) for label in labels)
+
+
+def test_workspace_project_and_site_identity_are_independent_of_process_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _planning_run(tmp_path)
+    _record_scope(run, {"server": "https://bi.example", "site": "Team-1234"}, assessment_scope="site")
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.execute("INSERT INTO project (luid, name) VALUES ('project-1234', 'Group 1234 & Partners')")
+    expected, code = rs.build_status(run, workspace=True)
+    assert code == 0 and expected["site_context"]["site_key"]
+    assert expected["planning"]["project_tree"][-1]["name"] == "Group 1234 & Partners"
+    monkeypatch.setenv("UNRELATED_PASSWORD", "1234")
+    assert rs.build_status(run, workspace=True) == (expected, 0)
 
 
 @pytest.mark.parametrize(

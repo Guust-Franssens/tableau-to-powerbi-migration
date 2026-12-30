@@ -33,7 +33,7 @@ import stamp_tableau_provenance as prov
 import unit_ids
 from bundle_corpus import PACKAGE_MARKER, classify_target, is_reparse_entry
 from migration_bundle import ENGINE_RECEIPT
-from tableau_env import contains_credential
+from tableau_env import _CREDENTIAL_SHAPE_RE
 from work_dirs import CANONICAL_SUBDIRS, REPO_ROOT, RUN_LOCATION_INTACT, check_run_location
 
 PACKAGE_SEARCH_DEPTH = 3  # Flat packages and the retained batch layouts; never an estate crawler.
@@ -1246,7 +1246,9 @@ def _site_context(scope: dict[str, Any], mode: str | None) -> dict[str, str | No
     """Use only the recorded contentUrl, never a selector, display name or environment fallback."""
     site = scope.get("site")
     # Explicit empty contentUrl is Tableau Server's Default site; absence is not.
-    known = isinstance(site, str) and re.fullmatch(r"[A-Za-z0-9_-]{0,100}", site) and not contains_credential(site)
+    known = (
+        isinstance(site, str) and re.fullmatch(r"[A-Za-z0-9_-]{0,100}", site) and not _CREDENTIAL_SHAPE_RE.search(site)
+    )
     return {
         "site": (site or "Default") if known else None,
         "site_key": _site_key(scope.get("server"), site) if known else None,
