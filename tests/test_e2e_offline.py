@@ -78,7 +78,8 @@ def _offline_validator(environment: pytest.MonkeyPatch) -> list[str]:
 
     def run(argv, **_kwargs):
         asked.append(argv[2])
-        return SimpleNamespace(returncode=0, stdout="0 error(s), 0 warning(s); result=succeeded\n", stderr="")
+        data = {"result": "succeeded", "errorCount": 0, "warningCount": 0}
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"data": data}), stderr="")
 
     environment.setattr(check_pbir_valid, "find_cli", lambda _explicit=None: "pbir-validator")
     seam = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)

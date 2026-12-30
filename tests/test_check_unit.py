@@ -1875,11 +1875,16 @@ def test_unestablished_pbir_validation_propagates_through_the_real_adapter(tmp_p
 
 def test_pbir_defect_beside_a_schema_gap_reaches_the_operator_output(tmp_path: Path) -> None:
     """A real defect plus the schema gap both survive the checker, the adapter and the rendered findings."""
-    body = (
-        "ERROR [PBIR_ROLE_REQUIRED_MISSING] x\nWARN [PBIR_SCHEMA_UNREACHABLE] y\n"
-        "1 error(s), 1 warning(s); result=failed\n"
-    )
-    (tmp_path / "body.txt").write_text(body, encoding="utf-8")
+    data = {
+        "result": "failed",
+        "errorCount": 1,
+        "warningCount": 1,
+        "diagnostics": {
+            "PBIR_ROLE_REQUIRED_MISSING": {"severity": "error", "items": [{"message": "x"}]},
+            "PBIR_SCHEMA_UNREACHABLE": {"severity": "warning", "items": [{"message": "y"}]},
+        },
+    }
+    (tmp_path / "body.txt").write_text(json.dumps({"data": data}), encoding="utf-8")
     if sys.platform == "win32":
         cli = tmp_path / "fakecli.cmd"
         cli.write_text(f'@echo off\r\ntype "{tmp_path / "body.txt"}"\r\nexit /b 1\r\n', encoding="utf-8")
