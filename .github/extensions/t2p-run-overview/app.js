@@ -158,12 +158,12 @@ function assessmentView(env) {
         const complexity = b.complexity == null ? "Unknown" : show(b.complexity);
         const uncertain = plan.tiers_provisional || plan.sparse;
         const refs = references.get(b.luid);
-        const { top, parent, path, showPath } = inventory.get(b);
+        const { top, parent, path, showPath, identifier } = inventory.get(b);
         return h("details", { class: "book" },
             h("summary", {},
                 h("span", {class: "book-project", title: path ?? parent},
                     showPath ? (path ?? parent) : [top ? h("small", {}, top) : null, h("span", {}, parent)]),
-                h("span", {class: "book-name"}, show(b.name)),
+                h("span", {class: "book-name"}, show(b.name), identifier ? h("small", {}, identifier) : null),
                 b.views_lifetime == null ? h("span", { class: "volume" }, "Unknown") :
                 h("span", { class: "volume" }, h("span", {class: "track", "aria-hidden": "true"},
                     h("span", {style: `width:${100 * b.views_lifetime / maxViews}%`})),

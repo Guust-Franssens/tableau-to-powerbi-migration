@@ -65,6 +65,7 @@ export function workbookProject(index, book) {
 export function inventoryProjects(index, books) {
     const rows = new Map();
     const seen = new Map();
+    const fullPaths = new Map();
     for (const book of books) {
         const project = workbookProject(index, book);
         const key = JSON.stringify([project.top, project.parent, book.name]);
@@ -74,6 +75,13 @@ export function inventoryProjects(index, books) {
             project.showPath = true;
         }
         seen.set(key, project);
+        const full = JSON.stringify([project.path ?? project.parent, book.name]);
+        const other = fullPaths.get(full);
+        if (other) {
+            rows.get(other).identifier = other.luid;
+            project.identifier = book.luid;
+        }
+        fullPaths.set(full, book);
         rows.set(book, project);
     }
     return rows;

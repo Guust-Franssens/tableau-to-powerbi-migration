@@ -6,6 +6,12 @@ import { join } from "node:path";
 import { createPanel } from "../server.mjs";
 import { inventoryProjects, projectIndex, workbookProject } from "../estate.mjs";
 
+test("legacy namesakes remain distinguishable without a project tree", () => {
+    const workbooks = ["east", "west", "central"].map(luid => ({luid, name: "Orders", project: "Finance"}));
+    const inventory = inventoryProjects(projectIndex({workbooks, datasources: []}), workbooks);
+    assert.deepEqual(workbooks.map(book => inventory.get(book).identifier), ["east", "west", "central"]);
+});
+
 test("identical workbook, root and immediate parent labels retain the distinguishing intermediate path", () => {
     const books = ["a", "b"].map(id => ({name: "Orders", project_luid: id}));
     const index = projectIndex({
