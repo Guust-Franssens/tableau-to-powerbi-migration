@@ -1,5 +1,5 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
-import { bindingHeadline, displayNames, lineageOnly, projectLabels, reconcileFilters, recordedCost, selectBooks, unitEvidence, usageCuts } from "./workspace.mjs";
+import { bindingHeadline, displayNames, lineageOnly, needsPanelRead, projectLabels, reconcileFilters, recordedCost, selectBooks, unitEvidence, usageCuts } from "./workspace.mjs";
 import { analysisPanel } from "./analysis.mjs";
 import { projectBrowser, projectIndex } from "./estate.mjs";
 
@@ -474,7 +474,7 @@ async function run(call) {
     root.removeAttribute("aria-busy");
     if (current.run && document.activeElement !== runInput) runInput.value = current.run;
     render();
-    if (current.generation != null && notified > current.generation) {
+    if (needsPanelRead(current, notified)) {
         notified = -1;
         await run(() => api("/api/state"));
     }
@@ -494,7 +494,7 @@ async function watchPanel() {
             const last = lines.at(-1);
             if (!last) continue;
             notified = Number(last);
-            if (!root.inert && (current?.busy || notified > (current?.generation ?? -1))) await run(() => api("/api/state"));
+            if (!root.inert && needsPanelRead(current, notified)) await run(() => api("/api/state"));
         }
     } catch {
         // The header remains usable if the host stops streaming updates.
