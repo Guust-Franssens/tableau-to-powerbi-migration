@@ -3262,12 +3262,25 @@ def test_observed_load_errors_stop_before_canaries_save_and_close(
 
 
 @pytest.mark.parametrize(
-    "header", ["3 queries are blocked by the following error:", "1 query is blocked by the following errors:"]
+    "header",
+    [
+        "3 queries are blocked by the following error:",
+        "12 queries are blocked by the following errors:",
+        "1 query is blocked by the following error:",
+        "1 query is blocked by the following errors:",
+    ],
 )
 def test_a_blocked_refresh_is_a_load_error(monkeypatch, header: str) -> None:
     """Desktop's Refresh window after a cancelled native-query approval (Store Desktop, en-US)."""
     reason = "EvaluateNativeQueryUnpermitted failure: the query 'SELECT 1 AS x' isn't approved for execution."
-    lines = ["NQ", header, reason, "Orders", "Waiting for other queries..."]
+    lines = [
+        "NQ",
+        header,
+        reason,
+        "Orders",
+        "Waiting for other queries...",
+        "Loading blocked by failures with other queries.",
+    ]
     monkeypatch.setattr(details, "process_start", lambda _pid: "456")
     monkeypatch.setattr(details.subprocess, "check_output", lambda *_a, **_k: json.dumps(lines))
     assert details.refresh_errors(123, "456", 789, 1.0) == lines
