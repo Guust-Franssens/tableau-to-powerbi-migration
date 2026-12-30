@@ -443,6 +443,10 @@ let seq = 0;
 async function run(call) {
     const mine = ++seq;
     const prevRun = current?.run;
+    root.inert = true;
+    root.setAttribute("aria-busy", "true");
+    document.getElementById("refresh").disabled = true;
+    document.getElementById("when").textContent = "Reading…";
     try {
         const next = await call();
         if (mine !== seq) return;
@@ -463,6 +467,8 @@ async function run(call) {
         current = server ? { ...server, notice: `Could not switch run: ${err.message}` } : { run: null, snapshot: { state: "error", error: err.message } };
     }
     if (prevRun !== current.run) resetRun();
+    root.inert = false;
+    root.removeAttribute("aria-busy");
     if (current.run && document.activeElement !== runInput) runInput.value = current.run;
     render();
 }

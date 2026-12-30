@@ -34,7 +34,7 @@ Pins store only a local path, assessment timestamp and site key in the session w
 
 ## What you see (and don't)
 
-- The panel requests `scripts/run_status.py --run <run> --json --workspace` (v2). The local projection includes private planning data. Agent refresh returns only summary metadata.
+- The panel requests `scripts/run_status.py --run <run> --json --workspace` (v2). The local projection is private, **not anonymized**: asset and project labels may identify people. Agent refresh returns only summary metadata.
 - **Review** shows recorded page outcomes where available, not screenshots or live certification. A package is not a sign-off.
 - **Recorded cost & effort** accepts a local `migration_cost_report.py --json` export. It matches the exact `run.json` path, never scans sessions, and does not upload the file.
 - It is an **inventory** of recorded state. It is not validation, session liveness or deployment.

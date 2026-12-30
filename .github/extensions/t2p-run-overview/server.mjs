@@ -1,7 +1,7 @@
 // One loopback, read-only panel per canvas instance. Serves fixed static files and a small keyed API;
 // it never maps request paths to the filesystem and never exposes anything but the run_status envelope.
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { readRun as defaultReadRun, runPathProblem, summarize } from "./status.mjs";
@@ -60,7 +60,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         return {
             canPin: assessment,
             pinned: assessment && pin?.run === state.run && pin?.date === state.snapshot.envelope.planning.assessed_at,
-            assessmentDate: !assessment && pin?.date || null,
+            assessmentDate: assessment ? null : pin?.date ?? null,
             canReturn: assessment && returnRun?.site === siteKey(state.snapshot),
             error: pin?.error,
         };
@@ -81,6 +81,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
             }
             return null;
         } catch {
+            rmSync(tmp, { force: true });
             return "Could not update the session’s assessment pin.";
         }
     }
@@ -88,7 +89,9 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
     async function switchView(assessment) {
         const site = siteKey(state.snapshot);
         const target = assessment ? pinned() : returnRun;
-        if (!site || state.busy || target?.site !== site) return "No matching saved run for this site.";
+        if (!site || state.busy || target?.site !== site || assessment !== (state.snapshot.mode === "migration")) {
+            return "No matching saved run for this site.";
+        }
         const generation = ++state.generation;
         const next = summarize(await readRun(target.run));
         if (generation !== state.generation) return null;

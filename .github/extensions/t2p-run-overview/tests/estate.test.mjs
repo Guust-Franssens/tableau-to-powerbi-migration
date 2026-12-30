@@ -35,15 +35,16 @@ test("identical siblings keep distinct labels and nested paths", () => {
         ], workbooks: [], datasources: [],
     });
 
-    test("a withheld project name remains navigable without falling back to the workbook's label", () => {
-        const index = projectIndex({
-            project_tree: [{luid: "p1", name: null}, {luid: "p2", name: "Child", parent_luid: "p1"}],
-            workbooks: [{project_luid: "p1", project: "Private label"}], datasources: [],
-        });
-        assert.equal(index.projects.get("p2").path_label, "Name withheld / Child");
-        assert.equal(index.projects.get("p1").workbooks.length, 1);
-    });
     assert.notEqual(index.projects.get("x").path_label, index.projects.get("y").path_label);
+});
+
+test("a withheld project name remains navigable without falling back to the workbook's label", () => {
+    const index = projectIndex({
+        project_tree: [{luid: "p1", name: null}, {luid: "p2", name: "Child", parent_luid: "p1"}],
+        workbooks: [{project_luid: "p1", project: "Private label"}], datasources: [],
+    });
+    assert.equal(index.projects.get("p2").path_label, "Name withheld / Child");
+    assert.equal(index.projects.get("p1").workbooks.length, 1);
 });
 
 test("unresolved ownership never attaches by name or follows a cycle", () => {
