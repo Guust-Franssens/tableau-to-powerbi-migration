@@ -402,10 +402,12 @@ ROOT_CONTRACTS: dict[str, tuple[Path, tuple[str, ...]]] = {
     "dispatcher-input-routes": (
         AGENTS_MD,
         (
-            r"**Start** `python scripts\start_migration.py`",
+            "**Start** `t2p start --file <workbook>` for one `.twb/.twbx`",
+            "`t2p start --project <name-or-LUID>`",
+            r"Both delegate to `python scripts\start_migration.py`",
             "repo-local `_runs` by default, `--runs-parent` opt-in",
             "Do not pre-allocate another run or silently widen scope.",
-            "**Expert/manual fallback:** local folders, `.twb/.twbx`, `.tds/.tdsx`",
+            "**Expert/manual fallback:** local folders, `.tds/.tdsx`",
         ),
     ),
     "generated-brief": (
@@ -653,7 +655,7 @@ NO_PATCH_BULLET = (
 def test_the_opening_orders_front_door_delivery_check_dispatch_and_comparison() -> None:
     text = _normalized(AGENTS_MD).split("<!-- BEGIN:shared-conventions -->", 1)[0]
     steps = (
-        r"1. **Start** `python scripts\start_migration.py`",
+        "1. **Start** `t2p start --file <workbook>`",
         "2. **Follow the request without a questionnaire.**",
         "3. **Check delivery before packaging.**",
         DISPATCH_LINE,

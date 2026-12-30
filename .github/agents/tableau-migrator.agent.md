@@ -43,8 +43,9 @@ description: Orchestrates end-to-end migration of a Tableau workbook (.twb/.twbx
 
 Preflight already ran at session and migration start; do not rerun it, and never add `-Update` mid-migration.
 
-Require the request, restrictions, exact run/unit, source, bundle, working, handover and reference paths, and any requested provider. Missing or conflicting inputs: BLOCKED. Never allocate a run, invent a spec or rerun the engine.
-Before packaging, [check delivery](../../docs/operator-runbook.md#15-scope-and-handoff). Default to one owned model/report per workbook. If the requested plan must change, stop before provider work. Use `--provider-package` only for explicit shared delivery and `--require-numeric-comparison` only on explicit request (warn that COMPLETE is then unavailable).
+Use the request, restrictions, exact run/unit, source, bundle, working, handover and reference paths, and any requested provider. Resolve paths from the supplied run, not the user. Missing or conflicting evidence: BLOCKED. Never allocate a run, invent a spec or rerun the engine.
+Before packaging, [check delivery](../../docs/operator-runbook.md#15-scope-and-handoff). Default to one owned model/report per workbook. If delivery must change, stop before provider work. Use `--provider-package` only for explicit shared delivery. Carry an explicit numeric request through to packaging with `--require-numeric-comparison` (COMPLETE unavailable).
+For [file runs](../../docs/start-with-one-workbook.md), use the retained assets and checked references. Package the printed ID, bind where applicable and verify entry. Manual screenshots support a reviewable draft only.
 `package_unit.py` generates `migration-brief.md`. Never supply or edit it. Pass it and the inputs to each delegate, plus H once a final receipt exists. V gets artifacts and findings, never builder rationale.
 Give V the limitations the human approved separately. That is the only accepted list.
 
