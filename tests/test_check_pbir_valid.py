@@ -20,7 +20,11 @@ ERROR [PBIR_ROLE_REQUIRED_MISSING] Required role "Y" missing for "clusteredColum
 """
 PASS_TEXT = "No diagnostics.\n0 error(s), 0 warning(s); result=succeeded\n"
 OTHER_WARN_TEXT = "WARNING [PBIR_SOMETHING_ELSE]\n  cosmetic\n0 error(s), 1 warning(s); result=succeededWithWarnings\n"
-GAP_TEXT = "WARNING [PBIR_SCHEMA_UNREACHABLE]\n  could not fetch schema\n0 error(s), 1 warning(s); result=succeededWithWarnings\n"
+GAP_TEXT = "WARNING [PBIR_SCHEMA_UNREACHABLE]\n  could not fetch schema\n" + (
+    "0 error(s), 1 warning(s); result=succeededWithWarnings\n"
+)
+GROUP = "WARNING [PBIR_SLICER_HEADER_MAY_CLIP] ×38\n" + "  private visual label\n" * 38
+GROUP_SUMMARY = "0 error(s), 38 warning(s); result=succeededWithWarnings\n"
 ERR_HEADER = "ERROR [PBIR_ROLE_REQUIRED_MISSING]\n  Role [SYNTHETIC_NAME] missing\n"
 
 
@@ -42,6 +46,13 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
     [
         (0, PASS_TEXT, "valid", []),
         (0, OTHER_WARN_TEXT, "valid", []),  # an unrelated warning is not a defect
+        (0, GROUP + GROUP_SUMMARY, "valid", []),
+        (0, GROUP + GROUP_SUMMARY.replace("38", "39"), "error", None),
+        (0, GROUP + GROUP_SUMMARY.replace("38", "1"), "error", None),
+        (0, GROUP.replace("×38", "×0") + GROUP_SUMMARY.replace("38", "1"), "error", None),
+        (0, GROUP.replace("×38", "×38 extra") + GROUP_SUMMARY, "error", None),
+        (0, GROUP.replace("×38", "x38") + GROUP_SUMMARY, "error", None),
+        (0, GROUP.replace("PBIR_SLICER_HEADER_MAY_CLIP", "PBIR_SCHEMA_UNREACHABLE") + GROUP_SUMMARY, "error", None),
         (1, FAIL_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"]),
         (1, ERR_HEADER + GAP_TEXT, "invalid", ["PBIR_ROLE_REQUIRED_MISSING"]),  # prose bracket is not a code
         (
@@ -91,11 +102,13 @@ def _fake_run(monkeypatch, returncode: int, stdout: str) -> list[list[str]]:
         (1, "see https://example.test/x\n", "error", None),  # malformed or empty output
     ],
 )
-def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncode, stdout, status, codes):
+def test_validate_one_classifies_the_cli_result(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, stdout: str, status: str, codes: list[str] | None
+) -> None:
     """`validate <path>` (positional) is the invocation; exit+diagnostics decide the status."""
     seen = _fake_run(monkeypatch, returncode, stdout)
-    entry = cpv.validate_one(tmp_path / "X.Report", CLI)
-    assert seen[0][1] == "validate" and str(tmp_path / "X.Report") in seen[0] and "--path" not in seen[0]
+    entry = cpv.validate_one(Path("X.Report"), CLI)
+    assert seen == [[CLI, "validate", "X.Report", "--format", "text"]]
     assert entry["status"] == status
     assert all(word not in entry.get("reason", "") for word in ("http", "SYNTHETIC_NAME", "NOT_CODE", "private"))
     if codes is not None:
@@ -104,7 +117,26 @@ def test_validate_one_classifies_the_cli_result(monkeypatch, tmp_path, returncod
         assert "schema validation was not established" in entry["reason"]
 
 
+def test_grouped_and_single_warnings_remain_visible_without_blocking(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Count occurrences across codes and streams, not headings or private diagnostic prose."""
+    (tmp_path / "pbip" / "W.Report").mkdir(parents=True)
+    monkeypatch.setattr(cpv, "find_cli", lambda _explicit=None: CLI)
+    _fake_run(monkeypatch, 0, GROUP + GROUP_SUMMARY.replace("38", "39") + "\0WARN [PBIR_OTHER] private ×12\n")
+    report = cpv.scan(tmp_path)
+    assert report["status"] == "OK"
+    finding = report["findings"][0]
+    assert finding["warnings"] == 39 and finding["codes"] == []
+    assert finding["warning_codes"] == ["PBIR_OTHER", "PBIR_SLICER_HEADER_MAY_CLIP"]
+    text = cpv.render(report)
+    assert "39" in text and all(code in text for code in finding["warning_codes"])
+    assert "private" not in text + str(finding)
+
+
 def test_unreadable_validator_text_is_unestablished_not_a_crash(monkeypatch, tmp_path) -> None:
+    """A decoding failure cannot establish structural validity."""
+
     def _run(*_a, **_k):
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
@@ -123,7 +155,7 @@ def test_missing_cli_or_report_skips_and_empty_discovery_is_waived_only_when_dec
 
 
 @pytest.mark.parametrize(
-    ("returncode", "stdout", "status", "needles"),
+    "case",
     [
         (1, "", "ERROR", ["TOOLING fault"]),
         (0, GAP_TEXT, "ERROR", ["schema validation was not established"]),
@@ -137,8 +169,11 @@ def test_missing_cli_or_report_skips_and_empty_discovery_is_waived_only_when_dec
         ),  # unidentified warning: defect kept, coverage unknown, no schema claim
     ],
 )
-def test_scan_status_and_render(monkeypatch, tmp_path, returncode, stdout, status, needles) -> None:
-    """ERROR is loud and non-blocking; only INVALID refuses, and the repair is bind, not delete."""
+def test_scan_status_and_render(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: tuple[int, str, str, list[str]]
+) -> None:
+    """Keep unavailable validation distinct from a genuine report defect."""
+    returncode, stdout, status, needles = case
     (tmp_path / "pbip" / "W.Report").mkdir(parents=True)
     monkeypatch.setattr(cpv, "find_cli", lambda _explicit=None: CLI)
     _fake_run(monkeypatch, returncode, stdout)
@@ -154,7 +189,12 @@ def test_main_exit_codes_and_warn_only_certify_nothing(monkeypatch, tmp_path, ca
     """0 clean, 1 defect (even beside a schema gap), 2 not established; --warn-only exits 0 but says so."""
     (tmp_path / "pbip" / "W.Report").mkdir(parents=True)
     monkeypatch.setattr(cpv, "find_cli", lambda _explicit=None: CLI)
-    for returncode, stdout, code in [(0, PASS_TEXT, 0), (1, FAIL_TEXT + GAP_TEXT, 1), (0, GAP_TEXT, 2)]:
+    for returncode, stdout, code in [
+        (0, PASS_TEXT, 0),
+        (0, GROUP + GROUP_SUMMARY, 0),
+        (1, FAIL_TEXT + GAP_TEXT, 1),
+        (0, GAP_TEXT, 2),
+    ]:
         _fake_run(monkeypatch, returncode, stdout)
         assert cpv.main([str(tmp_path), "--quiet"]) == code
     assert cpv.main([str(tmp_path), "--warn-only"]) == 0

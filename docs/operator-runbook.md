@@ -1963,6 +1963,9 @@ estate as *ready for review*, never as *validated*.
 `validate` exits 0 when it could not fetch the visual schema at all
 (`PBIR_SCHEMA_UNREACHABLE`), so `check_pbir_valid.py` treats that as **not validated** (exit 2, or 1 if a
 real defect is also present). Bare `preflight.ps1` `doctor` never tests the network.
+An ordinary warning such as `PBIR_SLICER_HEADER_MAY_CLIP` does not require permission to
+continue. The checker counts grouped occurrences (`×N`), reports the total and codes, and
+keeps them in `pbir-validity-check.json` for visual review. A count mismatch is not a pass.
 
 ❌ **The engine's own output currently fails `validate`** on this estate (§4.9, issue #108), so a red
 result there is not evidence about *your* migration.

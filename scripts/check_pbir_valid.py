@@ -95,7 +95,7 @@ SCHEMA_GAP_DETAIL = (
 )
 _RANK = {"OK": 0, "ERROR": 1, "INVALID": 2}
 
-_HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)[ \t]+\[([^\]\r\n]*)\]", re.MULTILINE)
+_HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)[ \t]+\[([^\]\r\n]*)\]([^\r\n]*)", re.MULTILINE)
 _LOOSE_RE = re.compile(r"^(?:ERROR|WARN(?:ING)?)\b", re.MULTILINE)
 _CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _SUMMARY_RE = re.compile(
@@ -123,6 +123,22 @@ def find_reports(root: Path) -> list[Path]:
     if (root / "reports").is_dir() and not (root / "pbip").is_dir():
         return []
     return shipping_reports(root)
+
+
+def _warning_count(headers: list[tuple[str, str, str]]) -> int | None:
+    """The CLI groups occurrences as `WARNING [CODE] ×N`; older headers describe one item."""
+    total = 0
+    for level, _, suffix in headers:
+        if level == "ERROR":
+            continue
+        if not suffix.lstrip().startswith("×"):
+            total += 1
+            continue
+        group = re.fullmatch(r"[ \t]+×([1-9][0-9]{0,5})[ \t]*", suffix)
+        if not group:
+            return None
+        total += int(group[1])
+    return total
 
 
 def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
@@ -154,17 +170,18 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     counts = summaries[0] if len(summaries) == 1 else None  # several summaries are ambiguous
     # Only the code in an unindented header names a diagnostic; prose lines below it are never read.
     # An unrecognisable code still marks a header; its text is never reflected.
-    headers = [(level, code if _CODE_RE.fullmatch(code) else "UNRECOGNISED") for level, code in _HEADER_RE.findall(out)]
-    defects = sorted({code for level, code in headers if level == "ERROR"})
-    gap = any(code == SCHEMA_UNREACHABLE for _level, code in headers)
-    # One decision for both paths: warnings are accounted for only when the summary count equals the
-    # warnings whose code was actually read.
+    headers = [
+        (level, code if _CODE_RE.fullmatch(code) else "UNRECOGNISED", suffix)
+        for level, code, suffix in _HEADER_RE.findall(out)
+    ]
+    defects = sorted({code for level, code, _ in headers if level == "ERROR"})
+    gap = any(code == SCHEMA_UNREACHABLE for _, code, _ in headers)
     # Every unindented ERROR/WARN line must have parsed as a header with a readable code.
     unaccounted = (
         not counts
         or len(_LOOSE_RE.findall(out)) != len(headers)
-        or int(counts[1]) != len([c for lv, c in headers if lv != "ERROR"])
-        or any(c == "UNRECOGNISED" for _lv, c in headers)
+        or int(counts[1]) != _warning_count(headers)
+        or any(code == "UNRECOGNISED" for _, code, _ in headers)
     )
 
     if proc.returncode != 0 and (defects or (counts and counts[0] != "0")):
@@ -194,7 +211,15 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     ):
         reason = SCHEMA_GAP_DETAIL if gap else "validator exit status and diagnostics disagree"
         return unestablished(reason, exit_code=proc.returncode, schema_unreachable=gap)
-    return {"report": str(report), "status": "valid", "exit_code": 0, "codes": [], "errors": 0}
+    return {
+        "report": str(report),
+        "status": "valid",
+        "exit_code": 0,
+        "codes": [],
+        "errors": 0,
+        "warnings": int(counts[1]),
+        "warning_codes": sorted({code for level, code, _ in headers if level != "ERROR"}),
+    }
 
 
 def scan(root: Path, cli_path: str | None = None, report_free: bool = False) -> dict:
@@ -237,7 +262,13 @@ def render(report: dict) -> str:
         return f"PBIR VALIDITY CHECK: SKIPPED - {report.get('reason', 'validator unavailable')}"
     scanned = report.get("reports_scanned", 0)
     if status == "OK":
-        return f"PBIR VALIDITY CHECK: OK - {scanned} report(s) pass first-party structural validation."
+        result = f"PBIR VALIDITY CHECK: OK - {scanned} report(s) pass first-party structural validation."
+        findings = report.get("findings", [])
+        warnings = sum(f.get("warnings", 0) for f in findings)
+        if warnings:
+            codes = sorted({code for f in findings for code in f.get("warning_codes", [])})
+            result += f" {warnings} non-blocking warning(s): {', '.join(codes)}."
+        return result
     if status == "ERROR":
         lines = [
             f"PBIR VALIDITY CHECK: ERROR - the validator could not form an opinion on "
