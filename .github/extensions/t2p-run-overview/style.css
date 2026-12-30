@@ -178,13 +178,14 @@ button.chart-row:hover, button.chart-row[aria-pressed=true] { background: var(--
 .slice { padding: 3px 10px; }
 .books { margin-top: 0; }
 .book { border-top: 1px solid var(--rule); padding: 9px 8px; }
-.book > summary, .columns { display: grid; grid-template-columns: minmax(0,1.65fr) minmax(8rem,1fr) 6rem 7rem; align-items: center; gap: 12px; color: var(--fg); font-variant-numeric: tabular-nums; font-size: 13px; }
+.book > summary, .columns { display: grid; grid-template-columns: 1fr 1.45fr minmax(7rem,1fr) 5.5rem 6.5rem; align-items: center; gap: 12px; color: var(--fg); font-variant-numeric: tabular-nums; font-size: 13px; }
 .columns { margin-bottom: 4px; padding: 0 8px; color: var(--muted); font-size: 12px; }
 .columns strong { color: var(--fg); font-size: 14px; }
 .columns strong span { margin-left: 4px; font-weight: 400; }
-.book-name { font-weight: 600; font-size: 14px; padding-left: 16px; position: relative; }
-.book-name::before { content: "›"; position: absolute; left: 0; color: var(--muted); font-size: 18px; }
-.book[open] .book-name::before { transform: rotate(90deg); }
+.book-name { font-weight: 600; font-size: 14px; }
+.book-project, .project-heading { padding-left: 16px; position: relative; }
+.book-project::before { content: "›"; position: absolute; left: 0; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 18px; }
+.book[open] .book-project::before { transform: translateY(-50%) rotate(90deg); }
 .book[open], .book:hover { background: var(--soft); }
 .book small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
 .score, .tier, .columns > :last-child { text-align: right; }
@@ -201,13 +202,15 @@ button.chart-row:hover, button.chart-row[aria-pressed=true] { background: var(--
 @media (max-width: 720px) {
     .filters { grid-template-columns: 1fr; }
     .bar .muted { display: none; }
-    .book > summary, .columns { grid-template-columns: minmax(0,1fr) 8rem 5rem 6.5rem; gap: 8px; }
+    .book > summary, .columns { grid-template-columns: 1fr 1.35fr 7rem 5rem 6rem; gap: 8px; }
     .book, .columns { padding-inline: 2px; }
 }
 @media (max-width: 580px) {
     .book > summary, .columns { grid-template-columns: minmax(0,1fr) 39%; gap: 0 8px; }
     .columns > span { display: none; }
-    .book-name { grid-row: span 3; }
+    .book-project { grid-column: 1; grid-row: 1 / 3; font-size: 12px; }
+    .book-name { grid-column: 1; grid-row: 3; padding-left: 16px; }
+    .volume { grid-column: 2; grid-row: 1; }
     .volume { justify-content: end; gap: 3px; flex-wrap: wrap; }
     .volume .track { flex-basis: 100%; height: 4px; order: 3; }
     .compact { display: inline; }

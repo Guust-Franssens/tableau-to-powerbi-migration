@@ -1,7 +1,7 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
 import { bindingHeadline, displayNames, lineageOnly, needsPanelRead, projectLabels, reconcileFilters, recordedCost, selectBooks, unitEvidence, usageCuts } from "./workspace.mjs";
 import { analysisPanel } from "./analysis.mjs";
-import { projectBrowser, projectIndex } from "./estate.mjs";
+import { inventoryProjects, projectBrowser, projectIndex } from "./estate.mjs";
 
 const key = new URLSearchParams(location.search).get("k") ?? "";
 const root = document.getElementById("root");
@@ -114,6 +114,7 @@ function assessmentView(env) {
     const incomplete = env.assessment.assessment === "degraded_primary";
     const cuts = incomplete ? [] : usageCuts(plan);
     const index = projectIndex(plan);
+    const inventory = inventoryProjects(index, books);
     const projectNames = projectLabels({...plan, project_tree: index.items});
     const bookName = displayNames(books, projectNames);
     const sourceName = displayNames(plan.datasources, projectNames);
@@ -157,8 +158,12 @@ function assessmentView(env) {
         const complexity = b.complexity == null ? "Unknown" : show(b.complexity);
         const uncertain = plan.tiers_provisional || plan.sparse;
         const refs = references.get(b.luid);
+        const { top, parent, path, showPath } = inventory.get(b);
         return h("details", { class: "book" },
-            h("summary", {}, workbookLabel(b, "book-name"),
+            h("summary", {},
+                h("span", {class: "book-project", title: path ?? parent},
+                    showPath ? (path ?? parent) : [top ? h("small", {}, top) : null, h("span", {}, parent)]),
+                h("span", {class: "book-name"}, show(b.name)),
                 b.views_lifetime == null ? h("span", { class: "volume" }, "Unknown") :
                 h("span", { class: "volume" }, h("span", {class: "track", "aria-hidden": "true"},
                     h("span", {style: `width:${100 * b.views_lifetime / maxViews}%`})),
@@ -167,6 +172,7 @@ function assessmentView(env) {
                 h("span", {class: "tier"}, h("span", {class: "compact"}, "Tier: "), label(b.tier), uncertain ? " (unproven)" : "")),
             h("p", {}, uncertain ? "Incomplete signals. Do not rely on the proposed tier." : b.tier_reason),
             h("dl", {}, [
+                ["Project path", path ?? `Path unknown · ${parent}`],
                 ["Workbook ID", b.luid], ["Sources", providers.get(b.luid)?.join(", ") || "No confirmed links"],
                 ...(refs ? [["Unresolved", h("div", {class: "references"}, refs.map((ref, i) =>
                     h("button", {type: "button", onclick: () => analysis.openReference(ref)},
@@ -280,7 +286,8 @@ function assessmentView(env) {
         activeFilters,
         books.some(b => b.complexity_understated && b.complexity != null) ?
             h("p", { id: "score-note", class: "muted" }, "* Workbook scores exclude calculations in published sources.") : null,
-        h("div", {class: "columns"}, h("strong", {}, "Workbooks ", count), h("span", {}, "Lifetime views ↓"),
+        h("div", {class: "columns"}, h("span", {class: "project-heading", title: "Top-level project and direct parent"}, "Project"),
+            h("strong", {}, "Workbooks ", count), h("span", {}, "Lifetime views ↓"),
             h("span", {class: "score"}, "Complexity"), h("span", {}, "Proposed tier")),
         list,
         h("p", { class: "muted" }, "Zero views do not prove disuse. Tiers are suggestions, not approvals."));

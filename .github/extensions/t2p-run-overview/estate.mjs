@@ -50,6 +50,35 @@ export function projectIndex(plan) {
     return { root, items: items.sort(byName), projects };
 }
 
+export function workbookProject(index, book) {
+    const owner = index.projects.get(book.project_luid);
+    if (!owner) return { top: null, parent: book.project || "Project unknown", path: null };
+    const first = owner.path[0];
+    return {
+        top: first === owner ? null : first.label ?? "Top level unknown",
+        parent: owner.label,
+        path: owner.path_label,
+    };
+}
+
+// Two branches can have the same root, leaf and workbook name. Show the middle path only then.
+export function inventoryProjects(index, books) {
+    const rows = new Map();
+    const seen = new Map();
+    for (const book of books) {
+        const project = workbookProject(index, book);
+        const key = JSON.stringify([project.top, project.parent, book.name]);
+        const previous = seen.get(key);
+        if (previous) {
+            previous.showPath = true;
+            project.showPath = true;
+        }
+        seen.set(key, project);
+        rows.set(book, project);
+    }
+    return rows;
+}
+
 export function projectBrowser(h, index, site, filters, select) {
     const { root, items, projects } = index;
     const panel = h("details", { class: "explorer" });

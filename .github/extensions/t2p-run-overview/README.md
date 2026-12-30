@@ -15,6 +15,8 @@ Open a local assessment to explore a Tableau site, or a migration to see blocker
 
 **Browse projects** follows the recorded site hierarchy. Open a subproject or search its path. Counts describe direct contents, not all descendants. Choosing an asset or a direct-workbook filter replaces earlier list filters. Missing or cyclic paths stay separate under **Project not established**.
 
+The workbook list leads with **Project**: the top-level project above the direct parent, shown once if they are the same project. Expand a workbook for the full path.
+
 **Pin assessment** remembers one assessment per site in this Copilot session. Open a migration with **Change run**, then use **View assessment** and **Back to migration**. Refresh reads local evidence, not Tableau. Unpin from the original assessment. Runs without a known site or hosts without session storage can still be opened directly.
 
 In **Usage**, each row shows a target (80% or 99%), the first rank to reach it and the actual share of views. Select a row to filter the list, or select it again to clear. **Complexity** follows the filtered list. Other charts describe the whole assessment. **Reset** clears filters.
