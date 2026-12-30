@@ -104,8 +104,7 @@ far more reliable than asking an LLM to re-derive this structure from raw XML on
   identifiers supply the effective schema, require a recorded database, and refuse ambiguous or
   conflicting database evidence. All ordinary candidates for a leg must resolve to one schema.
   Unsupported connectors, unsafe identifiers or ambiguous bindings remain unresolved, not guessed.
-  Custom-SQL candidates retain their datasource-wide identity policy; this does not authorize
-  executing custom SQL through automatic refresh.
+  Custom-SQL candidates retain their datasource-wide identity policy.
 
   `_key_from_resolved_scope` hashes the connector/endpoint identity, including effective schema
   and sorted unique `ordinary_tables` when resolved (`null` on resolution failure). Class/server

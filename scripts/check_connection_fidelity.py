@@ -2237,10 +2237,8 @@ def render(report: dict[str, Any], *, verbose: bool = False) -> str:
     lines.extend(_skipped_unit_lines(report))
     lines.append(
         "  DOWNGRADED = connect the semantic model to the live upstream system (the packaged extract "
-        "is only Tableau's cache), or - if materialising IS correct - record the decision. On the "
-        "parser path that is a build-stage limitations_encountered entry (stage semantic_build) or a "
-        "generated-edit declaration; an engine bundle has no limitations_encountered, so there it is "
-        "the generated-edit declaration."
+        "is only Tableau's cache), then refresh against the live source with `t2p refresh`; a sign-in "
+        "dialog needs a human."
     )
     return "\n".join(lines)
 

@@ -61,7 +61,14 @@ AGENTS_DOC = REPO_ROOT / "AGENTS.md"
 RUNBOOK = REPO_ROOT / "docs" / "operator-runbook.md"
 CAPABILITY_WIRING = REPO_ROOT / "docs" / "agent-capability-wiring.md"
 # Refresh machinery the UIA-default change removed; teaching any of it hands the operator an exit 2.
-REMOVED_REFRESH_MACHINERY = ("--calculate-only", "--measures-only", "ImageSave", "NuGet")
+REMOVED_REFRESH_MACHINERY = (
+    "--calculate-only",
+    "--measures-only",
+    "ImageSave",
+    "NuGet",
+    "--automatic-source-scope",
+    "operator-only",
+)
 # Issue #831: any blocking dialog is a human stop, so a verdict table carries only these live tokens.
 LIVE_VERDICT_TOKENS = (
     "READY",
@@ -508,31 +515,23 @@ def test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop() -
     text = LIVE_SOURCE_SKILL.read_text(encoding="utf-8")
     for needle, diagnostic in [
         (r"python scripts\check_bundle_sources.py <bundle> --spec <spec>", "live-source skill lost static check"),
-        ("--pid <pid> --canaries", "live-source skill lost canary refresh"),
+        ("t2p refresh <pbip> --canaries", "live-source skill lost canary refresh"),
         ("**before dispatching builders**", "live-source skill lost builder order"),
         ("**A dialog is a human stop.**", "live-source skill lost human stop"),
         ("Never type, paste or store", "live-source skill lost no-secrets rule"),
         ("PASS `data-evidence` row", "live-source skill lost data evidence"),
         ("same-run PASS `data-evidence` row", "live-source skill lost same-run evidence"),
-        ("trusted engine-emission snapshot, never the live model", "live-source skill lost trusted source identity"),
         (
             "Structural refusals do **not** prove missing credentials",
             "live-source skill lost structural stop distinction",
-        ),
-        ("Never drop the flag or switch refresh routes", "live-source skill lost fail-closed qualification"),
-        (
-            "A refresh without `--automatic-source-scope` remains operator-only",
-            "live-source skill lost operator-only consent",
-        ),
-        (
-            "[<table> ...] --automatic-source-scope <expected-sources.json>",
-            "live-source skill lost mandatory automatic source scope",
         ),
         ("Never downgrade a live source to model-only.", "live-source skill lost real-data requirement"),
     ]:
         assert needle in text, diagnostic
     for retired in ("probe_live_source", "probe_bundle", r"scripts\credential_gate.py", "authorize", "earned clear"):
         assert retired not in text, f"live-source skill names retired gate machinery {retired!r}"
+    for retired in REMOVED_REFRESH_MACHINERY:
+        assert retired not in text, f"live-source skill teaches removed refresh machinery {retired}"
     static_row = _table_row(SCRIPTS_README, "check_bundle_sources.py")
     assert "Offline, credential-free source checks" in static_row, "script index lost static source check"
     assert "M_PARAM_UNDEFINED" in static_row and "SOURCE_COLLAPSED" in static_row
@@ -550,7 +549,6 @@ def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
     runbook = " ".join(RUNBOOK.read_text(encoding="utf-8").split())
     for needle, diagnostic in (
         ("Desktop UI Automation is the standard refresh route.", "runbook lost uia default"),
-        ("agents keep the two-step route", "runbook lost operator-only boundary"),
         ("REFRESH_STATUS", "runbook lost progress lines"),
         ("fail at argument parsing with exit 2", "runbook lost removed-flag exit"),
     ):
@@ -560,7 +558,7 @@ def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
         ("`process_jobs=0` is not completion", "refresh skill lost typed completion"),
         ("--save-only --pid <pid> --canaries", "refresh skill lost save-only"),
         ("bridge reports `hasUnsavedChanges: false`; otherwise stop for a human", "refresh skill lost clean reload"),
-        ("A refresh without `--automatic-source-scope` is operator-only.", "refresh skill lost operator-only"),
+        ("A Desktop dialog is still a human stop (exit 3)", "refresh skill lost dialog stop"),
     ):
         assert needle in skill, diagnostic
     for retired in REMOVED_REFRESH_MACHINERY:
@@ -595,31 +593,10 @@ def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
         ),
         (
             LIVE_SOURCE_SKILL,
-            "trusted engine-emission snapshot, never the live model",
-            "live model copied into a matching snapshot",
-            test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop,
-            "live-source skill lost trusted source identity",
-        ),
-        (
-            LIVE_SOURCE_SKILL,
             "Structural refusals do **not** prove missing credentials",
             "Structural refusals prove missing credentials",
             test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop,
             "live-source skill lost structural stop distinction",
-        ),
-        (
-            LIVE_SOURCE_SKILL,
-            "Never drop the flag or switch refresh routes",
-            "Drop the flag or switch refresh routes",
-            test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop,
-            "live-source skill lost fail-closed qualification",
-        ),
-        (
-            LIVE_SOURCE_SKILL,
-            "[<table> ...] --automatic-source-scope <expected-sources.json>",
-            "[<table> ...] [--automatic-source-scope <expected-sources.json>]",
-            test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop,
-            "live-source skill lost mandatory automatic source scope",
         ),
         (
             SCRIPTS_README,
@@ -630,17 +607,10 @@ def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
         ),
         (
             LIVE_SOURCE_SKILL,
-            "--pid <pid> --canaries",
-            "--pid <pid> --ui-refresh --canaries",
+            "t2p refresh <pbip> --canaries",
+            "t2p refresh <pbip> --no-save --canaries",
             test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop,
             "live-source skill lost canary refresh",
-        ),
-        (
-            LIVE_SOURCE_SKILL,
-            "A refresh without `--automatic-source-scope` remains operator-only",
-            "A refresh without `--automatic-source-scope` is automatic",
-            test_live_source_skill_routes_through_the_shipped_model_and_a_human_stop,
-            "live-source skill lost operator-only consent",
         ),
         (
             AGENTS_DOC,
@@ -665,10 +635,10 @@ def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
         ),
         (
             PBIP_REFRESH_SKILL,
-            "A refresh without `--automatic-source-scope` is",
-            "A refresh without `--automatic-source-scope` is not",
+            "still a human stop (exit 3)",
+            "dismissed by the agent (exit 3)",
             test_host_refresh_contract_is_uia_with_operator_safeguards,
-            "refresh skill lost operator-only",
+            "refresh skill lost dialog stop",
         ),
         (
             PBIP_REFRESH_SKILL,
