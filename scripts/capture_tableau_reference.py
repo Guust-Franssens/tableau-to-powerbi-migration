@@ -12,10 +12,8 @@ Providers, resolved by FITNESS (not availability):
                           accounted for - adopted, or named in the log with the reason it was not.
   - public_playwright   : Tableau Public only (implemented; needs --public-url + --view)
   - embedded_thumbnail  : extract thumbnails baked into the .twb (implemented; layout-hint only)
-  - server_rest         : Tableau Server/Cloud REST image export (provider NOT wired; the transport is
-                          implemented and live-tested in capture_tableau_oracle.py --images, which
-                          calls the same /views/{id}/image?resolution=high endpoint. What is missing
-                          here is the provider CONTRACT: the provenance manifest and state-pinning.)
+
+For Tableau Server/Cloud, use capture_tableau_oracle.py --images instead.
 
 Default is FAIL CLOSED: if nothing can produce a reference the script exits non-zero and asks for a
 source, unless --structural-only is passed (which records a blocked manifest and cannot claim
@@ -26,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
 import logging
 import re
@@ -36,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,20 +41,13 @@ from pathlib import Path
 import check_reference_readiness as readiness
 import object_identity as oid
 from current_artifact_revision import RevisionError, read_json
+from migration_bundle import sha256_file as _sha256
 from package_unit import write_json
 from reference_evidence import MANUAL_NAME_PREFIX as MANUAL_PREFIX
-from reference_evidence import MIN_RENDER_EDGE, reference_candidate
+from reference_evidence import CAP_LAYOUT, CAP_TEXT, CAP_VALIDATION, MIN_RENDER_EDGE, reference_candidate
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("capture-reference")
-
-# Capabilities a provider's output is fit FOR (see docs/reference-capture.md). Only outputs carrying
-# "validation_grade" may be used by the validator to sign off visual fidelity.
-CAP_LAYOUT = "layout_grade"
-CAP_TEXT = "text_readable"
-CAP_STATE = "state_reproducible"
-CAP_REVISION = "revision_bound"
-CAP_VALIDATION = "validation_grade"
 
 # Node/Playwright capture script. Kept inline so the tool is a single file; Chromium is already
 # installed for this repo. Uses the documented Tableau-Public technique (domcontentloaded + explicit
@@ -91,14 +82,6 @@ def _utcnow() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _png_dimensions(path: Path) -> dict[str, int] | None:
     """Read pixel width/height from a PNG's IHDR chunk without extra dependencies."""
     try:
@@ -116,13 +99,10 @@ def _is_valid_png(path: Path) -> bool:
     """Did a GENERATED capture produce a real render? Size is a fair proxy *here* only.
 
     A Playwright run that lands on an error/consent page still writes a PNG, and that PNG is small.
-    Do NOT reuse this for a file a human handed over - see `MIN_MANUAL_EDGE`.
+    Do NOT reuse this for a file a human handed over - see `_manual_rejection`.
     """
     return path.exists() and path.stat().st_size > 20000 and _png_dimensions(path) is not None
 
-
-# A legible, mostly flat PNG can compress below 20 KB. Use readiness's pixel floor, not file size.
-MIN_MANUAL_EDGE = MIN_RENDER_EDGE
 
 # Files this toolkit itself writes into `reference/`. They are not failed manual candidates, so they
 # must never appear in a rejection list - `capture_powerbi_pages.py` lands `powerbi-*.png` beside the
@@ -167,10 +147,6 @@ def _spec_objects(slug_dir: Path) -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
-
-
-def _dashboard_names(slug_dir: Path) -> list[str]:
-    return [d.get("name", "dashboard") for d in _spec_objects(slug_dir).get("dashboards", [])]
 
 
 def _identities(slug_dir: Path, workbook: Path | None) -> list[oid.ObjectIdentity]:
@@ -266,8 +242,8 @@ def _manual_rejection(path: Path) -> str | None:
     dims = _png_dimensions(path)
     if dims is None:
         return "not a readable PNG (no PNG signature/IHDR) - re-export or re-save it as a real .png"
-    if min(dims["w"], dims["h"]) < MIN_MANUAL_EDGE:
-        return f"{dims['w']}x{dims['h']} px is below the {MIN_MANUAL_EDGE}px legibility floor"
+    if min(dims["w"], dims["h"]) < MIN_RENDER_EDGE:
+        return f"{dims['w']}x{dims['h']} px is below the {MIN_RENDER_EDGE}px legibility floor"
     return None
 
 
@@ -305,24 +281,6 @@ def collect_manual(reference_dir: Path, reserved: set[Path] | None = None, *, al
     return scan
 
 
-def capture_server_rest(_slug_dir: Path) -> list[dict] | None:
-    """NOT WIRED: Tableau Server/Cloud REST image export. The transport already exists elsewhere.
-
-    ``capture_tableau_oracle.py --images`` calls the same ``/views/{id}/image?resolution=high``
-    endpoint against a live site, with ``401002`` re-auth, classified transient/credential failures
-    and jittered backoff. Do not reimplement it here; what is missing is this provider's *contract*.
-    """
-    raise NotImplementedError(
-        "server_rest is not wired into this provider chain -- but the REST image transport IS "
-        "implemented and live-tested. Use: python scripts/capture_tableau_oracle.py --out <dir> --images "
-        "(same /views/{id}/image?resolution=high endpoint, with retry/re-auth hardening). "
-        "What is still missing HERE is the provider contract, not the endpoint: the provenance "
-        "manifest (layout_grade/text_readable/state_reproducible/revision_bound/validation_grade, "
-        "without which the validator will not grade visual fidelity) and state-pinning via "
-        "?vf_<field>=<value>. See docs/reference-capture.md and issue #194."
-    )
-
-
 def _dashboard_record(name: str, image: Path, reference_dir: Path, state_rec: dict) -> dict:
     dims = _png_dimensions(image) or {}
     state = {
@@ -350,32 +308,28 @@ def _matches(name: str, objects: list[oid.ObjectIdentity], kind: str | None) -> 
     return [obj for obj in objects if index.resolve(obj).outcome == oid.UNIQUE]
 
 
-def _manual_capabilities(args: argparse.Namespace) -> list[str]:
-    """Retain the explicit standalone assertion, never infer it from a file or a previous capture."""
-    if getattr(args, "manual_validation_grade", False):
-        log.warning("--manual-validation-grade records YOUR assertion, not independent verification.")
-        return [CAP_LAYOUT, CAP_TEXT, CAP_VALIDATION]
-    return [CAP_LAYOUT, CAP_TEXT]
-
-
 def _manual_records(
     reference_dir: Path, objects: list[oid.ObjectIdentity], args: argparse.Namespace, reserved: set[Path]
 ) -> tuple[dict[Path, dict], set[str]]:
     """Keep unresolved images untyped. A kind assertion cannot choose between two page names."""
     scan = collect_manual(reference_dir, reserved, allow_bare=bool(args.bundle))
-    for path, reason in scan.rejected:
-        log.error("REJECTED, not missing: %s: %s", path.name, reason)
+    for img, reason in scan.rejected:
+        log.error("REJECTED, not missing: %s: %s", img.name, reason)
     assignments = {}
     for img in scan.adopted:
         hits = _matches(img.stem, objects, args.manual_object_type)
         assignments[img] = hits[0] if len(hits) == 1 else None
 
+    counts = Counter(assignments.values())
+    capabilities = [CAP_LAYOUT, CAP_TEXT]
+    if args.manual_validation_grade:
+        log.warning("--manual-validation-grade records YOUR assertion, not independent verification.")
+        capabilities.append(CAP_VALIDATION)
     records = {}
     unmapped = set()
-    capabilities = _manual_capabilities(args)
     for img, obj in assignments.items():
         # Writing the exact source spelling can itself introduce a second prefix alias.
-        if obj and list(assignments.values()).count(obj) == 1 and _matches(obj.name, objects, obj.kind) == [obj]:
+        if obj and counts[obj] == 1 and _matches(obj.name, objects, obj.kind) == [obj]:
             kind = obj.kind
         else:
             kind = args.manual_object_type if not _matches(img.stem, objects, None) else None
@@ -460,14 +414,14 @@ def _merge_manual(
 
 def _run_providers(args: argparse.Namespace, reference_dir: Path, workbook: Path | None, slug_dir: Path) -> list[dict]:
     """Only an initial capture or explicit rebuild may run automatic providers."""
-    public_records: list[dict] = []
     if args.public_url and args.view:
-        dashboards = _dashboard_names(slug_dir) or ["dashboard"]
-        out = reference_dir / _slug_for(dashboards[0]) / "default.png"
+        dashboards = _spec_objects(slug_dir).get("dashboards", [])
+        name = dashboards[0].get("name", "dashboard") if dashboards else "dashboard"
+        out = reference_dir / _slug_for(name) / "default.png"
         state_rec = capture_public_playwright(args.public_url, args.view, out)
         if state_rec:
-            public_records.append(_dashboard_record(dashboards[0], out, reference_dir, state_rec))
-    if not public_records and workbook:
+            return [_dashboard_record(name, out, reference_dir, state_rec)]
+    if workbook:
         thumbnails = [
             _dashboard_record(rec["name"], rec["image"], reference_dir, rec)
             for rec in extract_embedded_thumbnail(workbook, reference_dir / "_thumbnails") or []
@@ -475,20 +429,7 @@ def _run_providers(args: argparse.Namespace, reference_dir: Path, workbook: Path
         if thumbnails:
             log.warning("using embedded thumbnails - LAYOUT HINT ONLY, not validation-grade")
             return thumbnails
-    return public_records
-
-
-def _capture_requested_server(slug_dir: Path) -> tuple[int, list[dict] | None]:
-    """Run an explicit Server capture request; return an exit code plus records on success."""
-    try:
-        server_records = capture_server_rest(slug_dir)
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        log.error("Server capture requested (--server-rest) but: %s", exc)
-        return 3, None
-    if not server_records:
-        log.error("Server capture requested (--server-rest) but no records were returned")
-        return 3, None
-    return 0, server_records
+    return []
 
 
 def _bundle_unit(bundle: Path, workbook: Path, reference: Path) -> dict | None:
@@ -577,6 +518,9 @@ def _request_screenshots(bundle: Path, workbook: Path, reference: Path) -> bool:
 
 def resolve_and_capture(args: argparse.Namespace) -> int:
     """Acquisition is not a readiness verdict; partial captures may still need screenshots."""
+    if args.server_rest:
+        log.error("--server-rest is unavailable here. Use capture_tableau_oracle.py --out <dir> --images instead.")
+        return 3
     slug_dir = Path(args.slug_dir).resolve()
     if not slug_dir.is_dir():
         raise ValueError(f"not a directory: {slug_dir}")
@@ -586,23 +530,6 @@ def resolve_and_capture(args: argparse.Namespace) -> int:
         raise ValueError("Cannot establish visible pages without the workbook. Supply its path with --source.")
     if workbook and (not workbook.is_file() or workbook.suffix.lower() not in {".twb", ".twbx"}):
         raise ValueError("Select an existing .twb or .twbx with --source.")
-
-    # A requested-but-unavailable Server must HALT, not silently fall through to a lower-fidelity
-    # source. Merely inheriting credentials from an unrelated `.env` is not a capture request.
-    if args.server_rest and not args.structural_only:
-        status, server_records = _capture_requested_server(slug_dir)
-        if status:
-            return status
-        write_json(
-            reference_dir / "manifest.json",
-            {
-                "captured_at": _utcnow(),
-                "source_workbook_sha256": _sha256(workbook) if workbook else None,
-                "dashboards": server_records,
-            },
-            atomic=True,
-        )
-        return 0
 
     captured, needs_mapping = _capture(args, slug_dir, workbook)
     if args.bundle and workbook:
@@ -626,9 +553,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bundle", type=Path, help="single-workbook conversion bundle for visible page requests")
     parser.add_argument("--source", type=Path, help="exact .twb or .twbx (otherwise discovered in source/ or in/)")
     parser.add_argument("--public-url", help="Tableau Public workbookRepoUrl (demo provider)")
-    parser.add_argument(
-        "--env", type=Path, default=Path(".env"), help="git-ignored KEY=VALUE credentials (default .env)"
-    )
+    parser.add_argument("--env", help=argparse.SUPPRESS)
     parser.add_argument("--server-rest", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--view", help="Tableau Public view name (with --public-url)")
     parser.add_argument(

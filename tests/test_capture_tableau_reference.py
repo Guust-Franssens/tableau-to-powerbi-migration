@@ -1,20 +1,13 @@
-"""Regression tests for explicit Server intent in ``capture_tableau_reference.py``.
-
-Also covers the ``manual`` provider — the whole of the bring-your-own-screenshots route (issue #519).
-Everything a user drops into ``reference/`` must be ACCOUNTED FOR: adopted, or named in the output
-with the reason it was not. A rejected file that produces no artifact, no log line and no exit-code
-difference is this repository's dominant defect class, and it fires on the first thing a first-time
-user tries.
-"""
+"""Offline reference capture: account for every dropped screenshot and never substitute providers."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
-import struct
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -30,27 +23,6 @@ from test_check_reference_readiness import (  # noqa: E402  # pylint: disable=wr
     write_report,
     write_workbook,
 )
-
-
-def _png(path: Path, width: int = 1440, height: int = 900, payload: int = 900) -> Path:
-    """A structurally valid PNG of a chosen pixel size and a chosen (small) byte size."""
-    header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", width, height)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(header + b"\x00" * payload)
-    return path
-
-
-def _spec(slug_dir: Path, dashboards: tuple[str, ...] = ("Detail",), worksheets: tuple[str, ...] = ()) -> None:
-    slug_dir.mkdir(parents=True, exist_ok=True)
-    (slug_dir / "migration-spec.json").write_text(
-        json.dumps(
-            {
-                "dashboards": [{"name": name} for name in dashboards],
-                "worksheets": [{"name": name} for name in worksheets],
-            }
-        ),
-        encoding="utf-8",
-    )
 
 
 def _write_embedded_thumbnail(slug_dir: Path) -> None:
@@ -76,115 +48,23 @@ def test_process_server_env_does_not_preempt_offline_cli_capture(tmp_path: Path,
     assert manifest["dashboards"][0]["states"][0]["provider"] == "embedded_thumbnail"
 
 
-def test_explicit_server_cli_request_does_not_reuse_existing_manifest(tmp_path: Path, monkeypatch) -> None:
-    """An existing offline manifest cannot bypass an explicit Server request."""
-    slug_dir = tmp_path / "workbook"
-    reference_dir = slug_dir / "reference"
-    reference_dir.mkdir(parents=True)
-    (reference_dir / "manifest.json").write_text('{"dashboards": [{"name": "stale"}]}\n', encoding="utf-8")
-
-    def unavailable_server(_slug_dir: Path) -> list[dict] | None:
-        raise NotImplementedError("not wired")
-
-    monkeypatch.setattr(capture, "capture_server_rest", unavailable_server)
-
-    assert capture.main([str(slug_dir), "--server-rest"]) == 3
+def test_server_request_refused_before_file_access_or_fallback(tmp_path: Path, caplog) -> None:
+    """Neither an inaccessible root nor usable offline evidence changes the Server refusal."""
+    path = write_reference(tmp_path, [("Detail", "manual", ["layout_grade"])]) / "manifest.json"
+    prior = path.read_bytes()
+    assert capture.main([str(tmp_path), "--server-rest"]) == 3
+    assert "--server-rest" in caplog.text and "capture_tableau_oracle.py" in caplog.text
+    with patch.object(Path, "resolve", side_effect=PermissionError) as resolve:
+        assert capture.main([str(tmp_path), "--server-rest", "--structural-only", "--force"]) == 3
+        resolve.assert_not_called()
+        assert capture.main([str(tmp_path)]) == 2
+    assert path.read_bytes() == prior
 
 
-def test_explicit_server_capture_fails_closed_on_empty_result(tmp_path: Path, monkeypatch) -> None:
-    """A provider that returns no records must not fall through to offline providers."""
-    slug_dir = tmp_path / "workbook"
-    _write_embedded_thumbnail(slug_dir)
-    monkeypatch.setattr(capture, "capture_server_rest", lambda _slug_dir: None)
-
-    assert capture.main([str(slug_dir), "--server-rest"]) == 3
-    assert not (slug_dir / "reference" / "manifest.json").exists()
-
-
-def test_explicit_server_capture_fails_closed_on_provider_error(tmp_path: Path, monkeypatch) -> None:
-    """Provider failures become the documented terminal exit instead of escaping."""
-    slug_dir = tmp_path / "workbook"
-    slug_dir.mkdir()
-
-    def failed_server(_slug_dir: Path) -> list[dict] | None:
-        raise ConnectionError("unreachable")
-
-    monkeypatch.setattr(capture, "capture_server_rest", failed_server)
-
-    assert capture.main([str(slug_dir), "--server-rest"]) == 3
-
-
-def test_explicit_server_capture_writes_returned_records(tmp_path: Path, monkeypatch) -> None:
-    """Successful Server records are written without invoking lower-fidelity providers."""
-    slug_dir = tmp_path / "workbook"
-    slug_dir.mkdir()
-    server_records = [
-        {
-            "name": "Server Dashboard",
-            "states": [
-                {
-                    "state_slug": "default",
-                    "state": {},
-                    "image": "server/dashboard.png",
-                    "provider": "server_rest",
-                    "capabilities": [
-                        capture.CAP_LAYOUT,
-                        capture.CAP_TEXT,
-                        capture.CAP_STATE,
-                        capture.CAP_REVISION,
-                        capture.CAP_VALIDATION,
-                    ],
-                    "dimensions": {"w": 1600, "h": 1100, "dpr": 2},
-                    "sha256": "server-render-sha",
-                    "numeric_oracle": None,
-                }
-            ],
-        }
-    ]
-    monkeypatch.setattr(capture, "capture_server_rest", lambda _slug_dir: server_records)
-
-    def unexpected_offline_call(*_args) -> list[dict]:
-        raise AssertionError("offline providers must not run after Server success")
-
-    monkeypatch.setattr(capture, "_run_providers", unexpected_offline_call)
-
-    assert capture.main([str(slug_dir), "--server-rest"]) == 0
-    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["dashboards"] == server_records
-
-
-def test_structural_only_is_an_explicit_escape_from_requested_server_capture(tmp_path: Path, monkeypatch) -> None:
-    """Structural-only must bypass even an explicit but unavailable Server provider."""
-    slug_dir = tmp_path / "workbook"
-    slug_dir.mkdir()
-
-    def unexpected_server_call(_slug_dir: Path) -> None:
-        raise AssertionError("structural-only must bypass an unavailable Server provider")
-
-    monkeypatch.setattr(capture, "capture_server_rest", unexpected_server_call)
-
-    assert capture.main([str(slug_dir), "--server-rest", "--structural-only"]) == 0
-    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["dashboards"] == []
-
-
-# ---------------------------------------------------------------------------------------------
-# The manual provider: bring-your-own-screenshots (issue #519)
-# ---------------------------------------------------------------------------------------------
-
-
-def test_a_small_but_valid_screenshot_is_adopted_and_never_silently_dropped(tmp_path: Path) -> None:
-    """The headline regression: a legible dashboard PNG under the old 20 KB byte floor."""
-    slug_dir = tmp_path / "workbook"
-    _spec(slug_dir)
-    dropped = _png(slug_dir / "reference" / "tableau-Detail.png")
-    assert dropped.stat().st_size < 20000, "fixture must sit under the OLD byte floor or it proves nothing"
-
-    assert capture.main([str(slug_dir)]) == 0
-    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
-    state = manifest["dashboards"][0]["states"][0]
-    assert state["provider"] == "manual"
-    assert state["image"] == "tableau-Detail.png"
+def test_structural_only_without_images_records_no_evidence(tmp_path: Path) -> None:
+    """A structural-only request can proceed without claiming a render."""
+    assert capture.main([str(tmp_path), "--structural-only"]) == 0
+    assert json.loads((tmp_path / "reference" / "manifest.json").read_bytes())["dashboards"] == []
 
 
 def test_request_only_missing_visible_pages_and_refresh_manual_files(tmp_path: Path, caplog, monkeypatch) -> None:
@@ -339,28 +219,17 @@ def test_prefix_alias_never_assigns_one_image_to_two_pages(tmp_path: Path, caplo
     assert report["pages_ready"] == 0 and report["evidence_untyped"] == 1
 
 
-def test_never_rebind_existing_references_to_a_different_workbook(tmp_path: Path) -> None:
-    """A new source cannot silently make an old image current."""
-    source = write_workbook(tmp_path / "source" / "Book.twb", worksheets=["Sales"])
-    write_png(tmp_path / "reference" / "tableau-Sales.png")
-    assert capture.main([str(tmp_path)]) == 0
-    path = tmp_path / "reference" / "manifest.json"
-    prior = path.read_bytes()
-    write_workbook(source, worksheets=["Sales", "Other"])
-    assert capture.main([str(tmp_path)]) == 2
-    assert path.read_bytes() == prior
-
-
 def test_manual_capture_keeps_original_bytes_source_identity_and_grade_ceiling(tmp_path: Path) -> None:
     """The public manual provider associates real source/image bytes without claiming image inspection."""
-    slug_dir = tmp_path / "workbook"
-    _spec(slug_dir, dashboards=(), worksheets=("Sales",))
-    source = write_workbook(slug_dir / "source" / "Book.twb", worksheets=["Sales"])
-    image = write_png(slug_dir / "reference" / "tableau-Sales.png")
+    source = write_workbook(tmp_path / "source" / "Book.twb", worksheets=["Sales"])
+    image = write_png(tmp_path / "reference" / "tableau-Sales.png")
     source_bytes, image_bytes = source.read_bytes(), image.read_bytes()
+    assert len(image_bytes) < 20000, "fixture must sit under the old byte floor (#519)"
 
-    assert capture.main([str(slug_dir)]) == 0
-    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_bytes())
+    assert capture.main([str(tmp_path)]) == 0
+    path = image.parent / "manifest.json"
+    prior = path.read_bytes()
+    manifest = json.loads(prior)
     state = manifest["dashboards"][0]["states"][0]
     assert source.read_bytes() == source_bytes
     assert image.read_bytes() == image_bytes
@@ -374,15 +243,22 @@ def test_manual_capture_keeps_original_bytes_source_identity_and_grade_ceiling(t
     assert state["numeric_oracle"] is None
     assert "image_inspection_note" not in state
 
+    write_workbook(source, worksheets=["Sales", "Other"])
+    assert capture.main([str(tmp_path)]) == 2
+    assert path.read_bytes() == prior
+
 
 def test_every_rejected_candidate_is_named_with_a_reason(tmp_path: Path) -> None:
     """Adopted or reported - there is no third outcome for a file a human put in `reference/`."""
     reference = tmp_path / "reference"
-    _png(reference / "tableau-too-small.png", width=40, height=40)
+    write_png(reference / "tableau-too-small.png", width=40, height=40)
     (reference / "tableau-broken.png").write_bytes(b"not a png at all")
     (reference / "tableau-empty.png").write_bytes(b"")
-    _png(reference / "tableau-page.jpg")
-    _png(reference / "dashboard-overview.png")
+    write_png(reference / "tableau-page.jpg")
+    write_png(reference / "dashboard-overview.png")
+    write_png(reference / "powerbi-page1.png")
+    (reference / "manifest.json").write_text("{}", encoding="utf-8")
+    (reference / "notes.txt").write_text("not an image", encoding="utf-8")
 
     scan = capture.collect_manual(reference)
 
@@ -402,24 +278,11 @@ def test_every_rejected_candidate_is_named_with_a_reason(tmp_path: Path) -> None
     assert capture.MANUAL_PREFIX in reasons["dashboard-overview.png"]
 
 
-def test_our_own_outputs_are_not_reported_as_failed_candidates(tmp_path: Path) -> None:
-    """`powerbi-*.png` and `manifest.json` are this toolkit's own files, not a user's rejected input."""
-    reference = tmp_path / "reference"
-    _png(reference / "powerbi-page1.png")
-    (reference / "manifest.json").write_text("{}", encoding="utf-8")
-    (reference / "notes.txt").write_text("not an image", encoding="utf-8")
-
-    scan = capture.collect_manual(reference)
-
-    assert not scan.adopted
-    assert not scan.rejected
-
-
 def test_the_fail_closed_error_names_the_files_it_rejected(tmp_path: Path, caplog) -> None:
     """ "Drop a screenshot in" must never be the whole answer when a screenshot is already in."""
     slug_dir = tmp_path / "workbook"
     slug_dir.mkdir()
-    _png(slug_dir / "reference" / "tableau-tiny.png", width=32, height=32)
+    write_png(slug_dir / "reference" / "tableau-tiny.png", width=32, height=32)
 
     with caplog.at_level("ERROR"):
         assert capture.main([str(slug_dir)]) == 1
@@ -432,7 +295,7 @@ def test_a_manual_screenshot_is_not_preempted_by_an_embedded_thumbnail(tmp_path:
     """An automatic fallback may not silently outrank an explicit operator act."""
     slug_dir = tmp_path / "workbook"
     _write_embedded_thumbnail(slug_dir)
-    _png(slug_dir / "reference" / "tableau-Detail.png")
+    write_png(slug_dir / "reference" / "tableau-Detail.png")
 
     assert capture.main([str(slug_dir)]) == 0
     manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
@@ -448,41 +311,33 @@ def test_a_manual_screenshot_is_not_preempted_by_an_embedded_thumbnail(tmp_path:
         ("tableau-detail", "dashboard"),  # case-insensitive, like the gate's own name join
         ("tableau-Trend", "worksheet"),
         ("tableau-not-in-the-workbook", None),
+        ("tableau-Ops", None),  # Both kinds claim this name.
     ],
 )
-def test_the_object_type_is_derived_from_the_parsed_workbook(tmp_path: Path, stem: str, expected: str | None) -> None:
-    """Without a `view_type` the ENTRY gate reports `scope unknown cannot satisfy a dashboard page`."""
-    slug_dir = tmp_path / "workbook"
-    _spec(slug_dir, dashboards=("Detail",), worksheets=("Trend",))
-    _png(slug_dir / "reference" / f"{stem}.png")
-
-    assert capture.main([str(slug_dir)]) == 0
-    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["dashboards"][0]["states"][0].get("view_type") == expected
+def test_legacy_spec_assigns_only_unambiguous_kinds(tmp_path: Path, stem: str, expected: str | None, caplog) -> None:
+    """A legacy spec without a workbook can identify kinds, not establish page visibility."""
+    (tmp_path / "migration-spec.json").write_text(
+        '{"dashboards":[{"name":"Detail"},{"name":"Ops"}],"worksheets":[{"name":"Trend"},{"name":"Ops"}]}',
+        encoding="utf-8",
+    )
+    shot = write_png(tmp_path / "reference" / f"{stem}.png")
+    assert capture.main([str(tmp_path)]) == 0
+    state = json.loads((shot.parent / "manifest.json").read_bytes())["dashboards"][0]["states"][0]
+    if expected:
+        assert state["view_type"] == expected
+    else:
+        assert "view_type" not in state and "Which Tableau page" in caplog.text
 
 
 def test_an_object_type_can_be_declared_when_the_name_does_not_match(tmp_path: Path) -> None:
     """The escape hatch for a screenshot whose filename cannot carry the exact source object name."""
-    slug_dir = tmp_path / "workbook"
-    _spec(slug_dir, dashboards=("Detail",))
-    shot = _png(slug_dir / "reference" / "tableau-whatever.png")
+    write_workbook(tmp_path / "source" / "Book.twb", worksheets=[], dashboards={"Detail": []})
+    shot = write_png(tmp_path / "reference" / "tableau-whatever.png")
 
-    args = [str(slug_dir), "--manual-object-type", "dashboard"]
+    args = [str(tmp_path), "--manual-object-type", "dashboard"]
     assert capture.main(args) == 0
-    _png(shot, width=1350)
+    write_png(shot, width=1350)
     assert capture.main(args) == 0
-    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads((shot.parent / "manifest.json").read_bytes())
     assert manifest["dashboards"][0]["states"][0]["view_type"] == "dashboard"
     assert manifest["dashboards"][0]["states"][0]["dimensions"]["w"] == 1350
-
-
-def test_an_ambiguous_name_is_refused_rather_than_guessed(tmp_path: Path, caplog) -> None:
-    """A name claimed by two kinds must not silently pick a winner."""
-    slug_dir = tmp_path / "workbook"
-    _spec(slug_dir, dashboards=("Ops",), worksheets=("Ops",))
-
-    write_png(slug_dir / "reference" / "tableau-Ops.png")
-    assert capture.main([str(slug_dir)]) == 0
-    manifest = json.loads((slug_dir / "reference" / "manifest.json").read_bytes())
-    assert "view_type" not in manifest["dashboards"][0]["states"][0]
-    assert "Which Tableau page" in caplog.text
