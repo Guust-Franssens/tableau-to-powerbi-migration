@@ -504,8 +504,8 @@ def _path_gate_channel(command: list[str], observer: Callable[[dict], None]) -> 
 
     def receive() -> None:
         with os.fdopen(read_descriptor, "r", encoding="utf-8") as channel:
-            line = channel.readline()
-            if line:
+            # The child checks provisional names, then the actual staged unit IDs.
+            for line in channel:
                 observer(json.loads(line))
 
     reader = threading.Thread(target=receive, name="path-gate-observer")
