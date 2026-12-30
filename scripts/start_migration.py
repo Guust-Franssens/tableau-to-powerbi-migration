@@ -18,6 +18,7 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import json
+import lzma
 import os
 import shlex
 import signal
@@ -28,6 +29,7 @@ import threading
 import time
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
@@ -654,25 +656,37 @@ def _retain_file(
             raise ValueError("not a workbook file")
         raw = source.read_bytes()
         provenance.workbook_root(source, raw, single=True)
-    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, etree.XMLSyntaxError) as exc:
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        EOFError,
+        zipfile.BadZipFile,
+        zlib.error,
+        lzma.LZMAError,
+        etree.XMLSyntaxError,
+    ) as exc:
         print(
             f"--file needs one readable .twb or .twbx containing exactly one workbook ({type(exc).__name__}).",
             file=sys.stderr,
         )
         return None
 
-    def blocked(run_name: str) -> bool:
-        # Engine staging can hardlink the workbook under arbitrary names. Require the whole run to be ignored.
+    relative = f"assets/{source.name}"
+
+    def guard(run_dir: Path) -> None:
+        # Probe actual file paths before allocation. Git cannot reliably match directory-only
+        # exceptions against a nonexistent directory, so check it again before staging any bytes.
+        name = run_dir.name
         if harvest.refuse_unignored_output(
-            work_dirs.runs_root(parent), None, artifacts=(run_name,), hint=FRONT_DOOR_HINT
+            work_dirs.runs_root(args.runs_parent),
+            None,
+            artifacts=(name, f"{name}/run.json", f"{name}/{relative}"),
+            hint=FRONT_DOOR_HINT,
         ):
             emit({"event": "output_guard", "state": "blocked"})
-            return True
-        return False
+            raise PermissionError("output guard refused")
 
-    if blocked("000-front-door-preflight"):
-        return None
-    relative = f"assets/{source.name}"
     digest = hashlib.sha256(raw).hexdigest()
     metadata = {
         "scope": {"kind": "file", "display": source.name, "selection": {"file": relative, "sha256": digest}},
@@ -680,10 +694,9 @@ def _retain_file(
         "front_door": {"storage_decision": _storage_path(args.storage_decision)},
     }
     try:
-        run = work_dirs.allocate_run(source.stem, repo_root=parent, extra_manifest=metadata)
-        if blocked(run.root.name):  # A Git exception can re-include this specific run.
-            run.manifest_path.unlink()  # The allocator already recorded the workbook name and digest.
-            return None
+        guard(work_dirs.runs_root(parent) / "000-front-door-preflight")
+        run = work_dirs.allocate_run(source.stem, repo_root=parent, extra_manifest=metadata, before_write=guard)
+        guard(run.root)
         print(run.root, flush=True)
         emit({"event": "allocated", "run": str(run.root), "output_guard": "passed"})
         args.file = run.assets / source.name

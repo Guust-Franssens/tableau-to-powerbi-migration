@@ -856,6 +856,12 @@ def test_file_requires_one_workbook_before_allocation(monkeypatch, tmp_path):
     with zipfile.ZipFile(archive, "w") as book:
         for name in ("A.twb", "B.twb"):
             book.writestr(name, "<workbook/>")
+    damaged = tmp_path / "damaged.twbx"
+    with zipfile.ZipFile(damaged, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr("A.twb", "<workbook/>")
+    with damaged.open("r+b") as stream:
+        stream.seek(30 + len("A.twb"))  # First compressed block, reserved DEFLATE block type.
+        stream.write(b"\x07")
     for bad in ("wrong.tds", "invalid.twbx", "not-a-book.twb"):
         (tmp_path / bad).write_bytes(b"<datasource/>")
     for path in [tmp_path, tmp_path / "missing.twb", *tmp_path.iterdir()]:
@@ -879,14 +885,55 @@ def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
 
     ignore.write_text("/_runs/*\n!/_runs/001-sales/\n", encoding="utf-8")
     assert frontdoor.main(["--file", str(source)]) == 1
-    assert not any(path.is_file() for path in (guard_repo / "_runs").rglob("*"))
+    assert not (guard_repo / "_runs" / "001-sales").exists()
     assert "preflight failed" not in capsys.readouterr().err
 
     ignore.write_text("/_runs/*\n", encoding="utf-8")
     assert frontdoor.main(["--file", str(source)]) == 1
     assert "preflight failed (exit=7)" in capsys.readouterr().err
+    assert (guard_repo / "_runs" / "002-sales" / "run.json").is_file()
     assert frontdoor.main(["--file", str(source), "--runs-parent", str(tmp_path)]) == 1
     assert "preflight failed (exit=7)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("exposed", ["run.json", "assets/Sales.twb", "engine-input/u0001.twb"])
+def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo, tmp_path, exposed):
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    run = "_runs/001-sales"
+    rules = f"/_runs/*\n!/{run}/\n/{run}/**\n"
+    if "/" in exposed:
+        rules += f"!/{run}/{exposed.split('/')[0]}/\n"
+    (guard_repo / ".gitignore").write_text(rules + f"!/{run}/{exposed}\n", encoding="utf-8")
+    assert subprocess.run(["git", "check-ignore", "-q", "--", f"{run}/{exposed}"], cwd=guard_repo).returncode == 1
+
+    events = []
+    assert frontdoor.main(["--file", str(source)], observer=events.append) == 1
+    assert {"event": "output_guard", "state": "blocked"} in events
+    assert (guard_repo / "_runs" / ".run-number-reservations" / "001").is_dir()
+    assert not (guard_repo / run / exposed).exists()
+    assert not (guard_repo / run / "assets" / source.name).exists()
+    if exposed == "run.json":
+        assert not (guard_repo / run).exists()
+
+
+def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch):
+    from test_harvest_output_guard import _link_dir, _unlink_dir
+
+    # Keep the target outside Git even when pytest's base directory is under the toolkit checkout.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = guard_repo / "link"
+    _link_dir(link, outside)
+    try:
+        assert not frontdoor.harvest.refuse_unignored_output(link.resolve() / "_runs", None, artifacts=("001-sales",))
+        assert frontdoor.main(["--file", str(source), "--runs-parent", str(link)]) == 1
+        assert not (outside / "_runs").exists()
+    finally:
+        _unlink_dir(link)
 
 
 @pytest.mark.parametrize("native,expected", [(10, 1), (11, 1), (130, 130), (0, 3)])
