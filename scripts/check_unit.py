@@ -38,6 +38,7 @@ from typing import Any, Generic, TypeVar
 
 import check_desktop_orphans as check_desktop_orphans_module
 import check_empty_model as empty_model
+import check_pbir_valid
 import check_reference_readiness as readiness
 import package_data_access
 import current_artifact_revision as revision
@@ -4287,6 +4288,8 @@ def _render_check_headline(check: dict[str, Any]) -> list[str]:  # pylint: disab
         ]
     if check_id == "path-ceiling" and _path_ceiling_budget_note(check):
         return [f"  {check_id}: {status} ({native}; {_path_ceiling_budget_note(check)})"]
+    if check_id == "pbir-valid" and status == STATUS_PASS:
+        return [f"  {check_id}: {status} ({native})" + check_pbir_valid.warning_note(check.get("payload") or {})]
     if "native_exit" in check:
         # Advisory drift stays visible even though it no longer blocks.
         warnings = check.get("stdout", "").splitlines() if check_id == "engine-receipt" and check["native_exit"] else []

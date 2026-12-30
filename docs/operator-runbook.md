@@ -1963,6 +1963,11 @@ estate as *ready for review*, never as *validated*.
 `validate` exits 0 when it could not fetch the visual schema at all
 (`PBIR_SCHEMA_UNREACHABLE`), so `check_pbir_valid.py` treats that as **not validated** (exit 2, or 1 if a
 real defect is also present). Bare `preflight.ps1` `doctor` never tests the network.
+An ordinary warning such as `PBIR_SLICER_HEADER_MAY_CLIP` does not require permission to
+continue. The checker reads Microsoft's `data` result from `powerbi-report-author validate
+<report> --format json` and keeps warning totals and codes in `pbir-validity-check.json`.
+The report builder uses the CLI's private `data.diagnostics` locations to inspect the actual
+render, correct visible clipping and recheck the layout. A warning alone does not prove clipping.
 
 ❌ **The engine's own output currently fails `validate`** on this estate (§4.9, issue #108), so a red
 result there is not evidence about *your* migration.
