@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Visual review · Tableau / Power BI</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:#172939;background:#f4f6f8;--line:#dbe1e7;--teal:#08675e}
+body,h1,figure{margin:0}
+main{max-width:2048px;margin:auto;padding:0 clamp(12px,2.5vw,44px) 16px}
+header,nav,.row,.tools,figcaption,footer{display:flex;align-items:center;gap:10px}
+header{padding:17px 0;border-bottom:1px solid var(--line);font-weight:650}
+.mark{width:24px;height:24px;border-radius:7px;background:linear-gradient(90deg,#2670ac 45%,transparent 45% 55%,#edb622 55%);transform:skewY(-10deg)}
+.spacer{flex:1}
+.chip{font-size:12px;border-radius:99px;padding:4px 11px;background:#ffedc9;color:#815000;white-space:nowrap}
+.done{color:var(--teal);background:#d7f1e8}
+.muted,footer{color:#586979;font-size:12px;font-weight:400}
+nav{padding:17px 0;flex-wrap:wrap}
+.title{flex:auto;min-width:0;max-width:100%}
+h1{font-size:clamp(19px,2vw,29px);line-height:1.24;letter-spacing:-.035em;overflow-wrap:anywhere}
+button,select{background:white;color:inherit;font:inherit;cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:6px 12px;min-height:35px}
+button:hover,select:hover{background:#e5ebef}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #188cce;outline-offset:2px}
+select{max-width:min(55vw,360px);text-overflow:ellipsis}
+.tools{flex-wrap:wrap;margin-bottom:12px;gap:8px}
+.seg{display:flex;background:#e3e9ed;border-radius:10px;padding:3px}
+.seg button{background:transparent;border:none;font-size:13px;font-weight:600;min-height:30px}
+.seg [aria-pressed=true]{background:white;box-shadow:0 1px 4px #1829361c}
+.zoom button{min-width:32px;padding:4px 9px}
+.zoom output{min-width:47px;text-align:center;font-variant-numeric:tabular-nums}
+#score{font-size:13px;font-weight:600;color:var(--teal)}
+#stage{display:grid;grid-template-columns:1fr 1fr;gap:14px;isolation:isolate;position:relative}
+figure{min-width:0;background:white;overflow:hidden;border:1px solid var(--line);border-radius:12px;box-shadow:0 3px 10px #22354808}
+figcaption{padding:11px 15px;border-bottom:1px solid var(--line);font-weight:650;gap:8px;min-height:44px}
+figcaption:before{content:"";width:10px;height:10px;border-radius:3px;background:#2670ac}
+#right figcaption:before{background:#edb622}
+.viewport{height:clamp(240px,min(47vw,calc(100dvh - 360px)),1100px);background:#fff;display:grid;place-items:center;overflow:hidden;position:relative;touch-action:pan-y}
+.viewport img{width:100%;height:100%;position:absolute;inset:0;object-fit:contain;transform-origin:50% 50%;user-select:none;pointer-events:none}
+.zoomed .viewport{cursor:grab;touch-action:none}
+.zoomed .viewport:active{cursor:grabbing}
+.overlay figure{grid-area:1/1/2/3}
+.overlay #right{clip-path:inset(44px 0 0 var(--cut))}
+.overlay .viewport,.single .viewport{height:clamp(260px,calc(100dvh - 360px),1200px)}
+.overlay #left figcaption{justify-content:flex-start}
+.overlay #left figcaption:after{content:"Power BI";margin-left:auto;border-right:10px solid #edb622;padding-right:9px}
+.overlay figcaption .muted{display:none}
+.single{grid-template-columns:1fr!important}
+.single figure{grid-column:1/-1}
+#divider{position:absolute;left:var(--cut);top:44px;bottom:0;pointer-events:none;background:#143f54;width:2px;box-shadow:0 0 0 1px #fff9;z-index:1}
+#divider:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#143f54;color:white;border:2px solid white;border-radius:50%;padding:4px 7px}
+#wipe{position:absolute;left:0;width:100%;bottom:0;height:calc(100% - 44px);margin:0;opacity:0;cursor:ew-resize;appearance:none;touch-action:none;z-index:2}
+#wipe::-webkit-slider-thumb{appearance:none;width:1px;height:1px}
+#stage:has(#wipe:focus-visible){outline:3px solid #188cce}
+details{margin:14px 0;border-radius:10px;background:white;border:1px solid var(--line)}
+summary{padding:12px 16px;cursor:pointer;font-weight:600}
+ul{margin:0;padding:0 22px 14px 36px;overflow-wrap:anywhere}
+li+li{margin-top:5px}
+footer{justify-content:space-between;flex-wrap:wrap;gap:4px}
+[hidden]{display:none!important}
+@media(max-width:740px){
+ header{padding:11px 0}header .muted{display:none}nav{padding:12px 0}.title{flex-basis:100%}
+ .tools{gap:6px}.tools .spacer{display:none}.seg button{padding:5px 8px}#score{margin-left:auto}
+ #stage{gap:6px}figcaption{padding:8px;font-size:12px}figcaption .muted{display:none}
+ .viewport{height:clamp(190px,min(52vw,100dvh - 368px),380px)}.zoom{gap:3px}details{margin:10px 0}
+}
+@media(max-width:540px){.overlay .viewport,.single .viewport{height:clamp(230px,100dvh - 422px,700px)}}
+</style>
+<main>
+  <header><span class="mark" aria-hidden="true"></span>Visual review<span class="spacer"></span>
+    <span class="muted" id="coverage"></span><span class="chip" id="state">Reviewable draft</span>
+  </header>
+  <nav aria-label="Report pages">
+    <div class="title"><h1 id="name" aria-live="polite"></h1></div>
+    <div class="row">
+      <button id="prev" aria-label="Previous page" title="Previous page (←)">←</button>
+      <select id="pages" aria-label="Select report page"></select>
+      <button id="next" aria-label="Next page" title="Next page (→)">→</button>
+    </div>
+  </nav>
+  <div class="tools">
+    <div class="seg" role="group" aria-label="View">
+      <button data-mode="pair">Side by side</button><button data-mode="overlay">Overlay</button>
+      <button data-mode="left">Tableau</button><button data-mode="right">Power BI</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="row zoom">
+      <button id="less" aria-label="Zoom out">−</button><output id="level"></output>
+      <button id="more" aria-label="Zoom in">+</button><button id="reset" title="Fit both images">Fit</button>
+    </div>
+    <span id="score"></span>
+  </div>
+  <div id="stage" style="--cut:50%">
+    <figure id="left">
+      <figcaption>Tableau <span class="muted">Original</span></figcaption>
+      <div class="viewport"><img alt="Tableau"><span class="muted">Reference unavailable</span></div>
+    </figure>
+    <figure id="right">
+      <figcaption>Power BI <span class="muted">Migration</span></figcaption>
+      <div class="viewport"><img alt="Power BI"><span class="muted">Capture unavailable</span></div>
+    </figure>
+    <span id="divider" hidden></span>
+    <input id="wipe" type="range" min="0" max="100" value="50" aria-label="Reveal Tableau from the left" hidden>
+  </div>
+  <details><summary id="summary"></summary><ul id="findings"></ul></details>
+  <footer><span id="hint"></span><span>Private snapshot · <span id="created"></span></span></footer>
+  <footer>Visual review only. This view does not verify numbers or interactions.</footer>
+</main>
+<script type="application/json" id="snapshot">__REVIEW_DATA__</script>
+<script>
+const $ = id => document.getElementById(id);
+const review = JSON.parse($('snapshot').textContent);
+$('snapshot').remove();
+const {pages} = review, stage = $('stage'), select = $('pages'), wipe = $('wipe');
+const modes = [...document.querySelectorAll('[data-mode]')];
+let index = 0, mode = 'pair', scale = 1, dx = 0, dy = 0, drag;
+$('coverage').textContent = `${review.paired} of ${pages.length} pages paired`;
+$('created').textContent = review.created;
+if (review.validated) {
+  $('state').textContent = 'Validated snapshot';
+  $('state').classList.add('done');
+}
+pages.forEach((p,i) => select.add(new Option(`${i+1} / ${pages.length}  ·  ${p.name}`,i)));
+function zoom(value) {
+  scale = Math.min(5,Math.max(1,value));
+  const bound = n => Math.min((scale-1)/2,Math.max((1-scale)/2,n));
+  dx = bound(dx); dy = bound(dy);
+  stage.querySelectorAll('img').forEach(img => {
+    img.style.transform = `translate(${dx*100}%,${dy*100}%) scale(${scale})`;
+  });
+  stage.classList.toggle('zoomed',scale>1);
+  $('level').textContent = Math.round(scale*100)+'%';
+  $('less').disabled = scale===1;
+  $('more').disabled = scale===5;
+}
+function show(nextMode) {
+  mode = nextMode;
+  modes.forEach(button => button.setAttribute('aria-pressed',String(button.dataset.mode===mode)));
+  $('left').hidden = mode==='right';
+  $('right').hidden = mode==='left';
+  stage.classList.toggle('single',mode==='left'||mode==='right');
+  stage.classList.toggle('overlay',mode==='overlay');
+  wipe.hidden = $('divider').hidden = mode!=='overlay';
+  $('hint').textContent = mode==='overlay'
+    ? 'Drag the divider. Images are fitted, not stretched.' : 'Zoom and drag to inspect details. Use ← → to change pages.';
+}
+function go(i) {
+  if (i<0 || i>=pages.length) return;
+  index = select.selectedIndex = i;
+  const p = pages[i];
+  $('name').textContent = p.name;
+  $('prev').disabled = i===0;
+  $('next').disabled = i===pages.length-1;
+  for (const [id,source] of [['left',p.tableau],['right',p.powerbi]]) {
+    const img = $(id).querySelector('img');
+    img.hidden = !source;
+    img.nextElementSibling.hidden = !!source;
+    img.alt = `${id==='left'?'Tableau':'Power BI'}: ${p.name}`;
+    if (source) img.src=source; else img.removeAttribute('src');
+  }
+  $('score').textContent = p.score ? `Fidelity ${p.score}/5` : 'Not scored';
+  $('summary').textContent = p.notes.length ? `Review notes (${p.notes.length})` : 'No review notes recorded';
+  $('findings').replaceChildren(...p.notes.map(note => {
+    const item=document.createElement('li'); item.textContent=note; return item;
+  }));
+  modes.find(b=>b.dataset.mode==='overlay').disabled = !(p.tableau && p.powerbi);
+  show(p.tableau && p.powerbi ? mode : 'pair');
+  zoom(1); wipe.value=50; wipe.oninput();
+}
+select.onchange = () => go(select.selectedIndex);
+$('prev').onclick = () => go(index-1);
+$('next').onclick = () => go(index+1);
+modes.forEach(button=>button.onclick=()=>show(button.dataset.mode));
+wipe.oninput = () => stage.style.setProperty('--cut',wipe.value+'%');
+$('more').onclick = () => zoom(scale+.5);
+$('less').onclick = () => zoom(scale-.5);
+$('reset').onclick = () => zoom(1);
+document.addEventListener('keydown',e => {
+  if (e.target.matches('input,select') || e.metaKey || e.altKey || e.ctrlKey) return;
+  if (e.key==='ArrowLeft') go(index-1);
+  if (e.key==='ArrowRight') go(index+1);
+});
+stage.onpointerdown = e => {
+  const box=e.target.closest('.viewport');
+  if (!box || scale===1) return;
+  drag={x:e.clientX,y:e.clientY,dx,dy,w:box.clientWidth,h:box.clientHeight};
+  stage.setPointerCapture(e.pointerId);
+};
+stage.onpointermove = e => {
+  if (!drag) return;
+  dx=drag.dx+(e.clientX-drag.x)/drag.w; dy=drag.dy+(e.clientY-drag.y)/drag.h;
+  zoom(scale);
+};
+stage.onlostpointercapture = () => { drag=null; };
+go(0);
+</script>
+</html>

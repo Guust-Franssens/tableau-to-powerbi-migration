@@ -73,6 +73,14 @@ Report **numbers not compared with Tableau** (`numbers_not_compared`) by default
 numeric request warrants `--require-numeric-comparison` when packaging. Warn up front that
 required comparison cannot earn COMPLETE.
 
+## Review the result
+
+Show the [private comparison](../scripts/README.md#private-visual-review) beside chat where supported,
+or link the offline HTML. Tableau is on the left and Power BI on the right. Use **Overlay** for a
+movable divider, **Fit** to reset zoom, and **Review notes** for page findings. These are snapshots,
+not live filters. Close agent-owned Desktop windows when safe and offer to reopen the PBIP on request.
+If no current comparison is available, still hand off the draft and explain the missing evidence.
+
 If the installed `tableau-migration` skill was explicitly chosen, keep its allocator and route.
 Its `reference_images` manifest is not repository readiness evidence; apply the
 [evidence checks](reference-readiness.md#conversion-dispatch-and-fidelity-boundaries) at handoff.
