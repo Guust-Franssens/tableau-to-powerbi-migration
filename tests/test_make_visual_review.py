@@ -63,8 +63,14 @@ def test_only_current_pinned_completion_can_replace_a_draft(draft: tuple[Path, P
         )
         assert review.main([*args, "--check", str(check)]) == 0
         assert _snapshot(output)["validated"] is (pin == token)
-    (package / "fabric" / "Unit.Report" / "extra").write_text("changed", encoding="utf-8")
+    extra = package / "fabric" / "Unit.Report" / "extra"
+    extra.write_text("changed", encoding="utf-8")
     assert review.main([*args, "--check", str(check)]) == 1
+    assert not output.exists()
+    extra.unlink()
+    assert review.main([*args, "--check", str(check)]) == 0 and _snapshot(output)["validated"]
+    write_json(package / "package-manifest.json", {})
+    assert review.main([*args, "--check", str(check)]) == 1 and not output.exists()
 
 
 def test_refuse_unrelated_ambiguous_or_public_output(draft: tuple[Path, Path, Path]) -> None:
@@ -73,11 +79,31 @@ def test_refuse_unrelated_ambiguous_or_public_output(draft: tuple[Path, Path, Pa
     args = [str(package), "--preview", str(preview)]
     data = json.loads(preview.read_text(encoding="utf-8"))["data"]
     first, second = data["screenshots"]
+    for change in ({"report": {"folder": str(package)}}, {"failures": [{"page": PAGE}]}):
+        write_json(preview, {"data": {**data, **change}})
+        assert review.main(args) == 1 and not output.exists()
     for change in ({"page": PAGE}, {"path": second["path"]}, {"pageDisplayName": "wrong"}):
         write_json(preview, {"data": {**data, "screenshots": [{**first, **change}, second]}})
         assert review.main(args) == 1 and not output.exists()
     write_json(preview, {"data": data})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text('<!doctype html>\n<html lang="en">unrelated', encoding="utf-8")
+    assert review.main(args) == 1 and output.read_text(encoding="utf-8").endswith("unrelated")
+    output.unlink()
     subprocess.run(["git", "init", "-q", str(package.parent.parent)], check=True)
+    assert review.main(args) == 1 and not output.exists()
+
+
+def test_draft_findings_need_a_known_page_or_null(draft: tuple[Path, Path, Path]) -> None:
+    """A global note belongs to every page; a mistyped page must not disappear silently."""
+    package, preview, output = draft
+    notes = preview.parent / "review.json"
+    args = [str(package), "--preview", str(preview), "--judgement", str(notes)]
+    finding = {"page_id": None, "status": "still_open", "detail": "Check fonts"}
+    write_json(notes, {"findings": [finding]})
+    assert review.main(args) == 0
+    assert all(page["notes"] == ["Check fonts"] for page in _snapshot(output)["pages"])
+    write_json(notes, {"findings": [{**finding, "page_id": "unknown"}]})
     assert review.main(args) == 1 and not output.exists()
 
 
