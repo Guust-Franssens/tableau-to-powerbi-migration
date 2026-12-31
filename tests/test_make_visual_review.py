@@ -150,6 +150,10 @@ def test_offline_review_survives_cleanup(draft: tuple[Path, Path, Path]) -> None
         page.on("request", lambda req: requests.append(req.url))
         page.goto(output.as_uri())
         assert page.locator("h1").inner_text() == "main"
+        assert page.locator(".brand:visible").evaluate_all(
+            """els => els.map(el => getComputedStyle(el).backgroundImage.includes('data:image/png;base64,')
+                && el.getAttribute('aria-label'))"""
+        ) == ["Tableau", "Power BI"]
         assert page.locator("img").evaluate_all("imgs => imgs.map(i => i.naturalHeight)") == [240, 80]
         assert page.locator("#score").inner_text() == "Fidelity 4/5"
         page.locator("summary").click()
@@ -157,6 +161,7 @@ def test_offline_review_survives_cleanup(draft: tuple[Path, Path, Path]) -> None
         page.locator("#more").click()
         assert page.locator("img").evaluate_all("imgs => imgs.every(i => i.style.transform.includes('scale(1.5)'))")
         page.get_by_text("Overlay", exact=True).click()
+        assert page.locator(".brand:visible").count() == 2
         page.locator("#wipe").press("ArrowLeft")
         assert "49%" in page.locator("#right").evaluate("el => getComputedStyle(el).clipPath")
         page.locator("#next").click()
