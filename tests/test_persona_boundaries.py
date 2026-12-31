@@ -25,9 +25,7 @@ SHARED = (
     "never silently patch toolkit/engine to clear a gate",
     "run patched code only with explicit human approval",
     "Never edit the pristine baseline",
-    "`pbi-migration-validator` is read-only and never edits.",
     "Report a finding in another layer; do not fix it.",
-    "Structural validation is not fidelity.",
     "Never commit or publish customer rows, captures, briefs or originals",
     "git check-ignore",
     "Stop only the literal PID you opened; never sweep by name",
@@ -36,8 +34,10 @@ SHARED = (
     "Package (`<package>/fabric/`) edits are never bundle-declared",
     "Close a Desktop you opened as soon as your step no longer needs it, unless you hand it over",
     "Check free RAM before opening another Desktop.",
-    "use `.\\.venv\\Scripts\\t2p.exe` for `t2p` and `.\\.venv\\Scripts\\python.exe` for `python`",
-    "do not search, use a global executable or a skill's missing-launcher fallback",
+    "**Windows commands.** From this checkout's root (not the run or bundle), "
+    "run `t2p` as `.\\.venv\\Scripts\\t2p.exe` and `python` as `.\\.venv\\Scripts\\python.exe`.",
+    "If either is missing, stop and report a preflight blocker; never search for one, "
+    "use a global install or a skill's no-`t2p` fallback, or run `-Update` mid-migration.",
 )
 
 REFUSAL_IS_NOT_A_GAP = (
