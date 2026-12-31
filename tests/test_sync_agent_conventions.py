@@ -648,7 +648,7 @@ FIDELITY_LINE = "5. **Done includes independent fidelity comparison against Tabl
 NO_PATCH_BULLET = (
     "- **Customer migration:** never silently patch toolkit/engine to clear a gate; stop, explain, "
     "route and ask; run patched code only with explicit human approval; mark every result `patched` "
-    "in prose, not a gate/status; commit learnings in approved follow-up."
+    "in prose, not a gate/status."
 )
 
 

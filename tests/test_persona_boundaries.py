@@ -25,9 +25,7 @@ SHARED = (
     "never silently patch toolkit/engine to clear a gate",
     "run patched code only with explicit human approval",
     "Never edit the pristine baseline",
-    "`pbi-migration-validator` is read-only and never edits.",
     "Report a finding in another layer; do not fix it.",
-    "Structural validation is not fidelity.",
     "Never commit or publish customer rows, captures, briefs or originals",
     "git check-ignore",
     "Stop only the literal PID you opened; never sweep by name",
@@ -36,6 +34,10 @@ SHARED = (
     "Package (`<package>/fabric/`) edits are never bundle-declared",
     "Close a Desktop you opened as soon as your step no longer needs it, unless you hand it over",
     "Check free RAM before opening another Desktop.",
+    "**Windows commands.** From this checkout's root (not the run or bundle), "
+    "run `t2p` as `.\\.venv\\Scripts\\t2p.exe` and `python` as `.\\.venv\\Scripts\\python.exe`.",
+    "If either is missing, stop and report a preflight blocker; never search for one, "
+    "use a global install or a skill's no-`t2p` fallback, or run `-Update` mid-migration.",
 )
 
 REFUSAL_IS_NOT_A_GAP = (
@@ -56,6 +58,7 @@ PER_PERSONA = {
         "3 same numbers but a clearly different look",
         "is what a user would notice side by side, not data correctness",
         "only the human accepts it.",
+        "with actual renders and data, the Tableau reference next to your own Power BI capture",
     ),
     "tableau-migrator": (
         "Preflight already ran at session and migration start; do not rerun it, and never add `-Update`",
@@ -73,6 +76,7 @@ PER_PERSONA = {
         "stop for a human, even in autopilot",
         "retry the exact originating command and arguments",
         "Never publish.",
+        "COMPLETE needs an independent Tableau comparison and the caller-pinned final check.",
     ),
     "pbi-report-builder": (
         "Never `management`, publish or rebind",
@@ -86,6 +90,7 @@ PER_PERSONA = {
         REFUSAL_IS_NOT_A_GAP,
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
+        "then actual renders with data",
     ),
     "pbi-semantic-builder": (
         "never edit it",
@@ -101,6 +106,7 @@ PER_PERSONA = {
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
         "never edit the sealed packaged spec.",
+        "Require `REFRESH: DATA_OK + PERSISTED`, real rows for every commissioned table",
     ),
 }
 
