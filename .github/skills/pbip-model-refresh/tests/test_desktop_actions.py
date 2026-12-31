@@ -3544,3 +3544,92 @@ def test_refresh_options_without_a_refresh_or_a_path_start_nothing(
     assert stopped.value.code == 2
     assert self_open.log["opened"] == []
     assert message in capsys.readouterr().err
+
+
+@pytest.fixture(name="shoot")
+def _shoot(monkeypatch: pytest.MonkeyPatch, self_open) -> SimpleNamespace:
+    """`open_desktop --screenshot` with `open_pbip` faked (PID 123), a fake preview CLI and recorded taskkills."""
+    state = SimpleNamespace(pbip=self_open.pbip, log=self_open.log, preview=[], preview_code=0, kill_code=0)
+    out = self_open.pbip.parent / "renders"
+    out.mkdir()
+    (out / "preview.json").write_text("stale", encoding="utf-8")
+    state.out = out
+
+    def run(command, **kwargs):
+        if command[0] == "taskkill":
+            self_open.log["killed"].append(command)
+            return SimpleNamespace(returncode=state.kill_code)
+        state.preview.append(command[1:])
+        if isinstance(state.preview_code, Exception):
+            raise state.preview_code
+        kwargs["stdout"].write(b'{"ok": true}')
+        return SimpleNamespace(returncode=state.preview_code)
+
+    monkeypatch.setattr(open_desktop.subprocess, "run", run)
+    monkeypatch.setattr(open_desktop.shutil, "which", lambda name: f"C:\\npm\\{name}.CMD")
+    return state
+
+
+@pytest.mark.parametrize("preview_code", [0, 1])
+def test_screenshot_captures_every_page_of_the_desktop_it_opened_then_closes_it(
+    capsys: pytest.CaptureFixture[str], shoot, preview_code: int
+) -> None:
+    shoot.preview_code = preview_code
+
+    assert open_desktop.main([str(shoot.pbip.parent), "--screenshot", str(shoot.out)]) == preview_code
+    assert shoot.log["opened"] == [shoot.pbip]
+    assert shoot.preview == [
+        ["preview", str(shoot.pbip), "--host", "desktop", "--screenshot", str(shoot.out), "--all-pages"]
+    ]
+    assert (shoot.out / "preview.json").read_text(encoding="utf-8") == '{"ok": true}'
+    assert shoot.log["killed"] == KILL_123
+    assert capsys.readouterr().out.rstrip().endswith("OPEN_DESKTOP: closed PID 123")
+
+
+def test_screenshot_of_a_desktop_that_never_got_ready_captures_nothing_and_still_closes_it(shoot) -> None:
+    shoot.log["ready"] = None
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    assert shoot.preview == [] and shoot.log["killed"] == KILL_123
+    assert not (shoot.out / "preview.json").exists(), "a stale preview.json must not survive a failed run"
+
+
+def test_screenshot_that_times_out_still_closes_the_desktop(shoot) -> None:
+    shoot.preview_code = subprocess.TimeoutExpired("preview", 1)
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    assert shoot.log["killed"] == KILL_123
+
+
+def test_screenshot_is_not_ok_when_its_desktop_could_not_be_closed(shoot) -> None:
+    shoot.kill_code = 1
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    assert shoot.log["killed"] == KILL_123
+
+
+def test_screenshot_is_not_ok_when_its_desktop_identity_is_unproven(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], shoot
+) -> None:
+    monkeypatch.setattr(open_desktop, "process_start", lambda _pid: None)
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    assert shoot.log["killed"] == []
+    assert UNPROVEN in capsys.readouterr().out
+
+
+def test_screenshot_leaves_a_dialog_for_a_human(monkeypatch: pytest.MonkeyPatch, shoot) -> None:
+    window = DesktopWindow("Sign in", "#32770", 400, 300, hwnd=77, pid="123")
+    dialog = Observation(pid="123", dialog=DialogFinding(window, window.title))
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda _pid: dialog)
+    shoot.log["ready"] = None
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 3
+    assert shoot.log["killed"] == []
+
+
+@pytest.mark.parametrize("argv", [["{pbip}", "--refresh", "--screenshot", "x"], ["--screenshot", "x"]])
+def test_screenshot_without_a_path_or_with_refresh_starts_nothing(self_open, argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        open_desktop.main([arg.format(pbip=self_open.pbip) for arg in argv])
+    assert self_open.log["opened"] == []

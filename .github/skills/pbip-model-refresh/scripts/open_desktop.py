@@ -6,6 +6,8 @@ purpose: open a .pbip in the installed Power BI Desktop, print its PID, and wait
 usage:   python .github/skills/pbip-model-refresh/scripts/open_desktop.py <path-to.pbip>
          python .github/skills/pbip-model-refresh/scripts/open_desktop.py <path-to.pbip-or-its-folder>
              --refresh [--canaries "A" "B"] [--no-save] [--verbose]
+         python .github/skills/pbip-model-refresh/scripts/open_desktop.py <path-to.pbip-or-its-folder>
+             --screenshot DIR
          python .github/skills/pbip-model-refresh/scripts/open_desktop.py --check
          python .github/skills/pbip-model-refresh/scripts/open_desktop.py --observe PID
              [--process-start TOKEN] [--json]
@@ -16,8 +18,8 @@ usage:   python .github/skills/pbip-model-refresh/scripts/open_desktop.py <path-
          python .github/skills/pbip-model-refresh/scripts/open_desktop.py --collect <path-to.pbip-or-its-folder>
              --out FILE
          (ships inside the `pbip-model-refresh` skill; `scripts/open_desktop.py` in this repo is a
-          forwarding shim. `t2p refresh` runs the --refresh form, `t2p desktop observe` the --observe one
-          and `t2p desktop collect` the --collect one.)
+          forwarding shim. `t2p refresh` runs the --refresh form, `t2p screenshot` the --screenshot one,
+          `t2p desktop observe` the --observe one and `t2p desktop collect` the --collect one.)
 
 Desktop is looked up at every run, so an update needs no re-pin and no config change:
 PBI_DESKTOP_PATH when that file exists (set but missing: ignored with a notice), else the Store
@@ -41,6 +43,9 @@ the start time read at launch (compared just before the kill). A failed run that
 leaves it open for a human instead. An unreadable start time, a failed close or Ctrl+C during the
 launch wait also leaves that Desktop running; its PID was already printed. With --no-save the
 refreshed data is discarded on close.
+--screenshot DIR opens it the same way, runs `powerbi-report-author preview <pbip> --host desktop
+--screenshot DIR --all-pages` (which attaches to that one Desktop), writes the preview's JSON to
+DIR/preview.json and closes that PID exactly as --refresh does; nothing is saved.
 --observe PID takes one read-only look at a running Desktop through the existing observer and starts,
 clicks and closes nothing. With --process-start the observation is bound to that exact process.
 --json prints the observation (`desktop.observation.v2`) as the only stdout line.
@@ -59,6 +64,8 @@ unreadable listing, or a holder whose start token cannot be read. --process-star
 error (exit 2). A Desktop that failed to load a file chosen through File > Open is not found this way.
 Exit codes: 0 ready (or check passed, or refresh verdict OK); 2 refused or failed; with --refresh the
 refresh verdict (1 data or persist failure, including DATA_ERRORS left open, 3 other human stops);
+with --screenshot the preview's exit code (1 failed or partial), 2 when not ready or not closed, 3 left
+open on a dialog;
 with --observe 0 only for READY, 3 for every other observed state; with --collect 0 collected, 3 no
 dialog, 2 refused or not collected.
 """
@@ -71,6 +78,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -98,6 +106,7 @@ STARTUP_POLL_SECONDS = 2.0
 BRIDGE_SLICE_SECONDS = 5.0
 LOOK_SECONDS = 2.0
 DIALOG_STOP_SECONDS = 10.0
+PREVIEW_TIMEOUT_SECONDS = 900
 NOT_FOUND = "OPEN_DESKTOP: ERROR Power BI Desktop not found (PBI_DESKTOP_PATH, Store install, classic install)"
 
 
@@ -483,9 +492,10 @@ def by_path(path: Path, verb: str, act, stream) -> int:
     return act(str(pid), token)
 
 
-def _release(pid: int, token: str | None, result: int) -> bool:
-    """Close the Desktop this run opened, by PID with its engine child; True when left open for a dialog.
+def _release(pid: int, token: str | None, result: int) -> bool | None:
+    """Close the Desktop this run opened, by PID with its engine child.
 
+    True when left open for a dialog, False when closed or already gone, None when it may still run.
     Only while the PID still has the start `token` read at launch: a reused PID is never killed.
     """
     try:
@@ -506,7 +516,7 @@ def _release(pid: int, token: str | None, result: int) -> bool:
     live = _start_token(pid)
     if token is None or live is None:
         print(f"OPEN_DESKTOP: PID {pid} not closed: its identity is unproven; check it before stopping it", flush=True)
-        return False
+        return None
     if live != token:
         print(f"OPEN_DESKTOP: PID {pid} is now a different process; nothing closed", flush=True)
         return False
@@ -517,9 +527,9 @@ def _release(pid: int, token: str | None, result: int) -> bool:
         closed = False
     if closed:
         print(f"OPEN_DESKTOP: closed PID {pid}", flush=True)
-    else:
-        print(f"OPEN_DESKTOP: could not close PID {pid}; close it with Stop-Process -Id {pid} -Force", flush=True)
-    return False
+        return False
+    print(f"OPEN_DESKTOP: could not close PID {pid}; close it with Stop-Process -Id {pid} -Force", flush=True)
+    return None
 
 
 def refresh_and_close(path: Path, canaries: list[str] | None, no_save: bool) -> int:
@@ -549,6 +559,39 @@ def refresh_and_close(path: Path, canaries: list[str] | None, no_save: bool) -> 
     if result is RefreshExit.DATA_ERRORS:
         print(f"OPEN_DESKTOP: PID {pid} left open for a human to inspect the Refresh errors", flush=True)
     return 3 if left_for_human else result
+
+
+def screenshot_and_close(path: Path, out: Path) -> int:
+    """Open the .pbip in a new Desktop, capture every page with the preview CLI, then close that PID.
+
+    The preview's JSON stdout goes to `<out>/preview.json`, its PNGs beside it. Like --refresh, the
+    Desktop this run just opened holds no human work, so its unsaved-changes flag or banners are ignored.
+    """
+    pbip = _resolve_pbip(path)
+    author = shutil.which("powerbi-report-author")
+    if pbip is None or author is None:
+        print("OPEN_DESKTOP: ERROR need a .pbip (or a folder holding one) and powerbi-report-author; nothing started")
+        return 2
+    out.mkdir(parents=True, exist_ok=True)
+    result = out / "preview.json"
+    result.unlink(missing_ok=True)
+    pid, ready, token = open_pbip(pbip)
+    if pid is None:
+        return 2
+    code = 2
+    try:
+        if ready is not None:
+            command = [author, "preview", str(pbip), "--host", "desktop", "--screenshot", str(out), "--all-pages"]
+            with result.open("wb") as stdout:
+                code = subprocess.run(command, stdout=stdout, check=False, timeout=PREVIEW_TIMEOUT_SECONDS).returncode
+            print(f"OPEN_DESKTOP: preview exit {code}; its JSON is {result}", flush=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"OPEN_DESKTOP: ERROR preview did not finish ({type(exc).__name__})", flush=True)
+    finally:
+        released = _release(pid, token, code)
+    if released is None:
+        return 2
+    return 3 if released else code
 
 
 def observe_command(pid: str, process_start_token: str | None, as_json: bool) -> int:
@@ -639,6 +682,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("pbip", nargs="?", help="the .pbip file to open (with --refresh: or its folder)")
     parser.add_argument("--check", action="store_true", help="load the bundled ADOMD client and print versions")
     parser.add_argument("--refresh", action="store_true", help="then refresh it, Save and close it")
+    parser.add_argument("--screenshot", metavar="DIR", type=Path, help="then capture every page into DIR and close it")
     parser.add_argument("--canaries", nargs="*", help="with --refresh: tables to verify (see refresh_pbip_model.py)")
     parser.add_argument("--no-save", action="store_true", help="with --refresh: no Save; data discarded on close")
     parser.add_argument("--verbose", action="store_true", help="with --refresh: raw Desktop observations on stderr")
@@ -658,6 +702,8 @@ def main(argv: list[str] | None = None) -> int:
     refresh_options = args.canaries is not None or args.no_save or args.verbose
     if (refresh_options and not args.refresh) or (args.refresh and not args.pbip):
         parser.error("--canaries, --no-save and --verbose need --refresh, which needs a .pbip path")
+    if args.screenshot is not None and (args.refresh or not args.pbip):
+        parser.error("--screenshot needs a .pbip path and no --refresh")
     if args.observe is not None or args.collect is not None:
         return _targeted(args, parser)
     if args.process_start is not None or args.json:
@@ -669,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.refresh:
         with observation_output(verbose=args.verbose):
             return refresh_and_close(Path(args.pbip), args.canaries, args.no_save)
+    if args.screenshot is not None:
+        return screenshot_and_close(Path(args.pbip), args.screenshot)
     return launch(Path(args.pbip))
 
 

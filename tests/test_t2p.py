@@ -1351,6 +1351,23 @@ def test_refresh_human_mode_streams_the_child_and_adds_nothing(monkeypatch, tmp_
     assert captured.err == ""
 
 
+@pytest.mark.parametrize(("code", "status"), [(0, "ok"), (1, "error"), (3, "cannot_establish")])
+def test_screenshot_delegates_the_path_and_out_and_returns_the_child_verdict(
+    monkeypatch, tmp_path, capfd, code: int, status: str
+) -> None:
+    _fake_refresh_owner(tmp_path, code)
+    monkeypatch.setattr(t2p, "ROOT", tmp_path)
+    pbip, out = tmp_path / "model.pbip", tmp_path / "renders"
+
+    assert t2p.main(["screenshot", str(pbip), "--out", str(out), "--json"]) == code
+    captured = capfd.readouterr()
+    result = json.loads(captured.out)
+    jsonschema.validate(result, t2p.ENVELOPE_SCHEMA)
+    assert f"CHILD {json.dumps([str(pbip.resolve()), '--screenshot', str(out.resolve())])}" in captured.err
+    assert (result["command"], result["status"], result["delegated_exit_code"]) == ("screenshot", status, code)
+    assert result["authority"] == "open_desktop.py --screenshot"
+
+
 def _observation_line(state: str, pid: str = "123") -> str:
     return json.dumps({"schema": "desktop.observation.v2", "pid": pid, "state": state})
 
@@ -2474,7 +2491,7 @@ def test_offline_help_output_journey(monkeypatch, tmp_path, capsys):
         t2p.main(["--help"])
     assert help_result.value.code == 0
     help_text = capsys.readouterr().out
-    assert "{doctor,start,assess,status,units,refresh,desktop,check}" in help_text
+    assert "{doctor,start,assess,status,units,refresh,screenshot,desktop,check}" in help_text
     assert t2p.main(["doctor", "--json"]) == 0
     doctor_result, _ = _json(capsys)
     assert doctor_result["status"] == "READY_TO_ATTEMPT"
