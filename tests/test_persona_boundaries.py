@@ -58,6 +58,7 @@ PER_PERSONA = {
         "3 same numbers but a clearly different look",
         "is what a user would notice side by side, not data correctness",
         "only the human accepts it.",
+        "with actual renders and data, the Tableau reference next to your own Power BI capture",
     ),
     "tableau-migrator": (
         "Preflight already ran at session and migration start; do not rerun it, and never add `-Update`",
@@ -75,6 +76,7 @@ PER_PERSONA = {
         "stop for a human, even in autopilot",
         "retry the exact originating command and arguments",
         "Never publish.",
+        "COMPLETE needs an independent Tableau comparison and the caller-pinned final check.",
     ),
     "pbi-report-builder": (
         "Never `management`, publish or rebind",
@@ -88,6 +90,7 @@ PER_PERSONA = {
         REFUSAL_IS_NOT_A_GAP,
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
+        "then actual renders with data",
     ),
     "pbi-semantic-builder": (
         "never edit it",
@@ -103,6 +106,7 @@ PER_PERSONA = {
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
         "never edit the sealed packaged spec.",
+        "Require `REFRESH: DATA_OK + PERSISTED`, real rows for every commissioned table",
     ),
 }
 
