@@ -10,10 +10,17 @@ The toolkit calls the installed engine. Do not also start its standalone skill o
 
 1. **New request:** after session preflight succeeds, run `.\.venv\Scripts\t2p.exe start --file`
    with the workbook and session ID. No bare `t2p`, extra sync, confirmation or Tableau login.
-2. **Existing request:** a screenshot reply is input, not a new migration. Ingest it in the retained
-   run. If pages are missing, list only those pages together and ask for full-page PNGs in chat.
-   A yes/no form cannot receive files.
+2. **Screenshots:** ingest any supplied PNGs in the same run. If visible pages are still missing,
+   send only the following in chat, not a form. List the missing page names in order, one per line.
+   No setup recap, paths, run IDs or warning counts.
+
+   > Please attach one full-page Tableau screenshot (PNG) for each of these pages:
+   >
+   > 1. [Missing page name]
+   >
+   > I'll continue automatically when you attach them. No message needed.
+
 3. **References ready:** check delivery and dispatch `@tableau-migrator` in this turn. A conversion
    summary is not a handoff. Keep package readiness, human stops and independent validation intact.
 
-Report the result and outstanding evidence, or the specific missing input. Never infer deployment consent.
+Never infer deployment consent.

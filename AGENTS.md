@@ -29,11 +29,12 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
    Do not pre-allocate another run or silently widen scope.
 2. **Follow the request without a questionnaire.** "Migrate this" authorizes the local report and model.
    Do not ask to start or continue. Handle and verify safe setup and recovery within scope.
-   Decide and log reversible choices privately.
+   Decide and log reversible choices privately. Keep routine setup and resolved issues out of chat.
    Ask only for missing essentials, material changes, costly or irreversible decisions and mandatory
-   human stops. Use Desktop UI Automation for refresh.
-   For a [file](docs/start-with-one-workbook.md), exit 0 means conversion only. Ask once for the
-   missing visible pages. PNGs alone resume the same run: ingest, check and, when ready,
+   human stops. Lead with the action needed and give only the context needed to act.
+   Use Desktop UI Automation for refresh.
+   For a [file](docs/start-with-one-workbook.md), exit 0 means conversion only. Request missing
+   visible pages together. PNGs alone resume the same run: ingest, check and, when ready,
    proceed to steps 3-5 without another prompt. Manual images support a draft.
 3. **Check delivery before packaging.** Each selected workbook, in a batch too, defaults to one owned
    report/model. A published source is a dependency, not a delivery request. Owned integration of
@@ -50,7 +51,8 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 5. **Done includes independent fidelity comparison against Tableau** on the shipped working tree:
    Desktop with data; labels/layout/interactions and commissioned values, within evidence ceilings.
    Require `@pbi-migration-validator` sign-off and the [final check](docs/INDEX.md); conversion/capture
-   success alone is not COMPLETE. Disclose unverified scope, including
+   success alone is not COMPLETE. Close with the result, deliverable and unresolved limitations.
+   Disclose unverified scope, including
    **numbers not compared with Tableau** (`numbers_not_compared`) when applicable.
    Deploy only by separate, explicit agreement.
 

@@ -33,8 +33,9 @@ Never guess whether conversion ran, replay a partial bundle or bypass a failed g
 
 ## Supply only missing screenshots
 
-Use the private request on stderr to ask in chat for one full-page PNG per missing visible page, in a single list.
-If all images are already available, continue immediately. For `Sales Overview`, either `Sales Overview.png` or
+Use the page names from private stderr in the [skill's screenshot request](../.github/skills/local-workbook-migration/SKILL.md).
+After a partial reply, ask only for the remaining pages. If none are missing, continue immediately.
+For `Sales Overview`, either `Sales Overview.png` or
 `tableau-Sales Overview.png` works. Preserve originals. Ask which page an image shows only if
 the agent cannot map it uniquely. Unknown visibility is not a request for every worksheet.
 
