@@ -33,24 +33,27 @@ select{max-width:min(55vw,360px);text-overflow:ellipsis}
 #score{font-size:13px;font-weight:600;color:var(--teal)}
 #stage{display:grid;grid-template-columns:1fr 1fr;gap:14px;isolation:isolate;position:relative}
 figure{min-width:0;background:white;overflow:hidden;border:1px solid var(--line);border-radius:12px;box-shadow:0 3px 10px #22354808}
-figcaption{padding:11px 15px;border-bottom:1px solid var(--line);font-weight:650;gap:8px;min-height:44px}
-figcaption:before{content:"";width:10px;height:10px;border-radius:3px;background:#2670ac}
-#right figcaption:before{background:#edb622}
+figcaption{padding:0 15px;border-bottom:1px solid var(--line);gap:12px;height:48px}
+.brand{display:block;background:center left/contain no-repeat;flex:none}
+.tableau{width:114px;height:25px;background-image:url("__TABLEAU_LOGO__")}
+.powerbi{width:78px;height:38px;background-image:url("__POWERBI_LOGO__")}
+.opposite{display:none;margin-left:auto}
 .viewport{height:clamp(240px,min(47vw,calc(100dvh - 360px)),1100px);background:#fff;display:grid;place-items:center;overflow:hidden;position:relative;touch-action:pan-y}
 .viewport img{width:100%;height:100%;position:absolute;inset:0;object-fit:contain;transform-origin:50% 50%;user-select:none;pointer-events:none}
 .zoomed .viewport{cursor:grab;touch-action:none}
 .zoomed .viewport:active{cursor:grabbing}
 .overlay figure{grid-area:1/1/2/3}
-.overlay #right{clip-path:inset(44px 0 0 var(--cut))}
+.overlay #right{clip-path:inset(49px 0 0 var(--cut))}
 .overlay .viewport,.single .viewport{height:clamp(260px,calc(100dvh - 360px),1200px)}
-.overlay #left figcaption{justify-content:flex-start}
-.overlay #left figcaption:after{content:"Power BI";margin-left:auto;border-right:10px solid #edb622;padding-right:9px}
+.overlay .opposite{display:block}
+.overlay #right figcaption{visibility:hidden}
 .overlay figcaption .muted{display:none}
 .single{grid-template-columns:1fr!important}
 .single figure{grid-column:1/-1}
-#divider{position:absolute;left:var(--cut);top:44px;bottom:0;pointer-events:none;background:#143f54;width:2px;box-shadow:0 0 0 1px #fff9;z-index:1}
+#divider{position:absolute;left:var(--cut);top:49px;bottom:0;pointer-events:none;background:#143f54;width:2px;box-shadow:0 0 0 1px #fff9;z-index:1}
 #divider:after{content:"↔";position:absolute;top:50%;transform:translate(-50%,-50%);background:#143f54;color:white;border:2px solid white;border-radius:50%;padding:4px 7px}
-#wipe{position:absolute;left:0;width:100%;bottom:0;height:calc(100% - 44px);margin:0;opacity:0;cursor:ew-resize;appearance:none;touch-action:none;z-index:2}
+#wipe{position:absolute;left:0;width:100%;bottom:0;height:calc(100% - 49px);margin:0;opacity:0;cursor:ew-resize;appearance:none;touch-action:none;z-index:2}
+.zoomed #wipe{clip-path:inset(0 calc(100% - var(--cut) - 18px) 0 calc(var(--cut) - 18px))}
 #wipe::-webkit-slider-thumb{appearance:none;width:1px;height:1px}
 #stage:has(#wipe:focus-visible){outline:3px solid #188cce}
 details{margin:14px 0;border-radius:10px;background:white;border:1px solid var(--line)}
@@ -93,11 +96,12 @@ footer{justify-content:space-between;flex-wrap:wrap;gap:4px}
   </div>
   <div id="stage" style="--cut:50%">
     <figure id="left">
-      <figcaption>Tableau <span class="muted">Original</span></figcaption>
+      <figcaption><span class="brand tableau" role="img" aria-label="Tableau"></span><span class="muted">Original</span>
+        <span class="brand powerbi opposite" role="img" aria-label="Power BI"></span></figcaption>
       <div class="viewport"><img alt="Tableau"><span class="muted">Reference unavailable</span></div>
     </figure>
     <figure id="right">
-      <figcaption>Power BI <span class="muted">Migration</span></figcaption>
+      <figcaption><span class="brand powerbi" role="img" aria-label="Power BI"></span><span class="muted">Migration</span></figcaption>
       <div class="viewport"><img alt="Power BI"><span class="muted">Capture unavailable</span></div>
     </figure>
     <span id="divider" hidden></span>
@@ -143,7 +147,7 @@ function show(nextMode) {
   stage.classList.toggle('overlay',mode==='overlay');
   wipe.hidden = $('divider').hidden = mode!=='overlay';
   $('hint').textContent = mode==='overlay'
-    ? 'Drag the divider. Images are fitted, not stretched.' : 'Zoom and drag to inspect details. Use ← → to change pages.';
+    ? 'Drag the divider to compare. Zoom and drag either image to pan.' : 'Zoom and drag to inspect details. Use ← → to change pages.';
 }
 function go(i) {
   if (i<0 || i>=pages.length) return;

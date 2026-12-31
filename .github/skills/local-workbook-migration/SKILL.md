@@ -24,8 +24,9 @@ The toolkit calls the installed engine. Do not also start its standalone skill o
    summary is not a handoff. Keep package readiness, human stops and independent validation intact.
 4. **Hand off visually:** request the [private comparison](../../../scripts/README.md#private-visual-review)
    with the final review, including a reviewable draft. Open the returned HTML beside chat when
-   supported: Copilot App browser canvas with the local file URI, or VS Code's local HTML preview
-   to the side. Verify it renders; otherwise link the file. Never start a server or upload it.
+   supported: use the Copilot App browser canvas with the local file URI, or an available
+   server-free HTML preview to the side in VS Code. Verify it renders; otherwise link the file.
+   Never start a server or upload it.
    Lead with the comparison and draft/complete verdict, not a technical recap. Link the PBIP,
    disclose outstanding limits and offer **Open in Power BI Desktop**. Only reopen on request.
 

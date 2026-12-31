@@ -180,14 +180,14 @@ fix; PR #658 alone does not make final manual-reference completion usable.
 ### Private visual review
 
 At local workbook handoff, reuse the final independent comparison, not an earlier repair round.
-`make_visual_review.py` embeds the paired PNGs in `visual_review.html`'s offline template and
+`make_visual_review.py` embeds the paired PNGs and the showcase logos in the `visual_review.html` template and
 writes **one** private `<run>/deliverables/<unit>/comparison.html` outside the package.
 It contains report data. Respect screenshot-retention restrictions. Never commit, upload or serve it.
 This is a convenience, not a gate, approval or substitute for the final check.
 
 **Draft (validator):** use the existing successful, with-data `powerbi-report-author preview`
-Desktop `--screenshot <dir> --all-pages` pass for this exact report. Save the CLI's intact
-JSON stdout as UTF-8 `preview.json` beside its PNGs in the private validation directory.
+`--host desktop --screenshot <dir> --all-pages` pass for this exact report. Save the CLI's intact
+JSON stdout as UTF-8 (no BOM) `preview.json` beside its PNGs in the private validation directory.
 After reviewing the screenshots, before cleanup, use a private `review.json` there with
 the review's `pages` and `findings` (same fields as the judgement below). For example:
 
