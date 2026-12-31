@@ -672,7 +672,8 @@ The verified contract comes from `refresh_pbip_model.py`; re-read it before quot
 
 Desktop UI Automation is the standard refresh route. The absolute backstop is **3600 s**, configurable with
 `--refresh-absolute-timeout-seconds`. `REFRESH_STATUS` lines report phase, Process job count and
-dialog title; `REFRESH_SUMMARY` summarizes progress. Only the `REFRESH:` verdict decides.
+dialog title; `REFRESH_ATTENTION` asks a human to check Desktop without stopping the run;
+`REFRESH_SUMMARY` summarizes progress. Only the `REFRESH:` verdict decides.
 
 `t2p refresh <pbip-or-folder>` runs the whole sequence in one command: it opens a new
 Desktop, refreshes it, Saves and closes it (a skipped or failed close prints the PID and can leave that Desktop running), and streams the same progress
