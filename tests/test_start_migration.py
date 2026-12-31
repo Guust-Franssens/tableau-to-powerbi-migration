@@ -786,6 +786,13 @@ def test_assess_only_stage_four_parent_reporting_failure_keeps_current_status(mo
 @pytest.fixture(name="guard_repo")
 def guard_repo_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Use real Git ignore decisions, but stop before any producer or service access."""
+    import run_estate  # pylint: disable=import-outside-toplevel
+
+    # Keep a fixed path budget below the test root, independent of the host's temp directory.
+    prefix = run_estate.utf16_len(str(tmp_path.resolve()))
+    monkeypatch.setattr(run_estate, "DIR_CEILING", prefix + 170)
+    monkeypatch.setattr(run_estate, "FILE_CEILING", prefix + 182)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     root = tmp_path / "guard-repo"
     root.mkdir()
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True, capture_output=True)
@@ -879,6 +886,34 @@ def test_file_requires_one_workbook_before_allocation(monkeypatch, tmp_path):
     assert not (tmp_path / "_runs").exists()
 
 
+def test_long_windows_file_start_selects_one_private_root(
+    guard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Select before reserving; the short destination must pass its own Git output guard."""
+    source = tmp_path / "local workbook.twb"
+    source.write_bytes(b"<workbook/>")
+    deep = guard_repo / ("long-" * 10)
+    home = Path.home()
+    home.mkdir()
+    monkeypatch.setattr(work_dirs, "REPO_ROOT", deep)
+    monkeypatch.setattr(frontdoor.sys, "platform", "win32")
+    subprocess.run(["git", "init", "-q"], cwd=home, check=True)
+    args = ["--file", str(source)]
+    events = []
+    assert frontdoor.main(args, observer=events.append) == 1
+    assert {"event": "output_guard", "state": "blocked"} in events
+    assert not (home / "t2p").exists() and not deep.exists()
+
+    (home / ".gitignore").write_text("/t2p/_runs/*\n", encoding="utf-8")
+    assert frontdoor.main(args) == 1  # fixture refuses plain preflight after allocation
+    retained = list((home / "t2p" / "_runs").glob("*/assets/*.twb"))
+    assert len(retained) == 1 and retained[0].read_bytes() == source.read_bytes()
+    assert not deep.exists()
+    (guard_repo / ".gitignore").write_text("_runs/\n", encoding="utf-8")
+    assert frontdoor.main([*args, "--runs-parent", str(deep)]) == 1
+    assert len(list((deep / "_runs").glob("*/run.json"))) == 1
+
+
 def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
     """Refuse exposed destinations before invoking the plain tooling preflight."""
     source = tmp_path / "Sales.twb"
@@ -958,7 +993,16 @@ def test_file_bundle_failure_or_missing_stamp_never_claims_success(monkeypatch, 
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys, exit_codes={"run_estate.py": native}, bridge=None)
     source = tmp_path / "Inventory.twb"
     source.write_bytes(b"<workbook/>")
-    args = ["--file", str(source), "--storage-decision", "policy.json", "--session-id", SESSION]
+    args = [
+        "--file",
+        str(source),
+        "--runs-parent",
+        str(pipeline.root),
+        "--storage-decision",
+        "policy.json",
+        "--session-id",
+        SESSION,
+    ]
     # The synthetic producer supplies report.json but no local provenance.
     assert frontdoor.main(args) == expected
     out, _ = _captured(capsys, pipeline)

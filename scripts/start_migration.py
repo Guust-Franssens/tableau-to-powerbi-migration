@@ -103,7 +103,9 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument(
         "--file", type=Path, action="append", help="one local .twb/.twbx, without Tableau Server access"
     )
-    parser.add_argument("--runs-parent", type=Path, help="parent root for _runs (default: toolkit repository)")
+    parser.add_argument(
+        "--runs-parent", type=Path, help="pin the parent of _runs; Windows file starts otherwise choose a fitting root"
+    )
     parser.add_argument("--storage-decision", type=Path, help="engine-owned datasource storage policy JSON")
     parser.add_argument("--session-id", help="Copilot session UUID for run-cost attribution")
     parser.add_argument(
@@ -650,6 +652,29 @@ def _verify_file_bundle(bundle: Path, digest: str) -> None:
         raise EvidenceError("local fingerprint does not match the selected file")
 
 
+def _file_runs_parent(source: Path) -> Path | None:
+    """Avoid a doomed Windows run without reserving either a run number or a unit ID."""
+    import run_estate  # pylint: disable=import-outside-toplevel
+    import unit_ids  # pylint: disable=import-outside-toplevel
+
+    def fits(root: Path) -> bool:
+        run = work_dirs.projected_run_dir(root, source.stem)
+        unit = unit_ids.format_unit_id(unit_ids.highest_reserved(root) + 1)
+        return (
+            run_estate.project_estate_path_ceiling(run / "bundle", [unit])["status"] == "ok"
+            and run_estate.utf16_len(str(run / "assets" / source.name)) <= run_estate.FILE_CEILING
+        )
+
+    if fits(work_dirs.runs_root()):
+        return None
+    short = Path.home() / "t2p"
+    root = work_dirs.runs_root(short)
+    if short.drive.startswith("\\\\") or root.resolve() != root or not fits(root):
+        raise ValueError("no safe short root")
+    print(f"Desktop path limit: using {root} for this workbook.", file=sys.stderr)
+    return short
+
+
 def _retain_file(
     args: argparse.Namespace, parent: Path | None, attribution: dict, emit: Callable[[dict], None]
 ) -> tuple[work_dirs.RunPaths, str] | None:
@@ -683,7 +708,7 @@ def _retain_file(
         # exceptions against a nonexistent directory, so check it again before staging any bytes.
         name = run_dir.name
         if harvest.refuse_unignored_output(
-            work_dirs.runs_root(args.runs_parent),
+            work_dirs.runs_root(args.runs_parent or parent),
             None,
             artifacts=(name, f"{name}/run.json", f"{name}/{relative}"),
             hint=FRONT_DOOR_HINT,
@@ -698,6 +723,8 @@ def _retain_file(
         "front_door": _front_door_options(args),
     }
     try:
+        if parent is None and sys.platform == "win32":
+            parent = _file_runs_parent(source)
         guard(work_dirs.runs_root(parent) / "000-front-door-preflight")
         run = work_dirs.allocate_run(source.stem, repo_root=parent, extra_manifest=metadata, before_write=guard)
         guard(run.root)
@@ -708,7 +735,7 @@ def _retain_file(
             retained.write(raw)
         return run, digest
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"Cannot allocate or retain local workbook: {type(exc).__name__}", file=sys.stderr)
+        print(f"Cannot allocate or retain local workbook: {type(exc).__name__}. {FRONT_DOOR_HINT}", file=sys.stderr)
         return None
 
 

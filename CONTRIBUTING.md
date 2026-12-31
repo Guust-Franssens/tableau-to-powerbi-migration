@@ -151,7 +151,8 @@ direct `python -B scripts\t2p.py` calls, not the regular-installed operator cont
 [operator setup](docs/operator-runbook.md#start-here). `uv run` can automatically resync back to editable; `--no-sync`
 only suppresses syncing and does **not** select a previously chosen environment from another cwd.
 For operator commands use that environment's absolute `t2p` executable/Python, or activate it first.
-Use `uv sync --all-extras --no-editable` in the selected checkout for its operator `.venv`.
+Operator preflight uses `uv sync --all-extras --no-extra dev --no-editable --inexact`.
+Contributors and CI still install the `dev` extra with the command above.
 Ordinary `python -m pip install <absolute-toolkit>` is also supported when the selected environment
 already has pip; uv environments need not. No pip bootstrapper or external-tool installer is added.
 Required qualification retains pip and canonical regular `uv sync --all-extras --no-editable` on
