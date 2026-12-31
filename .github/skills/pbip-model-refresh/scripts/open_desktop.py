@@ -43,8 +43,9 @@ the start time read at launch (compared just before the kill). A failed run that
 leaves it open for a human instead. An unreadable start time, a failed close or Ctrl+C during the
 launch wait also leaves that Desktop running; its PID was already printed. With --no-save the
 refreshed data is discarded on close.
---screenshot DIR opens it the same way, runs `powerbi-report-author preview <pbip> --host desktop
---screenshot DIR --all-pages` (which attaches to that one Desktop), writes the preview's JSON to
+--screenshot DIR opens it the same way, waits 20 seconds for the first page to draw, runs
+`powerbi-report-author preview <pbip> --host desktop --screenshot DIR --all-pages` (which attaches to
+that one Desktop), writes the preview's JSON to
 DIR/preview.json and closes that PID exactly as --refresh does; nothing is saved.
 --observe PID takes one read-only look at a running Desktop through the existing observer and starts,
 clicks and closes nothing. With --process-start the observation is bound to that exact process.
@@ -107,6 +108,7 @@ BRIDGE_SLICE_SECONDS = 5.0
 LOOK_SECONDS = 2.0
 DIALOG_STOP_SECONDS = 10.0
 PREVIEW_TIMEOUT_SECONDS = 900
+SETTLE_SECONDS = 20
 NOT_FOUND = "OPEN_DESKTOP: ERROR Power BI Desktop not found (PBI_DESKTOP_PATH, Store install, classic install)"
 
 
@@ -581,6 +583,7 @@ def screenshot_and_close(path: Path, out: Path) -> int:
     code = 2
     try:
         if ready is not None:
+            time.sleep(SETTLE_SECONDS)  # bridge readiness is not paint; the first page needs time to draw
             command = [author, "preview", str(pbip), "--host", "desktop", "--screenshot", str(out), "--all-pages"]
             with result.open("wb") as stdout:
                 code = subprocess.run(command, stdout=stdout, check=False, timeout=PREVIEW_TIMEOUT_SECONDS).returncode

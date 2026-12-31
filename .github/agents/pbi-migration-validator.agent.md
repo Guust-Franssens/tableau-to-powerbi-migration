@@ -52,7 +52,7 @@ Unknown identity or proof: stop that review and ask.
 - Read-only DAX values: `scripts\dax_oracle_server.py --pid <pid> --query "EVALUATE ..."`, or `powerbi-modeling-mcp` `dax_query_operations` on a connected, loaded model (DAX guide). ConnectFolder is metadata-only; `powerbi-remote` is published-model-only, not local proof.
 - `pbip-model-refresh` skill and `live-source-reachability` skill, to read their evidence only.
 - `t2p check <package>` (read-only layered diagnostics, never COMPLETE) and `scripts\check_migration_progress.py --handoff`.
-- Renders: `t2p screenshot <pbip> --out <private-dir>` opens its own Desktop, captures every page, writes `preview.json` beside the PNGs and closes that Desktop; nothing to track or close yourself. Exit 0 is every page captured; 3 is a dialog left open for a human; 2 prints any PID it could not close: stop that literal PID. A render without data is not evidence: route the refresh to `pbi-semantic-builder`.
+- Renders: `t2p screenshot <pbip> --out <private-dir>` opens its own Desktop, captures every page, writes `preview.json` beside the PNGs and closes that Desktop; nothing to track or close yourself. Exit 0 is every page captured, not every page painted, so look at each PNG; 3 is a dialog left open for a human; 2 prints any PID it could not close: stop that literal PID. A render without data is not evidence: route the refresh to `pbi-semantic-builder`.
 - A hanging or refusing Desktop: the `powerbi-desktop-debugging` skill (`t2p desktop observe`, then `collect` only if needed).
 
 ## Stop conditions

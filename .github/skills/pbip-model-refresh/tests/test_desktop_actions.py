@@ -3559,12 +3559,14 @@ def _shoot(monkeypatch: pytest.MonkeyPatch, self_open) -> SimpleNamespace:
         if command[0] == "taskkill":
             self_open.log["killed"].append(command)
             return SimpleNamespace(returncode=state.kill_code)
-        state.preview.append(command[1:])
+        state.preview.append(["slept", *state.slept, *command[1:]])
         if isinstance(state.preview_code, Exception):
             raise state.preview_code
         kwargs["stdout"].write(b'{"ok": true}')
         return SimpleNamespace(returncode=state.preview_code)
 
+    state.slept = []
+    monkeypatch.setattr(open_desktop.time, "sleep", state.slept.append)
     monkeypatch.setattr(open_desktop.subprocess, "run", run)
     monkeypatch.setattr(open_desktop.shutil, "which", lambda name: f"C:\\npm\\{name}.CMD")
     return state
@@ -3579,7 +3581,7 @@ def test_screenshot_captures_every_page_of_the_desktop_it_opened_then_closes_it(
     assert open_desktop.main([str(shoot.pbip.parent), "--screenshot", str(shoot.out)]) == preview_code
     assert shoot.log["opened"] == [shoot.pbip]
     assert shoot.preview == [
-        ["preview", str(shoot.pbip), "--host", "desktop", "--screenshot", str(shoot.out), "--all-pages"]
+        ["slept", 20, "preview", str(shoot.pbip), "--host", "desktop", "--screenshot", str(shoot.out), "--all-pages"]
     ]
     assert (shoot.out / "preview.json").read_text(encoding="utf-8") == '{"ok": true}'
     assert shoot.log["killed"] == KILL_123

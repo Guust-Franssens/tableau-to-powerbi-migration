@@ -1555,12 +1555,14 @@ the procedure.
 
 `screenshot` (Refs #969) renders ONE `.pbip`, or a folder holding exactly one, in one step. It runs
 `open_desktop.py --screenshot`: open the model in a NEW Desktop (refused when another Desktop already has
-it open), run `powerbi-report-author preview <pbip> --host desktop --screenshot <out> --all-pages` against
+it open), wait 20 seconds after bridge readiness (readiness is not paint: without the wait a live run
+captured the first page blank), run `powerbi-report-author preview <pbip> --host desktop --screenshot <out> --all-pages` against
 it, write that command's JSON to `<out>/preview.json` beside the PNGs, then close that PID exactly as
 `refresh` does. Nothing is saved, and that Desktop's unsaved-changes flag or banners are ignored. Exit 0
-every page captured, 1 capture failed or partial, 2 not ready, not finished or not closed, 3 a dialog
-left open for a human. Desktop startup is paid on every call. After model edits Desktop opens without
-data until the model is refreshed; a render without data is not evidence.
+every page captured (not proof every page painted: look at each PNG), 1 capture failed or partial, 2 not
+ready, not finished or not closed, 3 a dialog left open for a human. Desktop startup and the wait are paid
+on every call. After model edits Desktop opens without data until the model is refreshed; a render
+without data is not evidence.
 
 Launch, refresh and save-only failures automatically collect Desktop's Copy details text when a
 supported dialog is open. The shared collector prints the full details on stderr, prefixed
