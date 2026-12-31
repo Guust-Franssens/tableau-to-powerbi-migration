@@ -66,6 +66,7 @@ Give V the limitations the human approved separately. That is the only accepted 
 
 ## Output and handoff
 
+- For local workbooks request the [private visual review](../../scripts/README.md#private-visual-review) from V, even for drafts. With a final receipt, generate it from H and the final check instead. Return only a current comparison to the dispatcher. Close safe agent-owned Desktop instances; leave opening for the user to opt into.
 - Never edit the sealed packaged `migration-spec.json` (including `limitations_encountered`); report limitations in the closeout.
 - Hold the caller's exact 64-hex H unchanged. V signs off the same H and shipped bytes.
 - Only `python scripts\check_unit.py <package> --scope all --receipt-sha256 <H>` establishes COMPLETE.

@@ -177,6 +177,44 @@ See [reference capture](../docs/reference-capture.md) for the complete handoff a
 **Blocking dependency #664 remains:** the final `check_unit` manual-name/type consumer is a separate
 fix; PR #658 alone does not make final manual-reference completion usable.
 
+### Private visual review
+
+At local workbook handoff, reuse the final independent comparison, not an earlier repair round.
+`make_visual_review.py` embeds the paired PNGs and the showcase logos in the `visual_review.html` template and
+writes **one** private `<run>/deliverables/<unit>/comparison.html` outside the package.
+It contains report data. Respect screenshot-retention restrictions. Never commit, upload or serve it.
+This is a convenience, not a gate, approval or substitute for the final check.
+
+**Draft (validator):** use the existing successful, with-data `powerbi-report-author preview`
+`--host desktop --screenshot <dir> --all-pages` pass for this exact report. Save the CLI's intact
+JSON stdout as UTF-8 (no BOM) `preview.json` beside its PNGs in the private validation directory.
+After reviewing the screenshots, before cleanup, use a private `review.json` there with
+the review's `pages` and `findings` (same fields as the judgement below). For example:
+
+```json
+{"pages":[{"page_id":"page-sales","fidelity_score":4}],"findings":[{"page_id":"page-sales","status":"still_open","detail":"The month labels wrap on the right."}]}
+```
+
+```powershell
+.\.venv\Scripts\python.exe scripts\make_visual_review.py <absolute-package> --preview <dir>\preview.json --judgement <dir>\review.json
+```
+
+Omit unavailable scores, never invent one. Use `page_id: null` for a report-wide note.
+Then clean up temporary captures as usual, including on failure. Do not retain a preview from
+a dirty or stale Desktop, or link a previous output after an error or further edits.
+
+**Pinned receipt (migrator):** use the caller's final H and the `--json` output of the existing
+`check_unit.py <absolute-package> --scope all --receipt-sha256 <H>` check outside the package.
+Supply `--check` only for its successful final result, not for a layer check.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\make_visual_review.py <absolute-package> --receipt-sha256 <H> --check <check-unit.json>
+```
+
+The viewer reflects a matching COMPLETE snapshot only. Without that check the label stays draft.
+It never launches Desktop, updates a receipt or grants validation. Missing pairs are shown without
+a score; if no pair is available, give the PBIP and a short explanation instead.
+
 ### Package-local review iteration commands
 
 Both standalone and package capture use the target Desktop window's DPI divided by 96 as the
