@@ -24,8 +24,9 @@ launcher below and `.\.venv\Scripts\python.exe` for `python`. Start runs plain p
 .\.venv\Scripts\t2p.exe start --file 'C:\inputs\Sales.twbx' --session-id '<real-session-UUID>'
 ```
 
-Use one file, not `--project` or `--env`. Leave the original unchanged. Use `--runs-parent`
-for a requested external output root; verify in-repo outputs with `git check-ignore -v -- <path>`.
+Use one file, not `--project` or `--env`. Leave the original unchanged. Windows checks the
+projected path before allocation and uses `%USERPROFILE%\t2p\_runs` if the repo path is too long.
+An explicit `--runs-parent` always wins. Verify in-repo outputs with `git check-ignore -v -- <path>`.
 Keep the printed run and all evidence private. **Exit 0 means conversion only.**
 If setup failed before allocation, repair it and retry the same request. After allocation,
 inspect `.\.venv\Scripts\t2p.exe status --run <absolute-run>` first. Continue verified, in-scope steps without asking.

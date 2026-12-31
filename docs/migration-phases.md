@@ -172,7 +172,7 @@ Per-unit layout (authoritative list: `package_unit.py`'s module docstring):
     fabric/<Name>.Report/        the engine WORKING COPY (a copytree of pbip/), never the baseline
     fabric/<Model>.SemanticModel/
     handover/<Unit>.json         the engine's per-workbook slice, plus this packager's scope stamp
-    handover.md                  flat, one finding per line, emptied visuals FIRST
+    handover.md                  grouped review queue, emptied visuals FIRST
     oracle/
         oracle-manifest.json     THIS unit's views only, paths rewritten
         dashboard/{images,data}/<Object>.<ext>

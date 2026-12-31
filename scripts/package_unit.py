@@ -25,7 +25,7 @@ This script emits a diagnostic folder both gates accept with NO flags. Entries b
         fabric/<Name>.Report/        <- the engine WORKING COPY (`pbip/`), never the `reports/` baseline
         fabric/<Model>.SemanticModel/
         handover/<Unit>.json         <- the engine's per-workbook slice, verbatim
-        handover.md                  <- flat, one-finding-per-line, emptied visuals FIRST
+        handover.md                  <- flat review queue, grouped warnings, emptied visuals FIRST
         oracle/
             oracle-manifest.json     <- THIS unit's views only, paths rewritten
             dashboard/{images,data}/<Object>.<ext>   <- SINGULAR: the directory is object_identity's
@@ -2022,8 +2022,28 @@ def _field(value: Any) -> str:
     return text.replace("|", "/")
 
 
+def _worklist_lines(workbook: dict[str, Any]) -> list[str]:
+    """Share the explanation, not the verdict: preserve every occurrence and its raw identity."""
+    locations = ("id", "page", "page_display", "visual", "visual_type", "worksheet")
+    groups: dict[str, list[dict]] = {}
+    for item in read_handover.report_items_of(workbook):
+        evidence = {k: v for k, v in item.items() if k not in locations}
+        groups.setdefault(json.dumps(evidence, sort_keys=True), []).append(item)
+
+    lines = []
+    for group in groups.values():
+        item = group[0]
+        targets = [[row.get(k) for k in locations] for row in group]
+        lines.append(
+            f"WORKLIST severity={_field(item.get('severity'))} category={_field(item.get('category'))} "
+            f"count={len(group)} reason={_field(item.get('reason'))} remediation={_field(item.get('remediation'))} "
+            f"targets={json.dumps(targets, ensure_ascii=False, separators=(',', ':'))}"
+        )
+    return lines
+
+
 def handover_lines(workbook: dict[str, Any], pages: dict[str, str]) -> list[str]:
-    """The flat, one-finding-per-line body, EMPTIED VISUALS FIRST.
+    """The flat review queue, EMPTIED VISUALS FIRST.
 
     `read_handover.py` documents why they lead: an emptied visual renders blank on a report that
     validates clean, and nothing else in the toolkit surfaces them - 15 sat unremarked beside a
@@ -2047,13 +2067,7 @@ def handover_lines(workbook: dict[str, Any], pages: dict[str, str]) -> list[str]
             f"formula={_field(request.get('formula'))}"
         )
 
-    for item in read_handover.report_items_of(workbook):
-        lines.append(
-            f"WORKLIST severity={_field(item.get('severity'))} category={_field(item.get('category'))} "
-            f"page={_field(item.get('page_display') or item.get('page'))} visual={_field(item.get('visual'))} "
-            f"worksheet={_field(item.get('worksheet'))} reason={_field(item.get('reason'))} "
-            f"remediation={_field(item.get('remediation'))}"
-        )
+    lines.extend(_worklist_lines(workbook))
 
     for row in workbook.get("visuals_projecting_stub_measures") or []:
         if isinstance(row, dict):
@@ -2079,12 +2093,13 @@ def handover_lines(workbook: dict[str, Any], pages: dict[str, str]) -> list[str]
 
 
 def render_handover(result: dict[str, Any], workbook: dict[str, Any] | None, pages: dict[str, str]) -> str:
-    """The whole `handover.md`: a header an agent can read, then one finding per line."""
+    """The whole `handover.md`: a header followed by greppable review groups."""
     identity = result["workbook_identity"]
     head = [
         f"# handover: {result['unit']}",
         "#",
-        "# One finding per line, `PREFIX key=value ...`. Grep a prefix; do not parse this as prose.",
+        "# WORKLIST groups identical review signals. Check every target; FIDELITY may describe the same issue.",
+        "# Each target: [id, page, page_display, visual, visual_type, worksheet]. See handover JSON for full evidence.",
         "# Prefixes, in the order they appear: EMPTIED_VISUAL (blank on a report that validates "
         "clean - fix first), STUB_MEASURE, WORKLIST, STUB_PROJECTED, PBIP_WARNING, FIDELITY,",
         "#   then the reference inventory: ORACLE_ATTRIBUTION, ORACLE_RENDER, ORACLE_NO_RENDER, "
@@ -2176,7 +2191,7 @@ expected set is every dashboard PLUS every worksheet not placed on one.
 
 | path | what it is |
 |---|---|
-| `handover.md` | every engine finding, one per line, emptied visuals first. **Start here.** |
+| `handover.md` | grouped review queue with every target, emptied visuals first. **Start here.** |
 | `handover/{unit}.json` | the engine's slice for THIS workbook; `python scripts/read_handover.py handover/{unit}.json --viz`. Estate-wide sections are not shipped; absolute host paths are redacted. |
 | `fabric/` | the engine WORKING COPY - **edit here**, and when you work from a package THIS tree is canonical; `<bundle>/pbip/` never promotes over it. Re-running `package_unit.py` into this folder REFUSES (exit 3) rather than discarding what you changed - `--discard-package-edits` overrides. Declared-edit tooling (`declare_generated_edit.py`, `--tamper`) is bundle-only. |
 | `assets/` | the Tableau source this was built from |

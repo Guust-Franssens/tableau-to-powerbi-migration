@@ -36,6 +36,7 @@ SHARED = (
     "Check free RAM before opening another Desktop.",
     "**Windows commands.** From this checkout's root (not the run or bundle), "
     "run `t2p` as `.\\.venv\\Scripts\\t2p.exe` and `python` as `.\\.venv\\Scripts\\python.exe`.",
+    "Delegates reuse session setup; run only explicitly required plain checks.",
     "If either is missing, stop and report a preflight blocker; never search for one, "
     "use a global install or a skill's no-`t2p` fallback, or run `-Update` mid-migration.",
 )
@@ -73,6 +74,7 @@ PER_PERSONA = {
         "Never edit the sealed packaged `migration-spec.json`",
     ),
     "dry-run-operator": (
+        r"`powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1` (plain, no updates). Nonzero blocks.",
         "stop for a human, even in autopilot",
         "retry the exact originating command and arguments",
         "Never publish.",

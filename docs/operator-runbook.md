@@ -122,7 +122,8 @@ call retains `-Update -CheckUpstream`. An ordinary dependency failure uses prefl
 | **migration start** | `preflight.ps1` (plain) | confirm READY without swapping tools mid-flow |
 | **mid-migration** | **never** | swapping the validator under a half-built report is worse than a slightly old one |
 
-At session start `-Update` creates or syncs this checkout's `.venv` with `uv`. If `uv` is not on
+The dispatcher runs `-Update` once per session. Delegates use that checkout's `.venv` without
+repeating setup. The sync excludes the `dev` extra and leaves existing tools installed. If `uv` is not on
 PATH it looks for the Python module using `py -3` or `python` (3.11+ outside a venv). Only when
 missing does it use that interpreter's `-m pip install --user --no-input uv`. If user installs
 are unavailable, install `uv` through your approved package manager and rerun session preflight.
@@ -161,7 +162,7 @@ cannot run without it** ✅ verified — `deploy_estate.py` mints its token by s
 
 `adomd_client` loads `Microsoft.PowerBI.AdomdClient.dll` from beside the installed Desktop through
 `pythonnet`. The `desktop` extra installs `pythonnet` only on Windows and is included in
-`uv sync --all-extras --no-editable`. For `pythonnet_missing`, rerun that sync in the toolkit
+`uv sync --all-extras --no-extra dev --no-editable --inexact`. For `pythonnet_missing`, rerun that sync in the toolkit
 checkout and use its `.venv`. For `assembly_missing`, install or repair Desktop; there is no
 separate client download. The check gates **nothing in steps 1 to 6**.
 `PBI_DESKTOP_PATH` is an optional override, not a pin: unset is fine, a
@@ -616,8 +617,10 @@ error, not bad luck. Note your PID when you open one, and close only what you op
 ### 1.5 Scope and handoff
 
 `t2p start` selects `--file` or `--project`, never both. The [underlying script](../scripts/README.md#run-setup)
-also supports live workbook and site scopes. Repo-local `_runs` is the default; `--runs-parent`
-is opt-in. Never pre-allocate a second run or widen scope. Published `sqlproxy` calculations
+also supports live workbook and site scopes. Repo-local `_runs` is the default. On Windows,
+`--file` checks the next run and unit paths before allocation and selects `%USERPROFILE%\t2p\_runs`
+if the default is too deep. Explicit `--runs-parent` is never changed. Use the printed run path.
+Never pre-allocate a second run or widen scope. Published `sqlproxy` calculations
 require the `.tds/.tdsx` definition. Obtain it only within authorized scope; never infer it.
 
 Use the [dispatcher defaults](../AGENTS.md#starting-a-migration--the-dispatchers-job): faithfully
@@ -1330,7 +1333,9 @@ What to check in the output:
   `pbip/` working copy. On the reference estate that is 5 of 67 — 4 workbooks whose conversion
   produced no report plus 1 datasource — and they are still packaged for their source, reference and
   handover. Deriving the unit list from `pbip/` alone drops them silently.
-- **`handover.md` is the agent's entry point**, one finding per line with a stable prefix, emptied
+- **`handover.md` is the agent's entry point**. WORKLIST groups identical warnings with all
+  affected targets. Check each target against the source and current bindings; the full JSON
+  retains individual rows. FIDELITY can describe the same issue. Inspect emptied
   visuals first:
   `Select-String -Path _runs\<NNN>-<slug>\packages\<Unit>\handover.md -Pattern '^EMPTIED_VISUAL'`
   (this runbook's commands are PowerShell; `grep` is not available there). They render blank on a report

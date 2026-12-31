@@ -37,7 +37,7 @@ The problem is not that the data is unreachable. It is that reading it costs mor
   beside a 170-item worklist that does not rank them. No persona or skill surfaced them before this
   tool; whether a human ever looked is not something this file can know, and the earlier "nobody had
   looked at them" is narrowed accordingly. ``measure_filters_needs_review`` is the same class of
-  buried report-side signal, but worse for sign-off: the visual renders and the values are wrong.
+  buried report-side signal, but worse for sign-off: the visual can render with wrong values.
   This reader turns each dropped aggregate/calculated measure filter into a blocking work item so
   a severity-scoped triage sees the invisible numeric-fidelity risk beside visible report defects.
 * **A model-side deferral is swallowed the same way.** ``partitions_needs_review`` is the engine's
@@ -173,9 +173,9 @@ MEASURE_FILTER_PRESENT = "present"
 MEASURE_FILTER_INVALID = "invalid"
 MEASURE_FILTER_DEFAULT_NOTE = (
     "worksheet filter on an aggregate/calculated measure was left to review (no faithful slicer "
-    "mapping); it changes the values shown -- re-apply it as a visual-level filter in Power BI"
+    "mapping); verify whether a visual-level filter is needed in Power BI"
 )
-MEASURE_FILTER_RISK = "INVISIBLE NUMERIC FIDELITY RISK: visual renders, values are wrong until filter is re-applied."
+MEASURE_FILTER_RISK = "INVISIBLE NUMERIC FIDELITY RISK: verify the filter's effect before changing the visual."
 
 # `partitions_needs_review[]` (workbook-level, confirmed against a real slice --
 # `_bundle-208/handover/Admin_Insights_Starter.json`: `[{"kind": "m_partition", "reason": "...",
@@ -1019,7 +1019,7 @@ def _measure_filter_note(payload: dict) -> str:
 
 
 def _measure_filter_work_items(wb: dict) -> list[dict]:
-    """Synthesize dropped measure filters as report worklist items, because they change numbers."""
+    """Keep possible changes to displayed values on the blocking review queue."""
     status, payload = measure_filter_status(wb)
     if status != MEASURE_FILTER_PRESENT:
         return []
@@ -1142,7 +1142,7 @@ def _measure_filter_summary_line(wb: dict) -> str | None:
         count = payload.get("count") or len(_measure_filter_work_items(wb))
         return (
             f"        !! {count} dropped aggregate/calculated measure filter(s) - "
-            "INVISIBLE numeric-fidelity risk; values change while visuals still render"
+            "INVISIBLE numeric-fidelity risk; values may change while visuals still render"
         )
     if status == MEASURE_FILTER_MISSING:
         return "        measure filters: NOT RECORDED (key missing; this is not a zero-dropped signal)"

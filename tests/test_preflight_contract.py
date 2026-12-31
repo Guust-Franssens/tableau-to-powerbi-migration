@@ -758,6 +758,7 @@ def test_session_setup_uses_pip_only_for_missing_uv_and_stops_on_failure(tmp_pat
         $global:LASTEXITCODE = 0
         if ($args -contains 'sync') {
             if ($args -notcontains '--no-editable' -or $args -notcontains '--all-extras' -or
+                $args -notcontains '--inexact' -or $args[$args.IndexOf('--no-extra') + 1] -ne 'dev' -or
                 $args -notcontains '--reinstall-package' -or $args -notcontains $repoRoot -or
                 $env:UV_PROJECT_ENVIRONMENT -ne [IO.Path]::Combine($repoRoot,'.venv')) { throw 'wrong target' }
             $global:steps += $(if ($args -contains 'uv') { 'module' } else { 'uv' })

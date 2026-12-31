@@ -686,7 +686,7 @@ def test_real_measure_filter_fixture_is_report_side_blocking_numeric_fidelity(ca
     assert "## measure_filter_needs_review  (2 item(s))" in viz
     assert "Above Thresholds - BAN" in viz
     assert "Days since last login" in viz
-    assert "visual renders, values are wrong" in viz
+    assert "verify the filter's effect" in viz
     assert "re-apply it as a visual-level filter" in viz
     assert "Above Thresholds - BAN" in blocking
 

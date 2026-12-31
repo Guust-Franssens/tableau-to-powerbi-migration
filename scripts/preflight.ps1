@@ -172,8 +172,8 @@ function Initialize-ToolkitPython {
         (Get-FileHash -LiteralPath $facade).Hash -ne (Get-FileHash -LiteralPath (Join-Path $repoRoot 'scripts\t2p.py')).Hash) {
         $refresh = @('--reinstall-package', 'tableau-to-pbi-migration')
     }
-    & $runner @prefix sync --project $repoRoot --all-extras --no-editable --inexact @refresh
-    if ($LASTEXITCODE -ne 0) { throw 'uv sync failed. Check package access and close processes using this .venv.' }
+    & $runner @prefix sync --project $repoRoot --all-extras --no-extra dev --no-editable --inexact @refresh
+    if ($LASTEXITCODE -ne 0) { throw 'uv sync failed. Upgrade uv if --no-extra is unknown; check package access and .venv file locks.' }
 
     # --help alone exits before the CLI checks its installed checkout.
     $probe = 'import os,sys,t2p; root,reason,code=t2p._installed_root(); sys.exit(code or not os.path.samefile(root,sys.argv[1]))'
@@ -801,7 +801,7 @@ if ($py) {
     }
 }
 Add-Check 'ADOMD client (bundled with Desktop)' 'critical' $adomdOk $adomdDetail `
-    'For missing pythonnet, run uv sync --all-extras --no-editable and use the toolkit .venv. Otherwise install or repair Power BI Desktop. Then re-run.' `
+    'For missing pythonnet, use the toolkit .venv prepared by session preflight. Otherwise install or repair Power BI Desktop. Then re-run.' `
     -DoctorId 'adomd_client' -DoctorReason $adomdReason -DoctorRemedy 'restore_adomd'
 
 Add-Cli 'uv' 'optional' 'Session-start -Update can also run uv as a Python module without a PATH entry.'

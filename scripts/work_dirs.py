@@ -390,6 +390,16 @@ def _reservations_root(root: Path) -> Path:
     return root / _RESERVATIONS_DIR_NAME
 
 
+def _next_run_number(root: Path) -> int:
+    existing = _existing_run_numbers(root) + _existing_run_numbers(_reservations_root(root))
+    return max(existing, default=0) + 1
+
+
+def projected_run_dir(root: Path, unit_key: str) -> Path:
+    """Forecast a path without allocating. Only allocate_run can reserve the actual number."""
+    return root / _run_dir_name(_next_run_number(root), sanitize_unit_key(unit_key))
+
+
 def _derived_dir_name(manifest: dict[str, Any]) -> str | None:
     """Reconstruct the directory name a manifest's own `run`/`unit_key` IMPLY, or None if they
     cannot. This is inference, never evidence - it depends on `_run_dir_name`'s padding rule holding
@@ -834,8 +844,7 @@ def allocate_run(
     reservation_root.mkdir(parents=False, exist_ok=True)
     slug = sanitize_unit_key(unit_key)
 
-    existing = _existing_run_numbers(root) + _existing_run_numbers(reservation_root)
-    candidate = (max(existing) + 1) if existing else 1
+    candidate = _next_run_number(root)
     for _ in range(_MAX_ALLOCATION_ATTEMPTS):
         reservation_dir = reservation_root / _run_number_dir_name(candidate)
         run_dir = root / _run_dir_name(candidate, slug)
