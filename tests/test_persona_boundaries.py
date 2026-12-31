@@ -36,6 +36,8 @@ SHARED = (
     "Package (`<package>/fabric/`) edits are never bundle-declared",
     "Close a Desktop you opened as soon as your step no longer needs it, unless you hand it over",
     "Check free RAM before opening another Desktop.",
+    "use `.\\.venv\\Scripts\\t2p.exe` for `t2p` and `.\\.venv\\Scripts\\python.exe` for `python`",
+    "do not search, use a global executable or a skill's missing-launcher fallback",
 )
 
 REFUSAL_IS_NOT_A_GAP = (
