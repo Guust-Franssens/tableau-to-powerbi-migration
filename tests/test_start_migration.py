@@ -914,6 +914,28 @@ def test_long_windows_file_start_selects_one_private_root(
     assert len(list((deep / "_runs").glob("*/run.json"))) == 1
 
 
+def test_windows_refuses_before_reserving_when_neither_root_fits(
+    guard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A short PBIR tree alone is not enough if the original filename cannot fit."""
+    source = tmp_path / "Book.twb"
+    source.write_bytes(b"<workbook/>")
+    deep = guard_repo / ("long-" * 10)
+    monkeypatch.setattr(frontdoor.sys, "platform", "win32")
+    monkeypatch.setattr(work_dirs, "REPO_ROOT", deep)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: deep))
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert "Desktop path limit" in capsys.readouterr().err
+    assert not deep.exists()
+
+    monkeypatch.setattr(work_dirs, "REPO_ROOT", guard_repo)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    long_source = source.rename(tmp_path / ("x" * 150 + ".twb"))
+    assert frontdoor.main(["--file", str(long_source)]) == 1
+    assert "Desktop path limit" in capsys.readouterr().err
+    assert not (guard_repo / "_runs").exists() and not Path.home().exists()
+
+
 def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
     """Refuse exposed destinations before invoking the plain tooling preflight."""
     source = tmp_path / "Sales.twb"

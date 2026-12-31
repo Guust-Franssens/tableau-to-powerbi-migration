@@ -3459,7 +3459,7 @@ def test_repeated_warnings_share_one_explanation_without_losing_targets() -> Non
     """Only locations may differ: the same prose with different evidence still needs review."""
     base = {"category": "filter", "reason": "review filter", "severity": "high", "source": "warning"}
     items = [
-        {**base, "id": "wl-1", "page": "A", "worksheet": "Q | 1", "visual": "v1"},
+        {**base, "id": "wl-1", "page": "Übersicht", "worksheet": "Q | 1", "visual": "v1"},
         {**base, "id": "wl-2", "page": "B", "worksheet": "Q | 1", "visual": "v2"},
         {**base, "id": "wl-3", "severity": "blocking"},
         {**base, "id": "wl-4", "facts": {"scope": "all"}},
@@ -3468,8 +3468,9 @@ def test_repeated_warnings_share_one_explanation_without_losing_targets() -> Non
     workbook = {"remediation_worklist": {"items": items}}
     lines = [line for line in pkg.handover_lines(workbook, {}) if line.startswith("WORKLIST ")]
     assert len(lines) == 4 and "count=2" in lines[0] and "severity=blocking" in lines[1]
+    assert "Übersicht" in lines[0]
     assert json.loads(lines[0].split(" targets=")[1]) == [
-        ["wl-1", "A", None, "v1", None, "Q | 1"],
+        ["wl-1", "Übersicht", None, "v1", None, "Q | 1"],
         ["wl-2", "B", None, "v2", None, "Q | 1"],
     ]
     assert pkg.read_handover.report_items_of(workbook) == items

@@ -1401,8 +1401,8 @@ t2p desktop observe {--pid <pid> [--process-start <token>] | <pbip-or-folder>} [
 t2p desktop collect {--pid <pid> --process-start <token> | <pbip-or-folder>} --out <private-file>
 ```
 
-Session preflight (`-Update`) runs `uv sync --all-extras --no-extra dev --no-editable` for the selected checkout,
-keeping extra packages (`--inexact`) and requesting a project reinstall for a missing or stale launcher. It verifies
+Session preflight (`-Update`) runs `uv sync --all-extras --no-extra dev --no-editable --inexact` for the selected checkout,
+keeping extra packages and requesting a project reinstall for a missing or stale launcher. It verifies
 the installed checkout and `.\.venv\Scripts\t2p.exe` before continuing. No-sync alone
 does not select an environment from another project, and default uv sync/run can restore editable
 mode. The directory being installed is the toolkit checkout, not Tableau inputs or migration outputs.

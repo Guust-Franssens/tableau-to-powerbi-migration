@@ -173,7 +173,7 @@ function Initialize-ToolkitPython {
         $refresh = @('--reinstall-package', 'tableau-to-pbi-migration')
     }
     & $runner @prefix sync --project $repoRoot --all-extras --no-extra dev --no-editable --inexact @refresh
-    if ($LASTEXITCODE -ne 0) { throw 'uv sync failed. Check uv supports --no-extra, package access and .venv file locks.' }
+    if ($LASTEXITCODE -ne 0) { throw 'uv sync failed. Upgrade uv if --no-extra is unknown; check package access and .venv file locks.' }
 
     # --help alone exits before the CLI checks its installed checkout.
     $probe = 'import os,sys,t2p; root,reason,code=t2p._installed_root(); sys.exit(code or not os.path.samefile(root,sys.argv[1]))'

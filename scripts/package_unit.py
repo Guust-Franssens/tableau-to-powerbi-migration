@@ -2037,7 +2037,7 @@ def _worklist_lines(workbook: dict[str, Any]) -> list[str]:
         lines.append(
             f"WORKLIST severity={_field(item.get('severity'))} category={_field(item.get('category'))} "
             f"count={len(group)} reason={_field(item.get('reason'))} remediation={_field(item.get('remediation'))} "
-            f"targets={json.dumps(targets, separators=(',', ':'))}"
+            f"targets={json.dumps(targets, ensure_ascii=False, separators=(',', ':'))}"
         )
     return lines
 

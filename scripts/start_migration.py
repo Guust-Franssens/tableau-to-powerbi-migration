@@ -670,6 +670,7 @@ def _file_runs_parent(source: Path) -> Path | None:
     short = Path.home() / "t2p"
     root = work_dirs.runs_root(short)
     if short.drive.startswith("\\\\") or root.resolve() != root or not fits(root):
+        print("Desktop path limit: no suitable private location. No run was created.", file=sys.stderr)
         raise ValueError("no safe short root")
     print(f"Desktop path limit: using {root} for this workbook.", file=sys.stderr)
     return short
