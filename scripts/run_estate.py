@@ -1338,6 +1338,14 @@ class ProviderInput(NamedTuple):
     sweep_digest: str
     companion: ScopeFile | None
 
+    def evidence(self) -> dict[str, str | None]:
+        """The engine already records the selected file; seal the remaining inputs alongside it."""
+        return {
+            "run_sha256": self.run_digest,
+            "parse_sweep_sha256": self.sweep_digest,
+            "companion_sha256": self.companion.sha256 if self.companion else None,
+        }
+
 
 def _provider_document(path: Path) -> bytes:
     """A TDSX must contain exactly one datasource document, not a workbook or a choice of sources."""
@@ -1435,6 +1443,15 @@ def provider_input(assets: Path, bundle: Path, datasource_id: str, engine: Path)
         row = _single_row(sweep.value)
         if not row or row.get("kind") != "datasource" or row.get("luid") != datasource_id:
             raise ValueError("expected exactly one matching harvest row")
+        scope = manifest.value["scope"]
+        if "source_revision" in scope:
+            revision = scope["source_revision"]
+            if (
+                not isinstance(revision, dict)
+                or str(revision.get("id")).lower() != datasource_id.lower()
+                or ("name" in row and row["name"] != revision.get("name"))
+            ):
+                raise ValueError("assessed datasource identity mismatch")
         selected = _scope_engine_input(row, assets)
         if selected.file is None or selected.file.kind != "datasource":
             raise ValueError("unproven engine input")
@@ -1494,6 +1511,7 @@ def provider_output_issue(provider: ProviderInput, bundle: Path, report: dict) -
     manifest = _scope_document(bundle / "input_manifest.json").value
     if (
         not isinstance(manifest, dict)
+        or manifest.get("provider_evidence") != provider.evidence()
         or manifest.get("source_kind") != "LocalFilesSource"
         or not isinstance(report, dict)
     ):
@@ -3059,15 +3077,18 @@ def read_report(out: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _conversion_report(args: argparse.Namespace) -> dict | None:
-    """Check both original provider documents before baseline upserts can erase duplicate keys."""
-    if not getattr(args, "datasource_id", None):
+def _conversion_report(args: argparse.Namespace, provider: ProviderInput | None) -> dict | None:
+    """Check both original provider documents before upserts, then pin the pre-engine evidence."""
+    if provider is None:
         return read_report(args.output)
     report = _scope_document(args.output / "report.json").value
-    manifest = _scope_document(args.output / "input_manifest.json").value
+    path = args.output / "input_manifest.json"
+    manifest = _scope_document(path).value
     if not isinstance(report, dict) or not isinstance(manifest, dict):
         print("ESTATE: ENGINE_FAILED - unreadable datasource report or input manifest", file=sys.stderr)
         return None
+    manifest["provider_evidence"] = provider.evidence()
+    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return report
 
 
@@ -4314,6 +4335,7 @@ def produce_and_gate_output(
     engine: Path | None,
     phases: list[dict],
     staged: tuple[Path, list, list, dict] | None = None,
+    provider: ProviderInput | None = None,
 ) -> tuple[dict | None, int]:
     """Run the engine, baseline what it wrote, and refuse a tree nothing downstream may consume.
 
@@ -4339,7 +4361,7 @@ def produce_and_gate_output(
             # written - the engine's own verdict keeps precedence.
             return None, code
 
-    report = _conversion_report(args)
+    report = _conversion_report(args, provider)
     if report is None:
         return None, EXIT_ENGINE_FAILED
     if not args.slice_only:
@@ -4563,7 +4585,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         return staging_code
 
     # --- phase 1 + 1a: the engine, its recorded output, and the ceilings that output must meet --
-    report, code = produce_and_gate_output(args, engine, phases, staged)
+    report, code = produce_and_gate_output(args, engine, phases, staged, provider)
     if code != EXIT_OK:
         return code
     provider_issue = provider_output_issue(provider, args.output, report) if provider else None

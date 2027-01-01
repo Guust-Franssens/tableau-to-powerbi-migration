@@ -15,6 +15,7 @@ import work_dirs  # pylint: disable=wrong-import-position
 
 LUID = "abcdefab-1234-4321-aaaa-111111111111"
 OTHER = "abcdefab-1234-4321-aaaa-222222222222"
+VERSION = {"id": LUID, "name": "Orders", "contentUrl": "Orders", "updatedAt": "2026-01-02T10:00:00Z"}
 XML = (Path(__file__).parent / "fixtures" / "Meridian_Custom_SQL_Snowflake.tds").read_bytes()
 
 
@@ -128,6 +129,39 @@ def test_model_start_rechecks_the_working_partition(
         start_migration.verified_model(run.root, LUID)
 
 
+@pytest.mark.parametrize("change", ["revision", "sweep", "companion", "removed_companion"])
+def test_model_packaging_requires_the_original_commission(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The same engine-selected TDS cannot vouch for a changed commission or retained archive."""
+    import engine_source  # pylint: disable=import-outside-toplevel
+    import start_migration  # pylint: disable=import-outside-toplevel
+
+    monkeypatch.setattr(engine_source, "resolve_engine", lambda: run.root)
+    manifest = json.loads(run.manifest_path.read_bytes())
+    manifest["scope"]["source_revision"] = VERSION.copy()
+    _write(run.manifest_path, manifest)
+    twin = _land(run, ".tdsx")
+    _land(run)
+    assert estate.main(_args(run)) == 0
+    assert start_migration.verified_model(run.root, LUID) == "Orders"
+    if change == "revision":
+        manifest["scope"]["source_revision"]["updatedAt"] = "2026-01-03T10:00:00Z"
+        _write(run.manifest_path, manifest)
+    elif change == "sweep":
+        sweep = run.root / "parse-sweep.json"
+        rows = json.loads(sweep.read_bytes())
+        rows[0]["file"] = "other.tds"
+        _write(sweep, rows)
+    elif change == "companion":
+        with zipfile.ZipFile(twin, "a") as archive:
+            archive.comment = b"same document, different archive"
+    else:
+        twin.unlink()
+    with pytest.raises(start_migration.EvidenceError):
+        start_migration.verified_model(run.root, LUID)
+
+
 def test_unflagged_datasource_does_not_gain_provenance(run: work_dirs.RunPaths) -> None:
     """The normal workbook worker must not authorize provider delivery implicitly."""
     _land(run)
@@ -195,6 +229,7 @@ def test_illegal_provider_combination(run: work_dirs.RunPaths, extra: list[str])
         "empty",
         "non_uuid",
         "scope",
+        "revision_id",
         "sweep",
         "duplicate",
         "filename",
@@ -217,6 +252,10 @@ def test_reject_unproven_input_before_engine(run: work_dirs.RunPaths, fault: str
     elif fault == "scope":
         manifest = json.loads(run.manifest_path.read_bytes())
         manifest["scope"]["selection"] = {"datasource_id": OTHER}
+        _write(run.manifest_path, manifest)
+    elif fault == "revision_id":
+        manifest = json.loads(run.manifest_path.read_bytes())
+        manifest["scope"]["source_revision"] = dict(VERSION, id=OTHER)
         _write(run.manifest_path, manifest)
     elif fault == "sweep":
         rows[0]["luid"] = OTHER
@@ -274,7 +313,7 @@ def test_native_project_and_companion_evidence(run: work_dirs.RunPaths, fault: s
     twin = _land(run, ".tdsx")
     _land(run)
     provider = estate.provider_input(run.assets, run.bundle, LUID, run.root)
-    _emit(run.root, run.assets, run.bundle, None)
+    assert estate.main(_args(run)) == 0
     report = json.loads((run.bundle / "report.json").read_bytes())
     assert estate.provider_output_issue(provider, run.bundle, report) is None
     project = run.bundle / "pbip" / "Orders" / "Orders.pbip"
@@ -298,6 +337,8 @@ def test_native_project_and_companion_evidence(run: work_dirs.RunPaths, fault: s
         ("#table(type table [], {})", False),
         ('#table({"Id"}, {})', False),
         ('Sql.Database("example.invalid", "Orders")', True),
+        ('StarburstPresto.Contents("example.invalid", 443, "Orders")', True),
+        ('StarburstPresto.Unknown("example.invalid")', False),
         ('Csv.Document(File.Contents("orders.csv"))', True),
     ],
 )

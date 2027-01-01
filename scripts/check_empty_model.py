@@ -122,9 +122,9 @@ _INLINE_TABLE = re.compile(r"#table\s*\(")
 # Import-mode partitions whose rows come from a SERVER. Offline row presence is unknowable for these
 # and claiming otherwise would be the false alarm this module exists to avoid.
 _REMOTE_CONNECTOR = re.compile(
-    r"\b(?:Sql|Snowflake|Databricks|Oracle|MySQL|PostgreSQL|AmazonRedshift|Odbc|GoogleBigQuery"
+    r"\b(?:(?:Sql|Snowflake|Databricks|Oracle|MySQL|PostgreSQL|AmazonRedshift|Odbc|GoogleBigQuery"
     r"|Teradata|AnalysisServices|PowerBI|Web|SharePoint|AzureStorage|DataLake|Lakehouse|Fabric)"
-    r"\.[A-Za-z]+\s*\("
+    r"\.[A-Za-z]+|StarburstPresto\.Contents)\s*\("
 )
 
 _POSIX_ABSOLUTE = re.compile(r"^/(?!/)")

@@ -1007,6 +1007,12 @@ def _live_source(env: dict[str, str], expected: dict[str, str]) -> str:
         site.sign_out()
 
 
+def _check_model_scope(root: Path, expected: dict) -> None:
+    manifest = _read_json(root / "run.json", "model run")
+    if not isinstance(manifest, dict) or manifest.get("scope") != expected:
+        raise EvidenceError("Commissioned datasource scope changed")
+
+
 def verified_model(root: Path, luid: str) -> str:
     """Use the native selection, working model and receipt, not a guessed folder name."""
     import migration_bundle  # pylint: disable=import-outside-toplevel
@@ -1226,7 +1232,6 @@ def main(
             print(f"Cannot establish assessed datasource ({type(exc).__name__}).", file=sys.stderr)
             return 3
         metadata["scope"].update(selection={"datasource_id": luid}, source_revision=version)
-        metadata["front_door"]["from_assessment"] = str(source_run)
 
         def guard_model(folder: Path) -> None:
             target = harvest.asset_path(Path("assets"), "datasource", version["name"], luid)
@@ -1318,10 +1323,12 @@ def main(
                 finish(result, 1, "OK")
                 model_stage = "bundle"
                 command = _bundle_command(run, args.storage_decision, site=False) + ["--datasource-id", luid]
+                _check_model_scope(root, metadata["scope"])
                 result = run_child("bundle", 2, command, child_env, bundle / "report.json")
                 if result.code != 0:
                     finish(result, 2, "FAILED")
                     return 130 if result.code == 130 else 1
+                _check_model_scope(root, metadata["scope"])
                 unit = verified_model(root, luid)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
                 emit({"event": "stage", "stage": model_stage, "state": "cannot_establish", "native_exit_code": None})

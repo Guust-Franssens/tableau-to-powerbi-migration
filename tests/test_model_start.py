@@ -66,6 +66,7 @@ def _inventory(root: Path, case: str) -> None:
         ("duplicate", 3),
         ("changed", 3),
         ("changed_site", 3),
+        ("changed_commission", 3),
         ("failed_engine", 1),
         ("missing_receipt", 3),
     ],
@@ -92,6 +93,11 @@ def test_standalone_start(
 
     def sweep(folder: Path, **_kwargs: str) -> None:
         assert len(reads) == 1
+        if case == "changed_commission":
+            path = folder / "run.json"
+            saved = json.loads(path.read_bytes())
+            saved["scope"]["source_revision"]["updatedAt"] = "2026-01-03T10:00:00Z"
+            path.write_text(json.dumps(saved), encoding="utf-8")
         (folder / "parse-sweep.json").write_text(json.dumps([{"kind": "datasource", "luid": LUID}]), encoding="utf-8")
         totals = {
             "total": 1,
@@ -126,14 +132,15 @@ def test_standalone_start(
     download = pipeline.commands[0]
     assert "--skip-download" not in download and "--env" not in download
     assert pipeline.options[-len(pipeline.commands)]["env"]["TABLEAU_SITE"] == "site"
-    assert len(pipeline.commands) == (1 if case in {"changed", "changed_site"} else 2)
+    assert len(pipeline.commands) == (1 if case in {"changed", "changed_site", "changed_commission"} else 2)
     for command in pipeline.commands:
         assert command[command.index("--datasource-id") + 1] == LUID
         assert "--scope-survey" not in command and "--tableau-live-lookup" not in command
     run = Path(download[download.index("--out") + 1])
     manifest = json.loads((run / "run.json").read_bytes())
+    assert str(root) not in manifest["front_door"].values()
     assert manifest["scope"]["selection"] == {"datasource_id": LUID}
-    assert manifest["scope"]["source_revision"] == VERSION
+    assert (manifest["scope"]["source_revision"] == VERSION) == (case != "changed_commission")
     assert run_status._rerun(run, manifest)["command"] is None  # pylint: disable=protected-access
 
 
