@@ -5,7 +5,7 @@
     {
       "id": "t2p-run-overview",
       "displayName": "Migration Cockpit",
-      "description": "Explore a selected local Tableau assessment or inspect migration stages, blockers and recorded reviews without starting work.",
+      "description": "Open Migration Cockpit to assess Tableau sites, prepare Power BI projects and review saved runs. Opening never starts a scan.",
       "inputSchema": {
         "type": "object",
         "properties": {

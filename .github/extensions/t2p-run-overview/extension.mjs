@@ -2,8 +2,10 @@
 import { createCanvas, joinSession } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
 import { createPanel } from "./server.mjs";
+import { discoverRuns } from "./status.mjs";
 
 const panels = new Map(); // instanceId -> panel
+const pending = new Map(); // Closed panels must not lose a running scan or replay the launch.
 
 const actionHandlers = {
     // Agent-facing: returns state and counts only, never run contents.
@@ -12,7 +14,9 @@ const actionHandlers = {
         if (!panel?.state.run) return { state: "no-run-selected" };
         await panel.refresh();
         const snap = panel.state.snapshot;
-        return { state: snap?.state ?? "pending", mode: snap?.mode, exitCode: snap?.exitCode, counts: snap?.inventoryScope === "unestablished" ? null : (snap?.counts ?? null), inventoryScope: snap?.inventoryScope ?? null, observedAt: snap?.observedAt };
+        const observations = panel.navigation().review?.rows;
+        return { state: snap?.state ?? "pending", mode: snap?.mode, exitCode: snap?.exitCode, counts: snap?.inventoryScope === "unestablished" ? null : (snap?.counts ?? null), inventoryScope: snap?.inventoryScope ?? null, observedAt: snap?.observedAt,
+            ...(observations ? {recordedMatches: observations.filter(row => row.provider).length, reviewedReferences: observations.length} : {}) };
     },
 };
 
@@ -27,7 +31,9 @@ await joinSession({
                 open: async (ctx) => {
                     let panel = panels.get(ctx.instanceId);
                     if (!panel) {
-                        panel = await createPanel({ run: ctx.input?.run ?? null, workspacePath: ctx.session?.workspacePath });
+                        const resume = !ctx.input?.run && pending.get(ctx.sessionId);
+                        panel = await createPanel({ run: ctx.input?.run ?? null, workspacePath: ctx.session?.workspacePath, sessionId: ctx.sessionId, resume, discover: discoverRuns });
+                        if (resume) pending.delete(ctx.sessionId);
                         panels.set(ctx.instanceId, panel);
                     } else if (ctx.input?.run && ctx.input.run !== panel.state.run) {
                         await panel.select(ctx.input.run);
@@ -36,6 +42,7 @@ await joinSession({
                 },
                 onClose: async (ctx) => {
                     const panel = panels.get(ctx.instanceId);
+                    if (panel?.active) pending.set(ctx.sessionId, panel.active);
                     panels.delete(ctx.instanceId);
                     await panel?.close();
                 },
