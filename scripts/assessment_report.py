@@ -405,7 +405,7 @@ def _survey_dependencies(survey: dict) -> tuple[set[str], set[tuple[str, str]], 
             else:
                 nested[book["luid"], ordinal] = dep
                 unresolved[book["luid"], f"sqlproxy/{dep.get('status', 'unknown')}"] += 1
-    if len(recorded) == len(survey["workbooks"]):
+    if nested or len(recorded) == len(survey["workbooks"]):
         _check_unresolved(survey, nested)
     return recorded, expected, unresolved
 
@@ -422,14 +422,18 @@ def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], surv
     # Legacy stores may have only resolved survey edges and embedded rows, not the unresolved references.
     if published != pending and ("dependencies" in assessment or published):
         raise EvidenceError("assessment_unrecognized")
-    if not assessment["degraded_primary"]:
-        confirmed = edges if "dependencies" in assessment else expected
-        workbooks = {row["luid"] for row in db["workbooks"]}
-        sources = {row["luid"] for row in db["datasources"]}
-        if any(workbook not in workbooks or source not in sources for workbook, source in confirmed):
-            raise EvidenceError("assessment_unrecognized")
+    workbooks = {row["luid"] for row in db["workbooks"]}
+    sources = {row["luid"] for row in db["datasources"]}
+    missing = {(book, source) for book, source in edges if book not in workbooks or source not in sources}
+    if not assessment["degraded_primary"] and missing and ("dependencies" in assessment or missing & expected):
+        raise EvidenceError("assessment_unrecognized")
+    summary = survey.get("summary")
     incomplete = bool(
-        pending or survey.get("unresolved_dependencies") or any(src != "embedded" for _, src in unresolved)
+        missing
+        or pending
+        or survey.get("unresolved_dependencies")
+        or (isinstance(summary, dict) and summary.get("unresolved_dependencies"))
+        or any(src != "embedded" for _, src in unresolved)
     )
     return (pending - published).total(), incomplete
 

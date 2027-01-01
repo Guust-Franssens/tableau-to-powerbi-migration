@@ -782,6 +782,44 @@ def test_workspace_reconciles_survey_ambiguity_with_recorded_rows(tmp_path: Path
     assert code == 1 and "planning" not in result
 
 
+def test_workspace_checks_candidates_even_with_an_unrelated_legacy_workbook(tmp_path: Path) -> None:
+    from test_assessment_report import _write_full  # pylint: disable=import-outside-toplevel
+
+    root = _write_full(tmp_path / "assessment")
+    path = root / "estate_survey.json"
+    survey = json.loads(path.read_bytes())
+    del survey["workbooks"][-1]["published_dependencies"]
+    reference = {"datasource_name": "Shared", "status": "ambiguous", "candidates": [{"luid": "ds-2"}]}
+    survey["workbooks"][0]["published_dependencies"].append(reference)
+    survey["unresolved_dependencies"] = [{"workbook": "Book A", **reference}]
+    _write_json(path, survey)
+    assert assessment_report.evidence_state(root, workspace=True)["planning"]["unresolved"] == 1
+    survey["unresolved_dependencies"][0]["candidates"] = [{"luid": "ds-3"}]
+    _write_json(path, survey)
+    state = assessment_report.evidence_state(root, workspace=True)
+    assert "planning" not in state and state["assessment_reason"] == "survey_unrecognized"
+
+
+@pytest.mark.parametrize("gap", ["none", "summary", "endpoint"])
+def test_workspace_legacy_lineage_without_per_book_dependencies(tmp_path: Path, gap: str) -> None:
+    run = _assessment_run(tmp_path)
+    root = run / "assessment"
+    path = root / "estate_survey.json"
+    survey = json.loads(path.read_bytes())
+    survey["summary"]["unresolved_dependencies"] = int(gap == "summary")
+    _write_json(path, survey)
+    if gap == "endpoint":
+        with sqlite3.connect(root / "estate.db") as connection:
+            connection.execute("INSERT INTO dependency VALUES ('Book', 'workbook-1', 'Missing', 'ds-1', 'survey')")
+    assert assessment_report.main(["--run", str(root)]) == 0
+    result, code = rs.build_status(run, workspace=True)
+    assert code == int(gap != "none")
+    assert result["assessment"]["assessment_reason"] == (None if gap == "none" else "lineage_incomplete")
+    assert ("INCOMPLETE lineage" in (root / "assessment-report.html").read_text(encoding="utf-8")) == (gap != "none")
+    if gap == "endpoint":
+        assert result["planning"]["unresolved"] == 1
+
+
 @pytest.mark.parametrize("ambiguous", [False, True])
 def test_workspace_keeps_legacy_survey_edges_and_counts_unstored_ambiguity(tmp_path: Path, ambiguous: bool) -> None:
     run = _planning_run(tmp_path, ambiguous=ambiguous)
