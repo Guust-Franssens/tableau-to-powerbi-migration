@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Migration Cockpit</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/estate.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg class="atlas-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <path d="M3 7h8v26H3Z" fill="#53d5bc"/>
+      <path d="M29 7h8v26h-8Z" fill="#248f86"/>
+      <path d="M3 7h8l9 12 9-12h8L20 32Z" fill="#a5ebd9"/>
+      <path d="M15.5 25.38 29 7h8L20 32Z" fill="#53d5bc"/>
+      <path d="M29 33h8V21l-8 10Z" fill="#ffd37b"/>
+    </svg>
+    <h1>Migration Cockpit</h1>
+    <span class="muted">Tableau → Power BI</span>
+  </div>
+  <div class="bar">
+    <strong id="runname">No run selected</strong>
+    <span id="when" class="muted"></span>
+    <button type="button" id="refresh" disabled>↻ Refresh</button>
+  </div>
+  <span id="connection" role="status" hidden>Panel updates disconnected. Refresh or reopen the workspace.</span>
+  <details id="picker" open>
+    <summary>Change run</summary>
+    <form id="select" autocomplete="off">
+      <label for="run">Run folder (absolute, local)</label>
+      <div class="row">
+        <input id="run" name="run" type="text" spellcheck="false" placeholder="C:\path\to\_runs\001-estate">
+        <button type="submit">Load</button>
+      </div>
+    </form>
+  </details>
+</header>
+<main id="root" aria-live="polite"></main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

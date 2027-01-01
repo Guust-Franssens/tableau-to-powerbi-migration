@@ -1,0 +1,22 @@
+.site-navigation { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.site-navigation strong { font-size: 16px; }
+.site-navigation button { padding: 4px 9px; font-size: 13px; color: var(--accent); }
+.site-navigation + .eyebrow { margin-top: 3px; }
+.explorer { border-block: 1px solid var(--rule); padding: 8px 0; }
+.explorer summary { color: var(--accent); font-size: 13px; font-weight: 600; }
+.explorer nav { display: flex; flex-wrap: wrap; gap: 3px; margin: 8px 0; }
+.explorer nav button { border: 0; font-size: 13px; padding: 2px 6px; }
+.explorer nav button:not(:first-child)::before { content: "› "; color: var(--muted); }
+.explorer nav button:last-child { color: var(--accent); font-weight: 600; }
+.explorer input { width: 100%; }
+.project-contents { display: grid; max-height: 285px; overflow: auto; padding: 3px; margin: 6px 0; }
+.project-contents > * { padding: 6px; text-align: left; font-size: 13px; }
+.project-contents button { border: 0; color: var(--accent); }
+.project-contents button:hover { background: var(--soft); }
+.project-contents small { display: block; font-size: 12px; color: var(--muted); }
+@media (min-width: 1000px) {
+    main:has(.explorer[open]) { max-width: 1520px; }
+    .assessment:has(.explorer[open]) { display: flow-root; padding-left: 300px; }
+    .assessment .explorer[open] { width: 280px; margin: 0 0 0 -300px; float: left; }
+    .explorer[open] .project-contents { max-height: 62vh; }
+}

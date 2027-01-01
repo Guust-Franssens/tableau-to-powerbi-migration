@@ -198,7 +198,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             "Convert one local workbook without Tableau Server, or start one live project "
             "with catalogue-only assessment. Neither establishes fidelity.",
         ),
-        ("assess", "Assess one Tableau site and write offline HTML; no harvest, capture, or conversion."),
+        ("assess", "Assess one Tableau site for the Migration Cockpit canvas; no harvest, capture, or conversion."),
         ("status", "Read-only inventory for one absolute run: units, path budget and the owner's next command."),
         ("units", "Read-only unit-ID lookup across one runs root; no allocation, rename or refresh."),
         ("refresh", "Open one .pbip in a new Power BI Desktop, refresh it, Save, close; progress streams live."),
@@ -283,6 +283,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         if command == "status":
             child.add_argument("--run", required=True, help="absolute local physical run; never latest")
         if command == "assess":
+            child.add_argument("--html", action="store_true", help="also export a self-contained offline HTML report")
             child.add_argument("--runs-parent", type=Path, help="explicit parent for _runs; no relocation")
             child.add_argument("--session-id", help="existing Copilot session UUID attribution")
     return parser
@@ -936,6 +937,8 @@ def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too
     if assessing:
         stage_names = ("preflight", "survey", "assessment", "admin_insights", "report")
         delegated = ["--assess-only"]
+        if args.html:
+            delegated.append("--html")
     elif args.file:
         stage_names = ("preflight", "bundle")
         delegated = ["--file", args.file[0]]
@@ -944,7 +947,10 @@ def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too
         delegated = ["--project", args.project]
     if not assessing and args.require_numeric_comparison:
         delegated.append("--require-numeric-comparison")
-    result["stages"] = [_stage(name, None, "not_launched") for name in stage_names]
+    result["stages"] = [
+        _stage(name, None, "not_requested" if name == "report" and not args.html else "not_launched")
+        for name in stage_names
+    ]
     for flag, value in (
         ("--env", args.env),
         ("--runs-parent", args.runs_parent),
@@ -1330,17 +1336,23 @@ def _status_human(result: dict) -> None:
             if result.get("run_location") is not None
             else "selected run identity was not established; no accepted run or child location is shown."
         )
-        inspection = result["status"] == "findings" or any(
-            state is None or state in {"missing", "unestablished"} or str(state).startswith("unassessable")
-            for state in (
-                observed.get("inventory_scope"),
-                *(observed.get("canonical_subdirs") or {}).values(),
-                *(observed.get("child_evidence") or {}).values(),
-                *(
-                    unit.get(key)
-                    for unit in observed.get("units", [])
-                    for key in ("generated_working_copy", "handover")
-                ),
+        # Assessment runs do not need the migration directories. Use the owner's evidence verdict.
+        inspection = (
+            (result["status"] != "ok" or result["delegated_exit_code"] != 0)
+            if assessing
+            else result["status"] == "findings"
+            or any(
+                state is None or state in {"missing", "unestablished"} or str(state).startswith("unassessable")
+                for state in (
+                    observed.get("inventory_scope"),
+                    *(observed.get("canonical_subdirs") or {}).values(),
+                    *(observed.get("child_evidence") or {}).values(),
+                    *(
+                        unit.get(key)
+                        for unit in observed.get("units", [])
+                        for key in ("generated_working_copy", "handover")
+                    ),
+                )
             )
         )
         need = (
@@ -1354,7 +1366,8 @@ def _status_human(result: dict) -> None:
             )
             if inspection
             else (
-                "review the HTML assessment and choose scope; this does not establish migration readiness."
+                "review this run in the Migration Cockpit canvas (t2p-run-overview) and choose scope; "
+                "this does not establish migration readiness."
                 if assessing
                 else "this diagnostic establishes no required operator/lifecycle decision."
             )
