@@ -233,12 +233,12 @@ def test_archive_cannot_conceal_a_second_document(run: work_dirs.RunPaths, extra
     assert estate.main(_args(run)) == estate.EXIT_USAGE
 
 
-@pytest.mark.parametrize("ignored", [True, False])
-def test_provider_run_privacy(run: work_dirs.RunPaths, ignored: bool) -> None:
+@pytest.mark.parametrize("rules, ignored", [("/_runs/\n", True), ("!/_runs/\n", False), ("*.json\n*.tds\n", False)])
+def test_provider_run_privacy(run: work_dirs.RunPaths, rules: str, ignored: bool) -> None:
     """An intact allocation does not prove the checkout ignores the run."""
     repo = run.root.parent.parent
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    (repo / ".gitignore").write_text("/_runs/\n" if ignored else "!/_runs/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(rules, encoding="utf-8")
     _land(run)
     assert estate.main(_args(run)) == (estate.EXIT_OK if ignored else estate.EXIT_USAGE)
     assert (run.bundle / "report.json").exists() == ignored
@@ -265,6 +265,35 @@ def test_native_project_and_companion_evidence(run: work_dirs.RunPaths, fault: s
         with zipfile.ZipFile(twin, "a") as archive:
             archive.comment = b"same document, different archive"
     assert estate.provider_output_issue(provider, run.bundle, report) is not None
+
+
+@pytest.mark.parametrize("mode", ["import", "directQuery", "dual"])
+@pytest.mark.parametrize(
+    "source, accepted",
+    [
+        ("#table(type table [], {})", False),
+        ('#table({"Id"}, {})', False),
+        ('Sql.Database("example.invalid", "Orders")', True),
+        ('Csv.Document(File.Contents("orders.csv"))', True),
+    ],
+)
+def test_provider_source_evidence(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, mode: str, source: str, accepted: bool
+) -> None:
+    """Changing storage mode cannot turn a literal into a connector or hide a real source."""
+    _land(run)
+
+    def emit(engine: Path, assets: Path, bundle: Path, dax: Path | None) -> tuple[int, str]:
+        result = _emit(engine, assets, bundle, dax)
+        model = bundle / "pbip" / "Orders" / "Orders.SemanticModel"
+        (model / "orders.csv").write_text("Id\n1\n", encoding="utf-8")
+        (model / "definition" / "tables" / "Orders.tmdl").write_text(
+            f"table Orders\n\tpartition Orders = m\n\t\tmode: {mode}\n\t\tsource = {source}\n", encoding="utf-8"
+        )
+        return result
+
+    monkeypatch.setattr(estate, "run_engine", emit)
+    assert estate.main(_args(run)) == (estate.EXIT_OK if accepted else estate.EXIT_VALIDATION_UNAVAILABLE)
 
 
 @pytest.mark.parametrize("keep_source", [False, True])

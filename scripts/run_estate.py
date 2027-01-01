@@ -172,7 +172,7 @@ from typing import Any, NamedTuple
 
 from lxml import etree
 
-from check_empty_model import CATEGORY_FILE_OK
+from check_empty_model import CATEGORY_FILE_OK, _MODE, _partition_blocks, classify_partition, model_parameters
 from check_empty_model import REPORT_NAME as EMPTY_MODEL_REPORT
 from check_empty_model import STATUS_EMPTY_MODELS
 from check_empty_model import STATUS_OK as MODELS_OK
@@ -1381,6 +1381,7 @@ def _guard_provider_run(run: Path) -> None:
         from harvest_estate_assets import refuse_unignored_output  # pylint: disable=import-outside-toplevel
 
     artifacts = (
+        ".",  # The allocated directory exists; ignoring selected extensions cannot protect the whole bundle.
         "run.json",
         "parse-sweep.json",
         "bundle/report.json",
@@ -4397,6 +4398,22 @@ class GateResults(NamedTuple):
     empty_models: dict
 
 
+def _provider_has_source(model: Path) -> bool:
+    """Require a recognized connector, not just a storage mode or an inline table."""
+    try:
+        params = model_parameters(model)
+        for table in (model / "definition" / "tables").glob("*.tmdl"):
+            for block in _partition_blocks(table.read_text(encoding="utf-8-sig", errors="replace")):
+                # Only for this evidence check: mode alone short-circuits classification as live.
+                block["body"] = _MODE.sub("", block["body"])
+                category = classify_partition(block, model, params)["category"]
+                if category in (CATEGORY_FILE_OK, "remote_import", "dynamic_path"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def final_verdict(  # pylint: disable=too-many-return-statements
     gates: GateResults, out_dir: Path, provider: ProviderInput | None = None
 ) -> int:
@@ -4461,10 +4478,10 @@ def final_verdict(  # pylint: disable=too-many-return-statements
     if provider:
         unit = provider.record["legacy_folder"]
         target = f"pbip/{unit}/{unit}.SemanticModel"
-        sources = (CATEGORY_FILE_OK, "live", "remote_import", "inline", "dynamic_path")
-        if gates.empty_models["status"] != MODELS_OK or not any(
-            model["model_path"] == target and any(model["categories"].get(kind, 0) > 0 for kind in sources)
-            for model in gates.empty_models["models"]
+        if (
+            gates.empty_models["status"] != MODELS_OK
+            or not any(model["model_path"] == target for model in gates.empty_models["models"])
+            or not _provider_has_source(out_dir / target)
         ):
             print("ESTATE: VALIDATION_UNAVAILABLE - provider model has no source partition", file=sys.stderr)
             return EXIT_VALIDATION_UNAVAILABLE
