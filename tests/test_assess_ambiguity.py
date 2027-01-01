@@ -65,7 +65,7 @@ def test_ambiguity_preserves_inventory_not_migration_order(
         "diagnose_env",
         lambda *a, **k: (dict(ENV), {"status": "READY_TO_ATTEMPT", "checks": [], "reason": "presence_only"}),
     )
-    assert t2p.main(["assess", "--json"]) == 3
+    assert t2p.main(["assess", "--html", "--json"]) == 3
     result = json.loads(capsys.readouterr().out)
     stage = next(row for row in result["stages"] if row["stage"] == "survey")
     assert (stage["native_exit_code"], stage["state"]) == (1, "cannot_establish")
@@ -294,7 +294,7 @@ def test_primary_degradation_takes_precedence(
         primary_degradation=True,
         exit_codes={"run_engine_survey.py": 1, "assess_estate.py": 3},
     )
-    assert start_migration.main(["--assess-only"]) == 3
+    assert start_migration.main(["--assess-only", "--html"]) == 3
     assert "ASSESSMENT INCOMPLETE (degraded_primary)" in _captured(capsys, pipeline)[0]
     assert all(Path(cmd[3]).name != "admin_insights_collector.py" for cmd in pipeline.commands)
     report = (_assessment_run(pipeline) / "assessment" / "assessment-report.html").read_text(encoding="utf-8")
