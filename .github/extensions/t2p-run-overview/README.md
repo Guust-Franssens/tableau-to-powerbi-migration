@@ -24,6 +24,19 @@ starts a fresh observation window, not a replay. Closing the panel never stops t
 No run is opened or scanned. No prompts, commands, screenshots or tool results go to the panel.
 The independent Tableau and Power BI comparison stays in the private handoff.
 
+**Session AI credits** and elapsed time cover the **whole Copilot chat**, including work before
+the panel opened, unrelated requests and delegated agents. Elapsed time includes pauses. The
+panel reads the SDK's cumulative `session.rpc.usage.getMetrics()` when opened and about every
+10 seconds, replacing the previous total. It never adds agent totals to that number or estimates
+credit use from tokens. The expandable role totals appear only when they reconcile exactly
+before display rounding. Unrecognized roles are combined; no custom names or IDs are displayed.
+Partial accounting shows a subtotal only. Missing or unavailable billing is not zero.
+
+The euro figure is **list value, not an invoice**. It uses [GitHub's $0.01 per credit](https://docs.github.com/en/billing/concepts/product-billing/github-copilot-billing)
+and a fixed [ECB reference rate on 31 December 2026](https://data.ecb.europa.eu/data/datasets/EXR/EXR.D.USD.EUR.SP00.A)
+of €1 = $1.0585. No exchange-rate service is contacted. Credits included in your plan, taxes
+and billing currency can change your actual cost. This does not change saved-run cost reports.
+
 ## Quick start
 
 Ask Copilot to **open Migration Cockpit**. It opens the latest usable site assessment for the configured Tableau server and site. If none exists, it shows setup or **Assess entire site**. No sign-in or live scan happens automatically.

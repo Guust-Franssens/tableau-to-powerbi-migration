@@ -12,8 +12,9 @@ const actionHandlers = {
     refresh: async (ctx) => {
         const panel = panels.get(ctx.instanceId);
         if (panel?.activity) {
-            const {current, recent} = panel.activity.snapshot();
-            return {state: "activity", activeAgents: current.length, recentHandoffs: recent.length};
+            const {current, recent, usage} = panel.activity.snapshot();
+            return {state: "activity", activeAgents: current.length, recentHandoffs: recent.length,
+                creditStatus: usage.status, attributedGroups: usage.breakdown?.length ?? 0};
         }
         if (!panel?.state.run) return { state: "no-run-selected" };
         await panel.refresh();

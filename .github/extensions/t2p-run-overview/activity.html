@@ -19,6 +19,20 @@ h2 { margin: 24px 0 10px; color: var(--muted); }
 #feed::before, .marker { content: ""; display: inline-block; width: 8px; height: 8px; background: currentColor; border-radius: 50%; margin-right: 7px; }
 #feed[data-off] { color: var(--muted); }
 .note, time, .detail { font-size: 12px; line-height: 18px; color: var(--muted); }
+.session-usage { margin-top: 16px; padding: 14px 0; border-block: 1px solid var(--rule); }
+.session-usage h2 { margin: 0; }
+.session-usage .numbers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.session-usage .numbers > div:last-child { text-align: right; }
+.session-usage strong { display: block; margin: 3px 0; font-size: clamp(21px, 5vw, 26px); line-height: 1.2; letter-spacing: -.035em; font-weight: 600; }
+@media (max-width: 325px) { .session-usage h2 { font-size: 10px; letter-spacing: .025em; } }
+#credits { color: var(--accent); }
+#credits[data-empty] { color: var(--muted); font-size: 16px; }
+.session-usage summary { margin-top: 8px; font-weight: 550; color: var(--accent); }
+#breakdown { margin: 10px 0; }
+#breakdown .split { font-size: 13px; margin-top: 6px; }
+#breakdown .share { height: 4px; border-radius: 2px; background: var(--rule); margin-top: 3px; }
+#breakdown .share span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.session-usage p { margin: 6px 0 0; }
 .focus { margin-top: 16px; padding: 18px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--bg)); background: var(--soft); border-radius: 14px; }
 .focus .split { font-size: 13px; color: var(--accent); font-weight: 600; }
 .focus h3 { font-size: 21px; line-height: 1.25; font-weight: 600; margin: 12px 0; letter-spacing: -.03em; }
@@ -44,6 +58,19 @@ footer { margin-top: 18px; border-top: 1px solid var(--rule); padding-top: 14px;
 </header>
 <main class="wrap">
   <div class="split"><span id="feed" role="status" data-off>Connecting</span><span class="note" id="since"></span></div>
+  <section class="session-usage" aria-label="Copilot session usage">
+    <div class="numbers">
+      <div><h2 id="credits-label">Session AI credits</h2><strong id="credits" data-empty>Loading</strong></div>
+      <div><h2>Session elapsed</h2><strong id="session-time">–</strong></div>
+    </div>
+    <div class="note" id="value"></div>
+    <details id="usage-details" hidden>
+      <summary>Credit breakdown and pricing</summary>
+      <div id="breakdown"></div>
+      <p class="note" id="basis"></p>
+      <p class="note">Includes all work in this chat, even before the panel opened. Your plan may cover some or all of this usage.</p>
+    </details>
+  </section>
   <section class="focus" aria-labelledby="task">
     <div class="split"><span id="role">This session</span><span id="elapsed"></span></div>
     <h3 id="task" aria-live="polite">Waiting for activity</h3>
@@ -53,7 +80,7 @@ footer { margin-top: 18px; border-top: 1px solid var(--rule); padding-top: 14px;
   <h2>Recent handoffs</h2>
   <ol id="recent"></ol>
   <div class="note" id="empty">Agent handoffs will appear here as they happen.</div>
-  <footer class="note">Only activity observed while this panel is open is shown. An agent returning is not a sign-off. Look in chat for decisions and the final comparison.</footer>
+  <footer class="note">Handoffs are tracked while the panel is open. An agent returning is not a sign-off. Look in chat for decisions and the final comparison.</footer>
 </main>
 <script type="module" src="/activity.js"></script>
 </body>
