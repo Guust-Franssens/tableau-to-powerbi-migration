@@ -636,9 +636,11 @@ error, not bad luck. Note your PID when you open one, and close only what you op
 ### 1.5 Scope and handoff
 
 `t2p start` selects `--file` or `--project`, never both. The [underlying script](../scripts/README.md#run-setup)
-also supports live workbook and site scopes. Repo-local `_runs` is the default. On Windows,
-`--file` checks the next run and unit paths before allocation and selects `%USERPROFILE%\t2p\_runs`
-if the default is too deep. Explicit `--runs-parent` is never changed. Use the printed run path.
+also supports live workbook and site scopes. Repo-local `_runs` is the default except for new
+Windows `--file` starts, which use `%USERPROFILE%\t2p\_runs` to leave room for package binding.
+Explicit `--runs-parent` is never changed. Keep the printed run path, including on resume.
+For `t2p units list --runs-parent <parent>`, use the directory containing that `_runs` folder.
+The separate path-ceiling recovery command can explicitly select `C:\t2p`.
 Never pre-allocate a second run or widen scope. Published `sqlproxy` calculations
 require the `.tds/.tdsx` definition. Obtain it only within authorized scope; never infer it.
 

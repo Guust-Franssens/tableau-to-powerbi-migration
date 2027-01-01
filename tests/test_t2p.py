@@ -653,11 +653,23 @@ def test_start_owner_parity_and_native_stages(monkeypatch, tmp_path, capsys, nat
     )
 
 
+def test_windows_file_start_reports_home_before_allocation(monkeypatch, tmp_path, capsys):
+    """Even a refused file start identifies the selected root, not the checkout."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    assert t2p.main(["start", "--file", str(tmp_path / "missing.twb"), "--json"]) == 1
+    result, streams = _json(capsys)
+    marker = f"RUN NOT_ALLOCATED; runs_root={tmp_path / 't2p' / '_runs'}"
+    assert streams.err.splitlines()[0] == streams.err.splitlines()[-1] == marker
+    assert result["run_location"] is None and not (tmp_path / "t2p").exists()
+
+
 def test_file_start_requests_pages_in_the_retained_run(monkeypatch, tmp_path, capsys, caplog):
     """Use the real local selector and page reader, replacing only preflight and engine conversion."""
     import start_migration  # pylint: disable=import-outside-toplevel
     from test_check_reference_readiness import build_unit  # pylint: disable=import-outside-toplevel
 
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     bundle = tmp_path / "fixture" / "bundle"
     build_unit(bundle, "Book", worksheets=["Placed"], dashboards={"Sales Overview": ["Placed"]}, luid=None)
     source = bundle.parent / "assets" / "Book.twb"
@@ -674,6 +686,9 @@ def test_file_start_requests_pages_in_the_retained_run(monkeypatch, tmp_path, ca
     monkeypatch.setattr(start_migration, "_run_child", convert)
     assert t2p.main(["start", "--file", str(source), "--runs-parent", str(tmp_path), "--json"]) == 0
     result, streams = _json(capsys)
+    assert streams.err.splitlines()[0] == f"RUN NOT_ALLOCATED; runs_root={tmp_path / '_runs'}"
+    assert Path(result["run_location"]["physical_run"]).parent == tmp_path / "_runs"
+    assert result["run_location"]["relationship"] == "external"
     assert [row["stage"] for row in result["stages"]] == ["preflight", "bundle"]
     assert result["checks"] == [] and "conversion_only_not_completion" in result["limitations"]
     assert caplog.text.count('1. "Sales Overview"') == 1 and "Placed" not in caplog.text
@@ -1415,6 +1430,23 @@ def test_refresh_human_mode_streams_the_child_and_adds_nothing(monkeypatch, tmp_
     captured = capfd.readouterr()
     assert captured.out.splitlines() == [f"CHILD {json.dumps([str(pbip.resolve()), '--refresh', *flags])}"]
     assert captured.err == ""
+
+
+@pytest.mark.parametrize(("code", "status"), [(0, "ok"), (1, "error"), (3, "cannot_establish")])
+def test_screenshot_delegates_the_path_and_out_and_returns_the_child_verdict(
+    monkeypatch, tmp_path, capfd, code: int, status: str
+) -> None:
+    _fake_refresh_owner(tmp_path, code)
+    monkeypatch.setattr(t2p, "ROOT", tmp_path)
+    pbip, out = tmp_path / "model.pbip", tmp_path / "renders"
+
+    assert t2p.main(["screenshot", str(pbip), "--out", str(out), "--json"]) == code
+    captured = capfd.readouterr()
+    result = json.loads(captured.out)
+    jsonschema.validate(result, t2p.ENVELOPE_SCHEMA)
+    assert f"CHILD {json.dumps([str(pbip.resolve()), '--screenshot', str(out.resolve())])}" in captured.err
+    assert (result["command"], result["status"], result["delegated_exit_code"]) == ("screenshot", status, code)
+    assert result["authority"] == "open_desktop.py --screenshot"
 
 
 def _observation_line(state: str, pid: str = "123") -> str:
@@ -2540,7 +2572,7 @@ def test_offline_help_output_journey(monkeypatch, tmp_path, capsys):
         t2p.main(["--help"])
     assert help_result.value.code == 0
     help_text = capsys.readouterr().out
-    assert "{doctor,start,assess,status,units,refresh,desktop,check}" in help_text
+    assert "{doctor,start,assess,status,units,refresh,screenshot,desktop,check}" in help_text
     assert t2p.main(["doctor", "--json"]) == 0
     doctor_result, _ = _json(capsys)
     assert doctor_result["status"] == "READY_TO_ATTEMPT"

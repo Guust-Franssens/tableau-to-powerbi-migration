@@ -27,11 +27,13 @@ Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 
 1. **Start** `t2p start --file <workbook>` for one `.twb/.twbx` or `t2p start --project <name-or-LUID>`
    for a live project. Both delegate to `python scripts\start_migration.py` ([other live scopes](scripts/README.md#run-setup)).
-   Retain the **absolute run folder**: repo-local `_runs` by default, `--runs-parent` opt-in.
-   Windows file starts use the user's `t2p` folder if the default would exceed Desktop's path limits.
+   Retain the **absolute run folder**. Windows `--file` defaults to `%USERPROFILE%\t2p\_runs`;
+   other starts default to repo-local `_runs`. An explicit `--runs-parent` wins.
    Do not pre-allocate another run or silently widen scope.
 2. **Follow the request without a questionnaire.** "Migrate this" authorizes the local report and model.
    Do not ask to start or continue. Handle and verify safe setup and recovery within scope.
+   After verified recovery, resume the next unfinished step in the same run. A successful
+   refresh is not the handoff. Coordinate Desktop access privately, not via user RAM choices.
    Decide and log reversible choices privately. Keep routine setup and resolved issues out of chat.
    Ask only for missing essentials, material changes, costly or irreversible decisions and mandatory
    human stops. Lead with the action needed and give only the context needed to act.

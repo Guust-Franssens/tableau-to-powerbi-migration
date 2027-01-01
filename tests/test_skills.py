@@ -653,7 +653,7 @@ def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
         ),
         (
             CAPABILITY_WIRING,
-            "| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` is reached through `t2p refresh`. |",
+            "| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` and `--screenshot` are reached through `t2p refresh` and `t2p screenshot`. |",
             "",
             test_host_refresh_contract_is_uia_with_operator_safeguards,
             "wiring lost open_desktop row",

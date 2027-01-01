@@ -373,7 +373,11 @@ does not shorten, move or repair the artifact.
   ⚠️ Measured for those two consumers only — do not assume every tool you hand an `R:\…` path to
   resolves it.
 
-### The default has not changed
+### The default has not changed for live runs
+
+For new Windows `t2p start --file` runs, the default is `%USERPROFILE%\t2p\_runs`.
+Conversion can fit a checkout even when staging and retiring `packages\<id>` during binding
+would exceed the limits. Do not rename `packages`: the visual review expects that layout.
 
 A short **physical** root is still the fix: allocate with
 `python scripts/work_dirs.py <slug> --runs-parent <short-parent> --json` **before** survey and harvest,

@@ -954,35 +954,36 @@ def test_file_requires_one_workbook_before_allocation(monkeypatch, tmp_path):
     assert not (tmp_path / "_runs").exists()
 
 
-def test_long_windows_file_start_selects_one_private_root(
-    guard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("checkout", ["short", "long-" * 10])
+def test_windows_file_start_selects_one_private_root(
+    guard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkout: str
 ) -> None:
-    """Select before reserving; the short destination must pass its own Git output guard."""
+    """Even a fitting checkout must not receive a default Windows workbook run."""
     source = tmp_path / "local workbook.twb"
     source.write_bytes(b"<workbook/>")
-    deep = guard_repo / ("long-" * 10)
+    repo = guard_repo / checkout
     home = Path.home()
     home.mkdir()
-    monkeypatch.setattr(work_dirs, "REPO_ROOT", deep)
+    monkeypatch.setattr(work_dirs, "REPO_ROOT", repo)
     monkeypatch.setattr(frontdoor.sys, "platform", "win32")
     subprocess.run(["git", "init", "-q"], cwd=home, check=True)
     args = ["--file", str(source)]
     events = []
     assert frontdoor.main(args, observer=events.append) == 1
     assert {"event": "output_guard", "state": "blocked"} in events
-    assert not (home / "t2p").exists() and not deep.exists()
+    assert not (home / "t2p").exists() and not repo.exists()
 
     (home / ".gitignore").write_text("/t2p/_runs/*\n", encoding="utf-8")
     assert frontdoor.main(args) == 1  # fixture refuses plain preflight after allocation
     retained = list((home / "t2p" / "_runs").glob("*/assets/*.twb"))
     assert len(retained) == 1 and retained[0].read_bytes() == source.read_bytes()
-    assert not deep.exists()
+    assert not repo.exists()
     (guard_repo / ".gitignore").write_text("_runs/\n", encoding="utf-8")
-    assert frontdoor.main([*args, "--runs-parent", str(deep)]) == 1
-    assert len(list((deep / "_runs").glob("*/run.json"))) == 1
+    assert frontdoor.main([*args, "--runs-parent", str(repo)]) == 1
+    assert len(list((repo / "_runs").glob("*/run.json"))) == 1
 
 
-def test_windows_refuses_before_reserving_when_neither_root_fits(
+def test_windows_refuses_before_reserving_when_home_does_not_fit(
     guard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     """A short PBIR tree alone is not enough if the original filename cannot fit."""
@@ -990,13 +991,11 @@ def test_windows_refuses_before_reserving_when_neither_root_fits(
     source.write_bytes(b"<workbook/>")
     deep = guard_repo / ("long-" * 10)
     monkeypatch.setattr(frontdoor.sys, "platform", "win32")
-    monkeypatch.setattr(work_dirs, "REPO_ROOT", deep)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: deep))
     assert frontdoor.main(["--file", str(source)]) == 1
     assert "Desktop path limit" in capsys.readouterr().err
-    assert not deep.exists()
+    assert not deep.exists() and not (guard_repo / "_runs").exists()
 
-    monkeypatch.setattr(work_dirs, "REPO_ROOT", guard_repo)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     long_source = source.rename(tmp_path / ("x" * 150 + ".twb"))
     assert frontdoor.main(["--file", str(long_source)]) == 1
@@ -1004,8 +1003,9 @@ def test_windows_refuses_before_reserving_when_neither_root_fits(
     assert not (guard_repo / "_runs").exists() and not Path.home().exists()
 
 
-def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
+def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys, monkeypatch):
     """Refuse exposed destinations before invoking the plain tooling preflight."""
+    monkeypatch.setattr(sys, "platform", "linux")
     source = tmp_path / "Sales.twb"
     source.write_bytes(b"<workbook/>")
     assert frontdoor.main(["--file", str(source)]) == 1
@@ -1033,8 +1033,9 @@ def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
 
 
 @pytest.mark.parametrize("exposed", ["run.json", "assets/Sales.twb", "engine-input/u0001.twb"])
-def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo, tmp_path, exposed):
+def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo, tmp_path, exposed, monkeypatch):
     """Selectively exposed paths must not receive private data."""
+    monkeypatch.setattr(sys, "platform", "linux")
     source = tmp_path / "Sales.twb"
     source.write_bytes(b"<workbook/>")
     run = "_runs/001-sales"
@@ -1057,7 +1058,7 @@ def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo,
         assert not (guard_repo / run).exists()
 
 
-def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch):
+def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch, capsys):
     """A private resolved destination does not authorize a visible lexical path."""
     from test_harvest_output_guard import _link_dir, _unlink_dir  # pylint: disable=import-outside-toplevel
 
@@ -1073,6 +1074,12 @@ def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_p
         assert not frontdoor.harvest.refuse_unignored_output(link.resolve() / "_runs", None, artifacts=("001-sales",))
         assert frontdoor.main(["--file", str(source), "--runs-parent", str(link)]) == 1
         assert not (outside / "_runs").exists()
+        with monkeypatch.context() as windows:
+            windows.setattr(sys, "platform", "win32")
+            windows.setattr(Path, "home", classmethod(lambda cls: link))
+            assert frontdoor.main(["--file", str(source)]) == 1
+            assert "must be local and not redirected" in capsys.readouterr().err
+            assert not (outside / "t2p").exists() and not (guard_repo / "_runs").exists()
     finally:
         _unlink_dir(link)
 

@@ -433,18 +433,9 @@ def _ui_bridge_command() -> list[str]:
     return [str(Path(launcher).resolve())]
 
 
-def _ui_bridge_status(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
-    command: list[str], pid: int | None, deadline: float
-) -> dict:
-    """One contained status RPC under the caller's deadline: exact PID, or (pid None) every instance at once."""
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError
-    # Without --pid the bridge waits the whole --wait-seconds when nothing is open, so a listing never waits.
-    target = ["--wait-seconds", "0"] if pid is None else ["--pid", str(pid), "--wait-seconds", str(remaining)]
-    arguments = [*command, "status", *target]
-    environment = None
-    if os.name == "nt" and Path(command[0]).suffix.lower() in {".cmd", ".bat"}:
+def _launcher_arguments(arguments: list[str]) -> tuple[str | list[str], dict[str, str] | None]:
+    """Pass literal CLI arguments through a Windows batch launcher or directly to the executable."""
+    if os.name == "nt" and Path(arguments[0]).suffix.lower() in {".cmd", ".bat"}:
         if any(any(character in argument for character in '"\r\n\x00') for argument in arguments):
             raise DesktopActionError("invalid batch launcher argument")
         # Expand values once, inside quotes, with delayed expansion disabled. Passing the values
@@ -454,9 +445,23 @@ def _ui_bridge_status(  # pylint: disable=too-many-statements,too-many-locals,to
         environment.update(zip(names, arguments))
         batch = '"' + " ".join(f'"%{name}%"' for name in names) + '"'
         # cmd.exe does not implement the backslash-quote escaping used for argv lists.
-        arguments = (
+        command = (
             subprocess.list2cmdline([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/v:off", "/s", "/c"]) + " " + batch
         )
+        return command, environment
+    return arguments, None
+
+
+def _ui_bridge_status(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
+    command: list[str], pid: int | None, deadline: float
+) -> dict:
+    """One contained status RPC under the caller's deadline: exact PID, or (pid None) every instance at once."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    # Without --pid the bridge waits the whole --wait-seconds when nothing is open, so a listing never waits.
+    target = ["--wait-seconds", "0"] if pid is None else ["--pid", str(pid), "--wait-seconds", str(remaining)]
+    arguments, environment = _launcher_arguments([*command, "status", *target])
     job = _BridgeStatusJob() if os.name == "nt" else None
     child = None
     pipe_settled = False

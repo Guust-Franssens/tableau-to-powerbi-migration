@@ -1,6 +1,6 @@
 """
 purpose: narrow diagnostic and migration pilot delegating to existing owners.
-usage:   python -B scripts/t2p.py {doctor,start,assess,status,units,refresh,desktop,check} [args]
+usage:   python -B scripts/t2p.py {doctor,start,assess,status,units,refresh,screenshot,desktop,check} [args]
 
 No readiness, liveness, fidelity, credential validity or completion certification.
 """
@@ -69,7 +69,9 @@ ENVELOPE_SCHEMA = {
     ],
     "properties": {
         "schema_version": {"const": SCHEMA_VERSION},
-        "command": {"enum": ["doctor", "start", "assess", "status", "units", "refresh", "desktop", "check", None]},
+        "command": {
+            "enum": ["doctor", "start", "assess", "status", "units", "refresh", "screenshot", "desktop", "check", None]
+        },
         "status": {
             "enum": [
                 "ok",
@@ -174,7 +176,8 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         allow_abbrev=False,
         description=(
             "Diagnostic doctor, assessment-only survey, local workbook or live project start, read-only status, "
-            "read-only unit lookup, local .pbip refresh, Desktop observation, dialog details and unit checks. "
+            "read-only unit lookup, local .pbip refresh and page screenshots, Desktop observation, dialog details "
+            "and unit checks. "
             "Without a command, help prints to stderr and exits 2; use --help for stdout or --json for a "
             "structured syntax-error response."
         ),
@@ -202,6 +205,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         ("status", "Read-only inventory for one absolute run: units, path budget and the owner's next command."),
         ("units", "Read-only unit-ID lookup across one runs root; no allocation, rename or refresh."),
         ("refresh", "Open one .pbip in a new Power BI Desktop, refresh it, Save, close; progress streams live."),
+        ("screenshot", "Open one .pbip in a new Power BI Desktop, capture every page into a folder, close it."),
         (
             "desktop",
             "Look at one running Power BI Desktop, or copy its open dialog's details; nothing is started or closed.",
@@ -264,6 +268,13 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             child.add_argument("--canaries", nargs="*", help="optional: check these tables, not every Import M table")
             child.add_argument("--no-save", action="store_true", help="refresh in memory only; nothing is saved")
             child.add_argument("--verbose", action="store_true", help="include raw Desktop observations on stderr")
+        if command == "screenshot":
+            child.epilog = f"Example:\n  {child.prog} C:\\path\\to\\model.pbip --out C:\\private\\renders"
+            child.formatter_class = ExamplesHelpFormatter
+            child.add_argument("path", type=Path, help="a .pbip file, or the folder holding exactly one")
+            child.add_argument(
+                "--out", type=Path, required=True, help="new or empty private folder for the PNGs and preview.json"
+            )
         if command in {"doctor", "start", "assess"}:
             child.add_argument("--env", type=Path, help="selected environment file (default: toolkit .env)")
         if command == "start":
@@ -277,7 +288,11 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
                 action="store_true",
                 help="request numeric comparison; live starts also export CSV. COMPLETE is then unavailable",
             )
-            child.add_argument("--runs-parent", type=Path, help="explicit parent for _runs; no relocation")
+            child.add_argument(
+                "--runs-parent",
+                type=Path,
+                help="parent of _runs (default: home/t2p for Windows --file, toolkit otherwise)",
+            )
             child.add_argument("--storage-decision", type=Path, help="existing engine-owned storage policy")
             child.add_argument("--session-id", help="existing Copilot session UUID attribution")
         if command == "status":
@@ -298,7 +313,9 @@ def _add_units_actions(parser: argparse.ArgumentParser) -> None:
     ):
         child = actions.add_parser(action, help=help_text, description=help_text, allow_abbrev=False)
         child.add_argument("--json", action="store_true", help="one t2p/v1 JSON envelope on stdout")
-        child.add_argument("--runs-parent", type=Path, help="explicit parent for _runs (default: toolkit)")
+        child.add_argument(
+            "--runs-parent", type=Path, help="parent of _runs (default: toolkit); IDs are local to one root"
+        )
         if action == "show":
             child.add_argument("unit_id", metavar="ID", help="one unit ID, for example u0001")
         if action == "find":
@@ -509,11 +526,13 @@ def envelope(command: str | None) -> dict[str, Any]:
         "runs_root": None,
         "run_location_reason": (
             "not_applicable_no_run"
-            if command in {"doctor", "units", "refresh", "desktop", "check"}
+            if command in {"doctor", "units", "refresh", "screenshot", "desktop", "check"}
             else "not_allocated_path_withheld"
         ),
         "path_report": (
-            None if command in {"doctor", "assess", "units", "refresh", "desktop", "check"} else path_report(command)
+            None
+            if command in {"doctor", "assess", "units", "refresh", "screenshot", "desktop", "check"}
+            else path_report(command)
         ),
         "limitations": [],
         "proof_boundary": {
@@ -922,10 +941,17 @@ def _run_line(result: dict, args: argparse.Namespace) -> str:
     location = result["run_location"]
     if location is not None:
         return "RUN " + location["physical_run"]
-    from work_dirs import runs_root  # pylint: disable=import-outside-toplevel
+    import work_dirs  # pylint: disable=import-outside-toplevel
 
-    parent = args.runs_parent.expanduser().resolve() if args.runs_parent is not None else None
-    return f"RUN NOT_ALLOCATED; runs_root={runs_root(parent)}"
+    parent = args.runs_parent
+    try:
+        if parent is not None:
+            parent = parent.expanduser().resolve()
+        elif args.command == "start" and args.file:
+            parent = work_dirs.default_file_parent()
+    except (OSError, RuntimeError):
+        return "RUN NOT_ALLOCATED; runs_root=unavailable"
+    return f"RUN NOT_ALLOCATED; runs_root={work_dirs.runs_root(parent)}"
 
 
 def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too-many-statements
@@ -1459,6 +1485,17 @@ def refresh(args: argparse.Namespace, result: dict) -> int:
     return code
 
 
+def screenshot(args: argparse.Namespace, result: dict) -> int:
+    """Delegate to the one-step open, capture and close; its live output is the progress, its exit code the verdict."""
+    result["authority"] = "open_desktop.py --screenshot"
+    pbip, out = (str(path.expanduser().resolve()) for path in (args.path, args.out))
+    command = [sys.executable, "-B", str(ROOT / REFRESH_OWNER), pbip, "--screenshot", out]
+    code = subprocess.run(command, check=False).returncode
+    result["delegated_exit_code"] = code
+    result["status"] = "ok" if code == 0 else "cannot_establish" if code == 3 else "error"
+    return code
+
+
 def _observation(stdout: str, code: int, pid: str | None) -> dict | None:
     """The child's one observation line when it is coherent with its exit code and the asked PID, else None.
 
@@ -1640,9 +1677,11 @@ def _delegate(args: argparse.Namespace, result: dict, *, json_mode: bool) -> int
         code = desktop(args, result)
     elif args.command == "check":
         code = check(args, result)
-    elif args.command in {"start", "assess", "refresh"}:
+    elif args.command in {"start", "assess", "refresh", "screenshot"}:
         # Live progress is local, not part of the stdout JSON stream.
         owner = refresh if args.command == "refresh" else start
+        if args.command == "screenshot":
+            owner = screenshot
         if json_mode:
             with _native_to_stderr():
                 code = owner(args, result)
@@ -1662,7 +1701,8 @@ def main(argv: list[str] | None = None, *, installed: bool = False) -> int:
     json_mode = "--json" in argv
     command = (
         argv[0]
-        if argv and argv[0] in {"doctor", "start", "assess", "status", "units", "refresh", "desktop", "check"}
+        if argv
+        and argv[0] in {"doctor", "start", "assess", "status", "units", "refresh", "screenshot", "desktop", "check"}
         else None
     )
     result = envelope(command)
@@ -1711,7 +1751,7 @@ def main(argv: list[str] | None = None, *, installed: bool = False) -> int:
         _units_human(result)
     elif command == "check":
         _check_human(result)
-    elif command in {"refresh", "desktop"} and result["delegated_exit_code"] is not None:
+    elif command in {"refresh", "screenshot", "desktop"} and result["delegated_exit_code"] is not None:
         pass  # the owner CLI already printed its progress and verdict
     elif command == "doctor":
         if installed:
