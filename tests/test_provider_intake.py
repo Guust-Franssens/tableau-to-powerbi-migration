@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import zipfile
 
@@ -230,6 +231,61 @@ def test_archive_cannot_conceal_a_second_document(run: work_dirs.RunPaths, extra
         archive.writestr(extra, XML)
     _sweep(run, path)
     assert estate.main(_args(run)) == estate.EXIT_USAGE
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_provider_run_privacy(run: work_dirs.RunPaths, ignored: bool) -> None:
+    """An intact allocation does not prove the checkout ignores the run."""
+    repo = run.root.parent.parent
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".gitignore").write_text("/_runs/\n" if ignored else "!/_runs/\n", encoding="utf-8")
+    _land(run)
+    assert estate.main(_args(run)) == (estate.EXIT_OK if ignored else estate.EXIT_USAGE)
+    assert (run.bundle / "report.json").exists() == ignored
+
+
+@pytest.mark.parametrize("fault", ["empty_project", "wrong_report", "workbook_twin", "changed_archive"])
+def test_native_project_and_companion_evidence(run: work_dirs.RunPaths, fault: str) -> None:
+    """An adjacent PBIR or unchanged bare document cannot substitute for pinned evidence."""
+    twin = _land(run, ".tdsx")
+    _land(run)
+    provider = estate.provider_input(run.assets, run.bundle, LUID, run.root)
+    _emit(run.root, run.assets, run.bundle, None)
+    report = json.loads((run.bundle / "report.json").read_bytes())
+    assert estate.provider_output_issue(provider, run.bundle, report) is None
+    project = run.bundle / "pbip" / "Orders" / "Orders.pbip"
+    if fault == "empty_project":
+        project.write_bytes(b"")
+    elif fault == "wrong_report":
+        _write(project, {"artifacts": [{"report": {"path": "Missing.Report"}}]})
+    elif fault == "workbook_twin":
+        with zipfile.ZipFile(twin, "w") as archive:
+            archive.writestr("Other.twb", b"<workbook/>")
+    else:
+        with zipfile.ZipFile(twin, "a") as archive:
+            archive.comment = b"same document, different archive"
+    assert estate.provider_output_issue(provider, run.bundle, report) is not None
+
+
+@pytest.mark.parametrize("keep_source", [False, True])
+def test_provider_needs_a_source_partition(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, keep_source: bool
+) -> None:
+    """A stub is not a source, but a separate real source still qualifies."""
+    _land(run)
+
+    def emit(engine: Path, assets: Path, bundle: Path, dax: Path | None) -> tuple[int, str]:
+        result = _emit(engine, assets, bundle, dax)
+        tables = bundle / "pbip" / "Orders" / "Orders.SemanticModel" / "definition" / "tables"
+        if not keep_source:
+            (tables / "Orders.tmdl").unlink()
+        (tables / "Stub.tmdl").write_text(
+            "table Stub\n\tpartition Stub = m\n\t\tsource = #table(type table [], {})\n", encoding="utf-8"
+        )
+        return result
+
+    monkeypatch.setattr(estate, "run_engine", emit)
+    assert estate.main(_args(run)) == (estate.EXIT_OK if keep_source else estate.EXIT_VALIDATION_UNAVAILABLE)
 
 
 def test_empty_shipping_model_cannot_ride_on_pristine_model(

@@ -172,6 +172,7 @@ from typing import Any, NamedTuple
 
 from lxml import etree
 
+from check_empty_model import CATEGORY_FILE_OK
 from check_empty_model import REPORT_NAME as EMPTY_MODEL_REPORT
 from check_empty_model import STATUS_EMPTY_MODELS
 from check_empty_model import STATUS_OK as MODELS_OK
@@ -1335,7 +1336,7 @@ class ProviderInput(NamedTuple):
     record: dict[str, Any]
     run_digest: str
     sweep_digest: str
-    inventory: frozenset[Path]
+    companion: ScopeFile | None
 
 
 def _provider_document(path: Path) -> bytes:
@@ -1347,22 +1348,49 @@ def _provider_document(path: Path) -> bytes:
         return archive.read(docs[0])
 
 
-def _provider_assets(path: Path) -> frozenset[Path]:
+def _provider_companion(path: Path) -> ScopeFile | None:
+    others = set(path.parent.iterdir()) - {path}
+    if not others:
+        return None
+    twin = path.with_suffix(".tdsx")
+    if path.suffix.lower() != ".tds" or others != {twin} or _scope_engine_input_path_issue(twin, path.parent):
+        raise ValueError("unexpected additional input")
+    companion = _scope_file(str(twin), path.parent)
+    if companion is None:
+        raise ValueError("unreadable datasource companion")
+    return companion
+
+
+def _provider_assets(path: Path) -> ScopeFile | None:
     """The fetcher may retain both the archive and its extracted UTF-8 document."""
-    inventory = frozenset(path.parent.iterdir())
-    others = inventory - {path}
+    companion = _provider_companion(path)
     raw = path.read_bytes() if path.suffix.lower() == ".tds" else _provider_document(path)
     root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
     if root.tag != "datasource" or root.getroottree().docinfo.doctype or root.find("connection") is None:
         raise ValueError("expected a standalone datasource")
-    if others:
-        twin = path.with_suffix(".tdsx")
-        if path.suffix.lower() != ".tds" or others != {twin} or _scope_engine_input_path_issue(twin, path.parent):
-            raise ValueError("unexpected additional input")
-        inner = _provider_document(twin).decode("utf-8-sig")
+    if companion:
+        inner = _provider_document(path.with_suffix(".tdsx")).decode("utf-8-sig")
         if raw.decode("utf-8-sig") not in (inner, inner.replace("\n", os.linesep)):
             raise ValueError("archive and extracted datasource disagree")
-    return inventory
+    return companion
+
+
+def _guard_provider_run(run: Path) -> None:
+    # The harvester CLI reconfigures both streams at import time.
+    with contextlib.redirect_stdout(None), contextlib.redirect_stderr(None):
+        from harvest_estate_assets import refuse_unignored_output  # pylint: disable=import-outside-toplevel
+
+    artifacts = (
+        "run.json",
+        "parse-sweep.json",
+        "bundle/report.json",
+        "bundle/input_manifest.json",
+        f"bundle/{SOURCE_PROVENANCE_REPORT}",
+        "bundle/pbip/reference.json",
+        *(f"assets/{item.name}" for item in (run / "assets").iterdir()),
+    )
+    if refuse_unignored_output(run, None, artifacts=artifacts, hint="Use a private allocated run."):
+        raise ValueError("provider run is not proven private")
 
 
 def _provider_run(assets: Path, bundle: Path, luid: str) -> ScopeDocument:
@@ -1412,7 +1440,8 @@ def provider_input(assets: Path, bundle: Path, datasource_id: str, engine: Path)
         path = Path(row["engine_input"]["path"])
         if path.parent != assets or harvest_luid(path.stem) != datasource_id:
             raise ValueError("harvest filename mismatch")
-        inventory = _provider_assets(path)
+        companion = _provider_assets(path)
+        _guard_provider_run(bundle.parent)
         record = _single_row(_engine_unit_records(engine, assets))
         if not record or record["kind"] != "datasource" or Path(record["asset_path"]) != path:
             raise ValueError("engine selection mismatch")
@@ -1426,7 +1455,7 @@ def provider_input(assets: Path, bundle: Path, datasource_id: str, engine: Path)
         lzma.LZMAError,
     ) as exc:
         raise ValueError("unreadable datasource evidence") from exc
-    return ProviderInput(datasource_id, path, selected.file, record, manifest.sha256, sweep.sha256, inventory)
+    return ProviderInput(datasource_id, path, selected.file, record, manifest.sha256, sweep.sha256, companion)
 
 
 def _provider_evidence_current(provider: ProviderInput, bundle: Path) -> bool:
@@ -1437,10 +1466,24 @@ def _provider_evidence_current(provider: ProviderInput, bundle: Path) -> bool:
             and _scope_document(assets.parent / "run.json").sha256 == provider.run_digest
             and _scope_document(assets.parent / "parse-sweep.json").sha256 == provider.sweep_digest
             and not _scope_engine_input_path_issue(provider.path, assets)
-            and frozenset(assets.iterdir()) == provider.inventory
+            and _provider_companion(provider.path) == provider.companion
         )
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
+
+
+def _provider_project_matches(bundle: Path, unit: str, row: dict) -> bool:
+    project = Path("pbip") / unit / f"{unit}.pbip"
+    model = bundle / project.parent / f"{unit}.SemanticModel"
+    native = _scope_document(bundle / project).value
+    return (
+        row.get("status") == "migrated"
+        and row.get("pbip_folder") == project.as_posix()
+        and isinstance(native, dict)
+        and native.get("artifacts") == [{"report": {"path": f"{unit}.Report"}}]
+        and engine_input_staging.bound_model(bundle, unit) == model.resolve()
+        and all((model / part).is_file() for part in ("definition.pbism", "definition/model.tmdl"))
+    )
 
 
 def provider_output_issue(provider: ProviderInput, bundle: Path, report: dict) -> str | None:
@@ -1471,16 +1514,7 @@ def provider_output_issue(provider: ProviderInput, bundle: Path, report: dict) -
         or row.get("name") != provider.record["name"]
     ):
         return "datasource-selection-mismatch"
-    unit = provider.record["legacy_folder"]
-    project = Path("pbip") / unit / f"{unit}.pbip"
-    model = bundle / project.parent / f"{unit}.SemanticModel"
-    if (
-        row.get("status") != "migrated"
-        or row.get("pbip_folder") != project.as_posix()
-        or not (bundle / project).is_file()
-        or engine_input_staging.bound_model(bundle, unit) != model.resolve()
-        or not all((model / part).is_file() for part in ("definition.pbism", "definition/model.tmdl"))
-    ):
+    if not _provider_project_matches(bundle, provider.record["legacy_folder"], row):
         return "datasource-model-not-established"
     _, issue = _scope_engine_match(provider.physical, *_scope_observations(manifest, report, provider.path.parent))
     return issue
@@ -4427,10 +4461,12 @@ def final_verdict(  # pylint: disable=too-many-return-statements
     if provider:
         unit = provider.record["legacy_folder"]
         target = f"pbip/{unit}/{unit}.SemanticModel"
+        sources = (CATEGORY_FILE_OK, "live", "remote_import", "inline", "dynamic_path")
         if gates.empty_models["status"] != MODELS_OK or not any(
-            model["model_path"] == target and model["partitions_total"] > 0 for model in gates.empty_models["models"]
+            model["model_path"] == target and any(model["categories"].get(kind, 0) > 0 for kind in sources)
+            for model in gates.empty_models["models"]
         ):
-            print("ESTATE: VALIDATION_UNAVAILABLE - provider model has no assessed partitions", file=sys.stderr)
+            print("ESTATE: VALIDATION_UNAVAILABLE - provider model has no source partition", file=sys.stderr)
             return EXIT_VALIDATION_UNAVAILABLE
     print(
         "\nESTATE: READY - definition of done is not failed, no approval collisions, "
