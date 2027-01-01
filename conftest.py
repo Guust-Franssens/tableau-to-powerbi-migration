@@ -61,6 +61,8 @@ EXPECTED_EXACT_SKIP_REASONS: frozenset[str] = frozenset(
         "no real cache.abf on this machine (they are gitignored); set PBIP_REFRESH_REAL_ABF",
         "Desktop UIA qualification is Windows-only",
         "real installed Windows batch launcher control",
+        "Windows folder action",
+        "Windows console inheritance",
         "real Win32 EnumWindows callback is Windows-only",
         "native protected file DACL is Windows-only",
         "native sharing violation control is Windows-only",

@@ -50,6 +50,15 @@ unit IDs are root-specific, so use `t2p units list --runs-parent <selected-paren
   precede conversion. Oracle failure does not suppress the bundle attempt. Exit 0 means capture
   only. Datasource-only projects are unsupported.
 
+For an exact selection across projects, use the Migration Cockpit or repeat `--workbook-id <UUID>`
+on `scripts\start_migration.py` (not `t2p start`). This rejects duplicates, names, empty IDs and
+combinations with `--file`, `--project`, `--workbook` or `--assess-only`. The survey and catalogue
+must establish the selected IDs before download. The run records `workbook_batch` with all IDs.
+Required published sources are fetched once for the set. Download and capture progress counts
+attempts, not successes; stage exits and artifacts remain authoritative.
+After a batch conversion failure, Migration Cockpit uses `batch_recovery.py` internally
+to verify the saved inputs and build narrower groups in fresh runs without replacing the original.
+
 Live starts use `--images-only --reference-best`. Only for explicit numeric comparison, pass
 `--require-numeric-comparison` at live start **and** packaging. Live capture then uses
 `--images --reference-best` to add CSV. Warn that required comparison cannot earn COMPLETE.

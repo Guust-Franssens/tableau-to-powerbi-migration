@@ -444,7 +444,7 @@ def site_reflected_view_name(secret, tmp_path, _mp):
 
 
 def site_reflected_csv_column(secret, tmp_path, _mp):
-    """⚠️ ROUND 6, finding 2. A CSV column becomes a dict KEY in `format_hints` once the column has a detected format, and a values-only sink walk left it in the..."""
+    """ROUND 6, finding 2. A values-only sink walk missed CSV column names used as `format_hints` keys."""
     session = _Session("an-unrelated-long-pat-secret", (200, b""), pat_name=secret)
     session.data_reply = (200, f"{secret}\n19.5%\n".encode(), {})
     record = oracle.capture_view(session, VIEW, tmp_path, frozenset())
@@ -1341,6 +1341,8 @@ CERTIFIED: dict[tuple[str, str], dict[str, str]] = {
     ("scripts/capture_tableau_oracle.py", "main"): {
         "record": _INTO_THE_MANIFEST_AGGREGATE,
         "len(views)": "NOT-A-STRING: an integer view count",
+        "len(pending)": _A_COUNT,
+        "len(named_records)": _A_COUNT,
         "workbook_names.get(record['workbook_luid'])": _INTO_THE_MANIFEST,
     },
     ("scripts/tableau_oracle_manifest.py", "write_manifest"): {
@@ -1972,7 +1974,7 @@ def test_the_credential_handling_detector_actually_detects():
 
 
 def test_the_gate_and_the_waivers_are_disjoint():
-    """⚠️ The fail-OPEN that round 8 found: coverage was `MODULES | GATE_WAIVERS`, and both gated HTTP modules were ALSO waived."""
+    """Round 8: coverage was `MODULES | GATE_WAIVERS`, and both gated HTTP modules were also waived."""
     buckets = {
         "MODULES": set(MODULES),
         "GATE_WAIVERS": set(GATE_WAIVERS),
@@ -2592,7 +2594,7 @@ def test_the_same_shapes_cannot_escape_the_unauthenticated_serverinfo_probe(shap
 
 @pytest.mark.parametrize("shape", sorted(RAW_SHAPES))
 def test_the_oracle_session_reaches_the_identical_verdict_on_the_identical_shapes(shape):
-    """Parity, measured rather than asserted: the point of the shared primitive is that the two callers can no longer diverge."""
+    """Measure parity between the two callers of the shared primitive."""
     base, close = _raw_response_server(RAW_SHAPES[shape].format(reflect=ROUND9_SECRET).encode())
     creds = oracle.SiteCredentials(
         base=base, site="site", pat_name="an-unrelated-long-pat-name", pat_secret=ROUND9_SECRET, version="3.29"
