@@ -104,6 +104,20 @@ def _args(run: work_dirs.RunPaths) -> list[str]:
     return ["--input", str(run.assets), "--output", str(run.bundle), "--datasource-id", LUID]
 
 
+def test_model_start_rechecks_the_working_partition(run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unchanged receipt alone cannot vouch for the current working tree."""
+    import engine_source  # pylint: disable=import-outside-toplevel
+    import start_migration  # pylint: disable=import-outside-toplevel
+
+    _land(run)
+    assert estate.main(_args(run)) == 0
+    monkeypatch.setattr(engine_source, "resolve_engine", lambda: run.root)
+    assert start_migration.verified_model(run.root, LUID) == "Orders"
+    (run.bundle / "pbip/Orders/Orders.SemanticModel/definition/tables/Orders.tmdl").unlink()
+    with pytest.raises(start_migration.EvidenceError, match="baseline"):
+        start_migration.verified_model(run.root, LUID)
+
+
 def test_unflagged_datasource_does_not_gain_provenance(run: work_dirs.RunPaths) -> None:
     """The normal workbook worker must not authorize provider delivery implicitly."""
     _land(run)

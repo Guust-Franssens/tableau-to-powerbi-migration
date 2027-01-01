@@ -64,6 +64,7 @@ def _inventory(root: Path, case: str) -> None:
         ("missing_version", 3),
         ("duplicate", 3),
         ("changed", 3),
+        ("changed_site", 3),
         ("failed_engine", 1),
         ("missing_receipt", 3),
     ],
@@ -81,9 +82,10 @@ def test_standalone_start(
     pipeline.commands.clear()
     reads = []
 
-    def metadata(_site: object, path: str) -> dict:
+    def metadata(_site: object, path: str, *, inventory: bool) -> dict:
+        assert inventory
         reads.append(path)
-        assert path == f"/sites/test-site/datasources/{LUID}"
+        assert path.endswith(f"/datasources/{LUID}")
         later = case == "changed" and len(reads) == 2
         return {"datasource": dict(VERSION, updatedAt="2026-01-03T10:00:00Z") if later else VERSION}
 
@@ -101,7 +103,10 @@ def test_standalone_start(
         }
         (folder / "parse-sweep-totals.json").write_text(json.dumps(totals), encoding="utf-8")
 
-    monkeypatch.setattr(assess_estate.Site, "sign_in", lambda site: setattr(site, "site_id", "test-site"))
+    def sign_in(site: assess_estate.Site) -> None:
+        site.site_id = "other-site" if reads and case == "changed_site" else "test-site"
+
+    monkeypatch.setattr(assess_estate.Site, "sign_in", sign_in)
     monkeypatch.setattr(assess_estate.Site, "get", metadata)
     monkeypatch.setattr(fixtures, "_write_harvest", sweep)
     if case == "failed_engine":
@@ -120,7 +125,7 @@ def test_standalone_start(
     download = pipeline.commands[0]
     assert "--skip-download" not in download and "--env" not in download
     assert pipeline.options[-len(pipeline.commands)]["env"]["TABLEAU_SITE"] == "site"
-    assert len(pipeline.commands) == (1 if case == "changed" else 2)
+    assert len(pipeline.commands) == (1 if case in {"changed", "changed_site"} else 2)
     for command in pipeline.commands:
         assert command[command.index("--datasource-id") + 1] == LUID
         assert "--scope-survey" not in command and "--tableau-live-lookup" not in command
@@ -129,3 +134,40 @@ def test_standalone_start(
     assert manifest["scope"]["selection"] == {"datasource_id": LUID}
     assert manifest["scope"]["source_revision"] == VERSION
     assert run_status._rerun(run, manifest)["command"] is None  # pylint: disable=protected-access
+
+
+def test_numbered_source_guard_precedes_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A placeholder accepting output cannot authorize the real numbered path."""
+    pipeline = fixtures._Pipeline(monkeypatch, tmp_path, capsys)  # pylint: disable=protected-access
+    assert front.main(["--assess-only"]) == 0
+    root = fixtures._assessment_run(pipeline)  # pylint: disable=protected-access
+    _inventory(root, "current")
+
+    def refuse(folder: Path, _allow: object, *, artifacts: tuple, hint: str) -> bool:
+        assert hint
+        if folder.name.startswith("000-"):
+            return False
+        assert "run.json" in artifacts and f"assets/{LUID}_Ledger.tds" in artifacts
+        return True
+
+    monkeypatch.setattr(harvest, "refuse_unignored_output", refuse)
+    assert front.main(["--datasource-id", LUID, "--from-assessment", str(root)]) == 1
+    assert list(root.parent.glob("*/run.json")) == [root / "run.json"]
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_inconsistent_live_source_is_not_evidence(monkeypatch: pytest.MonkeyPatch, mismatch: bool) -> None:
+    """Reject the wrong authenticated site and contradictory source fields."""
+
+    def raw(_site: object, _method: str, path: str, *_args: object) -> tuple[int, bytes]:
+        if path == "/auth/signin":
+            identity = {"contentUrl": "wrong" if mismatch else "site", "id": "s1"}
+            return 200, json.dumps({"credentials": {"token": "test", "site": identity}}).encode()
+        source = json.dumps(VERSION).replace("{", '{"updatedAt":"other",')
+        return 200, ('{"datasource":' + source + "}").encode()
+
+    monkeypatch.setattr(assess_estate.Site, "_raw", raw)
+    with pytest.raises(ValueError):
+        front._live_source(fixtures.ENV, VERSION)  # pylint: disable=protected-access

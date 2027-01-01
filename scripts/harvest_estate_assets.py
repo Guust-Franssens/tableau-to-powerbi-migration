@@ -2379,6 +2379,10 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="offline-parse") as parser:
         for index, (kind, luid, name) in enumerate(todo, 1):
             target = asset_path(assets_dir, kind, name, luid)
+            if args.datasource_id and refuse_unignored_output(
+                assets_dir, None, artifacts=(target.name, target.with_suffix(".tds").name)
+            ):
+                return EXIT_REFUSED_UNIGNORED_OUT
             row: dict[str, Any] = {"name": name, "kind": kind, "luid": luid, "file": str(target)}
 
             # Ask what LANDED, not what was requested, on BOTH sides of the download: before it so an

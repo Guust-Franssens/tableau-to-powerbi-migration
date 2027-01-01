@@ -979,15 +979,20 @@ def assessed_source(root: Path, luid: str, env: dict[str, str]) -> dict[str, str
     return _source_revision(matches[0])
 
 
-def _live_source(env: dict[str, str], expected: dict[str, str]) -> None:
+def _live_source(env: dict[str, str], expected: dict[str, str]) -> str:
     import assess_estate  # pylint: disable=import-outside-toplevel
 
-    site = assess_estate.Site(env)
+    site = assess_estate.Site(env, verify_site=True)
     try:
         site.sign_in()
-        response = site.get(f"/sites/{site.site_id}/datasources/{expected['id']}")
-        if not isinstance(response, dict) or _source_revision(response.get("datasource")) != expected:
+        response = site.get(f"/sites/{site.site_id}/datasources/{expected['id']}", inventory=True)
+        if (
+            not site.site_id
+            or not isinstance(response, dict)
+            or _source_revision(response.get("datasource")) != expected
+        ):
             raise EvidenceError("Source changed or unavailable; assess the site again")
+        return site.site_id
     finally:
         site.sign_out()
 
@@ -1011,6 +1016,8 @@ def verified_model(root: Path, luid: str) -> str:
         or coverage.gaps
     ):
         raise EvidenceError("Cannot establish one receipted model for the selected datasource")
+    if run_estate.detect_downstream_work(bundle, coverage).total:
+        raise EvidenceError("Model no longer matches its engine baseline")
     return provider.record["legacy_folder"]
 
 
@@ -1195,6 +1202,7 @@ def main(
     if assessing:
         metadata["intent"] = "assessment"
         metadata["assessment_html"] = args.html
+    allocation = {}
     if args.datasource_id:
         luid = args.datasource_id[0]
         try:
@@ -1206,8 +1214,19 @@ def main(
             return 3
         metadata["scope"].update(selection={"datasource_id": luid}, source_revision=version)
         metadata["front_door"]["from_assessment"] = str(source_run)
+
+        def guard_model(folder: Path) -> None:
+            target = harvest.asset_path(Path("assets"), "datasource", version["name"], luid)
+            outputs = (*artifacts, target.as_posix(), target.with_suffix(".tds").as_posix())
+            if harvest.refuse_unignored_output(folder, None, artifacts=outputs, hint=FRONT_DOOR_HINT):
+                emit({"event": "output_guard", "state": "blocked"})
+                raise PermissionError("Model run is not private")
+
+        allocation["before_write"] = guard_model
     try:
-        run = work_dirs.allocate_run(display, repo_root=parent, extra_manifest=metadata)
+        run = work_dirs.allocate_run(display, repo_root=parent, extra_manifest=metadata, **allocation)
+        if args.datasource_id:
+            guard_model(run.root)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Run allocation refused: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return 1
@@ -1265,7 +1284,7 @@ def main(
             emit({"event": "stage", "stage": "reference", "state": "not_applicable", "native_exit_code": None})
             model_stage = "harvest"
             try:
-                _live_source(env, version)
+                site_id = _live_source(env, version)
                 command = [
                     *common_python,
                     str(REPO_ROOT / "scripts" / "harvest_estate_assets.py"),
@@ -1281,7 +1300,8 @@ def main(
                     finish(result, 1, "FAILED")
                     return 130 if result.code == 130 else 1
                 _verify_harvest(result.output, root / "parse-sweep-totals.json", {("datasource", luid)})
-                _live_source(env, version)
+                if _live_source(env, version) != site_id:
+                    raise EvidenceError("Authenticated site changed during download")
                 finish(result, 1, "OK")
                 model_stage = "bundle"
                 command = _bundle_command(run, args.storage_decision, site=False) + ["--datasource-id", luid]
