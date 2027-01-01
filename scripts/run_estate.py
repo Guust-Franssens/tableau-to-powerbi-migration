@@ -1444,15 +1444,16 @@ def provider_input(assets: Path, bundle: Path, datasource_id: str, engine: Path)
         row = _single_row(sweep.value)
         if not row or row.get("kind") != "datasource" or row.get("luid") != datasource_id:
             raise ValueError("expected exactly one matching harvest row")
-        scope = manifest.value["scope"]
-        if "source_revision" in scope:
-            revision = scope["source_revision"]
-            if (
-                not isinstance(revision, dict)
-                or str(revision.get("id")).lower() != datasource_id.lower()
-                or ("name" in row and row["name"] != revision.get("name"))
-            ):
-                raise ValueError("assessed datasource identity mismatch")
+        with contextlib.redirect_stdout(None), contextlib.redirect_stderr(None):
+            import harvest_estate_assets as harvest  # pylint: disable=import-outside-toplevel
+
+        identity = harvest.model_identity(manifest.value["scope"], datasource_id)
+        if (
+            "download_error" in row
+            or ("name" in row and row["name"] != identity["source_revision"]["name"])
+            or not harvest.valid_model_observation(row.get("observation"), identity)
+        ):
+            raise ValueError("assessed datasource identity mismatch")
         selected = _scope_engine_input(row, assets)
         if selected.file is None or selected.file.kind != "datasource":
             raise ValueError("unproven engine input")
@@ -1460,6 +1461,9 @@ def provider_input(assets: Path, bundle: Path, datasource_id: str, engine: Path)
         if path.parent != assets or harvest_luid(path.stem) != datasource_id:
             raise ValueError("harvest filename mismatch")
         companion = _provider_assets(path)
+        # For twins the authenticated download is the archive, not its extracted document.
+        if row["observation"]["sha256"] != (companion or selected.file).sha256:
+            raise ValueError("downloaded datasource bytes mismatch")
         _guard_provider_run(bundle.parent)
         record = _single_row(_engine_unit_records(engine, assets))
         if not record or record["kind"] != "datasource" or Path(record["asset_path"]) != path:

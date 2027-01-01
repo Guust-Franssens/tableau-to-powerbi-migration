@@ -7,6 +7,7 @@ internal-reason: Watched child of harvest_estate_assets.py; never an independent
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import os
@@ -85,14 +86,18 @@ def _acquire(root: Path, luid: str) -> str:
             site.sign_out()
         if hits:
             raise ValueError("Redacted datasource identity")
-        observation = json.dumps({"site_id": identity[0], "source_revision": identity[1]}, ensure_ascii=True)
+        raw = stage.read_bytes()
+        if not raw:
+            raise ValueError("Empty download")
+        observation = json.dumps(
+            {"site_id": identity[0], "source_revision": identity[1], "sha256": hashlib.sha256(raw).hexdigest()},
+            ensure_ascii=True,
+        )
         if len(observation) >= harvest.OBSERVATION_LIMIT:
             raise ValueError("Oversize observation")
-        if not stage.stat().st_size:
-            raise ValueError("Empty download")
         name = expected["source_revision"]["name"]
         target = harvest.asset_path(root / "assets", "datasource", name, luid)
-        fetch_tds.save_outputs(stage.read_bytes(), str(target), name, kind="datasource")
+        fetch_tds.save_outputs(raw, str(target), name, kind="datasource")
         return observation
     finally:
         stage.unlink(missing_ok=True)

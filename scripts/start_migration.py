@@ -1014,7 +1014,7 @@ def _check_model_observation(path: Path, admitted: dict) -> None:
     if (
         row.get("luid") != admitted["source_revision"]["id"]
         or row.get("kind") != "datasource"
-        or row.get("observation") != admitted
+        or not harvest.valid_model_observation(row.get("observation"), admitted)
         or "download_error" in row
     ):
         raise EvidenceError("Cannot confirm commissioned download")
@@ -1036,7 +1036,10 @@ def verified_commission(root: Path, luid: str) -> tuple[ProviderInput, dict]:
     bundle = root / "bundle"
     if not run_status.model_conversion_passed(root):
         raise EvidenceError("Standalone model adjudication missing or unsuccessful")
-    provider = run_estate.provider_input(root / "assets", bundle, luid, resolve_engine())
+    try:
+        provider = run_estate.provider_input(root / "assets", bundle, luid, resolve_engine())
+    except ValueError as exc:
+        raise EvidenceError("Cannot establish commissioned datasource input") from exc
     report = _read_json(bundle / "report.json", "model report")
     receipt, gap = run_estate.read_engine_receipt(bundle)
     coverage = run_estate.assess_coverage(bundle, receipt, gap)

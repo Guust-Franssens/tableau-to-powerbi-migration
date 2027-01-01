@@ -1,6 +1,7 @@
 """Offline controls for selecting one published source without collecting its consumers."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
@@ -23,7 +24,9 @@ import start_migration as front
 LUID = fixtures.DATASOURCE
 VERSION = {"id": LUID, "name": "Ledger", "contentUrl": "Ledger", "updatedAt": "2026-01-02T10:00:00Z"}
 SITE_ID = "test-site"
-OBSERVATION = {"site_id": SITE_ID, "source_revision": VERSION}
+DOWNLOAD = b"synthetic bytes\x00\xff"
+IDENTITY = {"site_id": SITE_ID, "source_revision": VERSION}
+OBSERVATION = dict(IDENTITY, sha256=hashlib.sha256(DOWNLOAD).hexdigest())
 
 
 @pytest.fixture(autouse=True)
@@ -104,6 +107,9 @@ def _inventory(root: Path, case: str, site: str = "site") -> None:
         ("changed_site", 3),
         ("changed_commission", 3),
         ("no_observation", 3),
+        ("no_digest", 3),
+        ("invalid_digest", 3),
+        ("extra_field", 3),
         ("failed_engine", 1),
         ("missing_receipt", 3),
     ],
@@ -126,14 +132,16 @@ def test_standalone_start(
             saved = json.loads(path.read_bytes())
             saved["scope"]["source_revision"]["updatedAt"] = "2026-01-03T10:00:00Z"
             path.write_text(json.dumps(saved), encoding="utf-8")
-        observation = OBSERVATION
-        if case == "changed":
-            observation = dict(OBSERVATION, source_revision=dict(VERSION, updatedAt="other"))
-        if case == "changed_site":
-            observation = dict(OBSERVATION, site_id="another")
+        observations = {
+            "changed": dict(OBSERVATION, source_revision=dict(VERSION, updatedAt="other")),
+            "changed_site": dict(OBSERVATION, site_id="another"),
+            "no_digest": IDENTITY,
+            "invalid_digest": dict(OBSERVATION, sha256="z" * 64),
+            "extra_field": dict(OBSERVATION, other="unexpected"),
+        }
         row = {"kind": "datasource", "luid": LUID}
         if case != "no_observation":
-            row["observation"] = observation
+            row["observation"] = observations.get(case, OBSERVATION)
         (folder / "parse-sweep.json").write_text(json.dumps([row]), encoding="utf-8")
         totals = {
             "total": 1,
@@ -171,9 +179,7 @@ def test_standalone_start(
     download = pipeline.commands[0]
     assert "--skip-download" not in download and "--env" not in download
     assert pipeline.options[-len(pipeline.commands)]["env"]["TABLEAU_SITE"] == "site"
-    assert len(pipeline.commands) == (
-        1 if case in {"changed", "changed_site", "changed_commission", "no_observation"} else 2
-    )
+    assert len(pipeline.commands) == (2 if case in {"current", "failed_engine", "missing_receipt"} else 1)
     for command in pipeline.commands:
         assert command[command.index("--datasource-id") + 1] == LUID
         assert "--scope-survey" not in command and "--tableau-live-lookup" not in command
@@ -319,6 +325,8 @@ class _Transfer:
             return harvest.WatchedRun(None, TOKEN, TOKEN, 1, "ceiling", TOKEN, False)
         if self.case == "oversized":
             return harvest.WatchedRun(0, json.dumps(OBSERVATION) + " " * 16384, TOKEN, 1, "", "", False)
+        if self.case == "invalid_digest":
+            return harvest.WatchedRun(0, json.dumps(dict(OBSERVATION, sha256="a" * 63)), TOKEN, 1, "", "", False)
         fake = SimpleNamespace(download_datasource=self.download, save_outputs=self.save)
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(worker.assess_estate.urllib.request, "urlopen", self.urlopen)
@@ -380,7 +388,7 @@ class _Transfer:
             "timeout": harvest.ENGINE_READ_TIMEOUT_SECONDS,
         }
         assert not any((self.root / "assets").iterdir())
-        stage.write_bytes(b"synthetic bytes")
+        stage.write_bytes(DOWNLOAD)
         if self.case == "native_failure":
             print(TOKEN)
             print(fixtures.ENV["TABLEAU_PAT_SECRET"], file=sys.stderr)
@@ -389,7 +397,7 @@ class _Transfer:
     def save(self, raw: bytes, path: str, name: str, *, kind: str) -> None:
         """Materialization is allowed only after both metadata observations match."""
         self.events.append("save")
-        assert raw == b"synthetic bytes" and name == "Ledger" and kind == "datasource"
+        assert raw == DOWNLOAD and name == "Ledger" and kind == "datasource"
         assert Path(path) == self.root / "assets" / f"{LUID}_Ledger.tdsx"
         Path(path).with_suffix(".tds").write_bytes(raw)
         if self.case == "partial_save":
@@ -410,6 +418,7 @@ class _Transfer:
         "partial_save",
         "timeout",
         "oversized",
+        "invalid_digest",
         "changed_worker_id",
         "changed_harvest_id",
         "worker_guard",
@@ -465,7 +474,7 @@ def test_watched_worker(
         assert not any((root / "assets").iterdir())
         assert not (root / "parse-sweep.json").exists()
         assert events.count("save") == int(case == "partial_save")
-        if case in {"changed_worker_id", "timeout", "oversized", "worker_guard"}:
+        if case in {"changed_worker_id", "timeout", "oversized", "invalid_digest", "worker_guard"}:
             assert not events
         else:
             assert events.count("signin") == events.count("signout") == 1

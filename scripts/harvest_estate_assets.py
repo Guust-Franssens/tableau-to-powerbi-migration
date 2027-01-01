@@ -1682,6 +1682,26 @@ def source_revision(row: object) -> dict[str, str]:
     return {key: row[key] for key in fields}
 
 
+def model_identity(scope: dict, luid: str) -> dict:
+    """Require the exact assessed site and revision for this one datasource."""
+    version = source_revision(scope.get("source_revision"))
+    if not valid_site_id(scope.get("site_id")) or version != scope["source_revision"] or version["id"] != luid:
+        raise ValueError("Invalid model site or revision")
+    return {"site_id": scope["site_id"], "source_revision": version}
+
+
+def valid_model_observation(observed: object, expected: dict) -> bool:
+    """A worker reports exactly the admitted identity and a digest of the downloaded bytes."""
+    if not isinstance(observed, dict):
+        return False
+    digest = observed.get("sha256")
+    return (
+        isinstance(digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        and observed == {**expected, "sha256": digest}
+    )
+
+
 def model_artifacts(version: dict) -> tuple[str, ...]:
     """Guard the native plain and packaged outputs and the streamed scratch file."""
     target = asset_path(Path("assets"), "datasource", version["name"], version["id"])
@@ -1700,19 +1720,15 @@ def model_scope(root: Path, luid: str, env: dict[str, str]) -> dict:
         scope.get("selection") != {"datasource_id": luid}
         or scope.get("server") != env["TABLEAU_SERVER_URL"]
         or scope.get("site") != env["TABLEAU_SITE"]
-        or not valid_site_id(scope.get("site_id"))
     ):
         raise ValueError("Unverified model scope")
-    version = source_revision(scope.get("source_revision"))
-    outputs = model_artifacts(version)
-    if (
-        version != scope["source_revision"]
-        or version["id"] != luid
-        or any(check_recovery_path(root / name).exists() for name in outputs)
-        or refuse_unignored_output(root, None, artifacts=("run.json", *OUTPUT_ARTIFACTS, *outputs))
+    identity = model_identity(scope, luid)
+    outputs = model_artifacts(identity["source_revision"])
+    if any(check_recovery_path(root / name).exists() for name in outputs) or refuse_unignored_output(
+        root, None, artifacts=("run.json", *OUTPUT_ARTIFACTS, *outputs)
     ):
-        raise ValueError("Invalid model output or revision")
-    return {"site_id": scope["site_id"], "source_revision": version}
+        raise ValueError("Invalid model output")
+    return identity
 
 
 def _model_download(root: Path, expected: dict, env: dict[str, str], args: argparse.Namespace) -> dict | None:
@@ -1738,7 +1754,7 @@ def _model_download(root: Path, expected: dict, env: dict[str, str], args: argpa
         if run.verdict or run.returncode != 0 or len(run.stdout) > OBSERVATION_LIMIT:
             return None
         observed = json.loads(run.stdout, object_pairs_hook=inventory_object)
-        if observed != expected:
+        if not valid_model_observation(observed, expected):
             return None
         accepted = True
         return observed

@@ -16,6 +16,7 @@ import work_dirs  # pylint: disable=wrong-import-position
 
 LUID = "abcdefab-1234-4321-aaaa-111111111111"
 OTHER = "abcdefab-1234-4321-aaaa-222222222222"
+SITE_ID = "test-site"
 VERSION = {"id": LUID, "name": "Orders", "contentUrl": "Orders", "updatedAt": "2026-01-02T10:00:00Z"}
 XML = (Path(__file__).parent / "fixtures" / "Meridian_Custom_SQL_Snowflake.tds").read_bytes()
 
@@ -25,11 +26,16 @@ def _write(path: Path, value: dict | list) -> None:
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
+def _archive(path: Path, extract: bytes = b"original") -> None:
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("Source.tds", XML)
+        archive.writestr("Data/Orders.hyper", extract)
+
+
 def _land(run: work_dirs.RunPaths, suffix: str = ".tds", luid: str = LUID) -> Path:
     path = run.assets / f"{luid}_Orders{suffix}"
     if suffix == ".tdsx":
-        with zipfile.ZipFile(path, "w") as archive:
-            archive.writestr("Source.tds", XML)
+        _archive(path)
     else:
         path.write_bytes(XML)
     _sweep(run, path)
@@ -44,7 +50,15 @@ def _sweep(run: work_dirs.RunPaths, path: Path) -> None:
         "size_bytes": path.stat().st_size,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }
-    _write(run.root / "parse-sweep.json", [{"kind": "datasource", "luid": LUID, "engine_input": entry}])
+    archive = path.with_suffix(".tdsx")
+    raw = archive if archive.exists() else path
+    observation = {
+        "site_id": SITE_ID,
+        "source_revision": VERSION,
+        "sha256": hashlib.sha256(raw.read_bytes()).hexdigest(),
+    }
+    row = {"kind": "datasource", "luid": LUID, "name": "Orders", "engine_input": entry, "observation": observation}
+    _write(run.root / "parse-sweep.json", [row])
 
 
 def _selection(_engine: Path, assets: Path) -> list[dict]:
@@ -91,6 +105,8 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> work_dirs.RunPaths:
         "kind": "datasource",
         "server": "https://example.invalid",
         "site": "",
+        "site_id": SITE_ID,
+        "source_revision": VERSION,
         "selection": {"datasource_id": LUID},
     }
     monkeypatch.setattr(estate, "resolve_run_engine", lambda _: (tmp_path, 0))
@@ -142,8 +158,6 @@ def test_model_packaging_requires_the_original_commission(
 
     monkeypatch.setattr(engine_source, "resolve_engine", lambda: run.root)
     manifest = json.loads(run.manifest_path.read_bytes())
-    manifest["scope"]["source_revision"] = VERSION.copy()
-    _write(run.manifest_path, manifest)
     twin = _land(run, ".tdsx")
     _land(run)
     assert estate.main(_args(run)) == 0
@@ -207,6 +221,62 @@ def test_commissioned_bytes_reach_the_native_phase_and_receipt(run: work_dirs.Ru
     assert not (run.root / "engine-input").exists()
 
 
+@pytest.mark.parametrize("change", ["replace_extract", "remove_archive", "add_archive", "wrong_digest"])
+def test_download_bytes_must_survive_until_conversion(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Neither a matching extracted TDS nor a freshly pinned archive proves what was downloaded."""
+    if change in {"replace_extract", "remove_archive"}:
+        _land(run, ".tdsx")
+    path = _land(run)
+    archive = path.with_suffix(".tdsx")
+    if change == "replace_extract":
+        _archive(archive, b"replaced")
+    elif change == "remove_archive":
+        archive.unlink()
+    elif change == "add_archive":
+        _archive(archive)
+    else:
+        sweep = run.root / "parse-sweep.json"
+        rows = json.loads(sweep.read_bytes())
+        rows[0]["observation"]["sha256"] = "0" * 64
+        _write(sweep, rows)
+    monkeypatch.setattr(estate, "_engine_unit_records", lambda *_: pytest.fail("unverified engine selection"))
+    assert estate.main(_args(run)) == estate.EXIT_USAGE
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["missing_site", "missing_revision", "invalid_site", "incomplete_revision", "no_observation", "site", "revision"],
+)
+def test_provider_independently_requires_assessed_identity(run: work_dirs.RunPaths, fault: str) -> None:
+    """Even matching partial records cannot substitute for an exact assessment and observation."""
+    _land(run)
+    manifest = json.loads(run.manifest_path.read_bytes())
+    scope = manifest["scope"]
+    sweep = run.root / "parse-sweep.json"
+    rows = json.loads(sweep.read_bytes())
+    observed = rows[0]["observation"]
+    if fault == "missing_site":
+        del scope["site_id"]
+    elif fault == "missing_revision":
+        del scope["source_revision"]
+    elif fault == "invalid_site":
+        scope["site_id"] = observed["site_id"] = ""
+    elif fault == "incomplete_revision":
+        del scope["source_revision"]["updatedAt"]
+        del observed["source_revision"]["updatedAt"]
+    elif fault == "no_observation":
+        del rows[0]["observation"]
+    elif fault == "site":
+        observed["site_id"] = "another"
+    else:
+        observed["source_revision"]["updatedAt"] = "other"
+    _write(run.manifest_path, manifest)
+    _write(sweep, rows)
+    assert estate.main(_args(run)) == estate.EXIT_USAGE
+
+
 @pytest.mark.parametrize(
     "extra",
     [
@@ -259,6 +329,8 @@ def test_reject_unproven_input_before_engine(run: work_dirs.RunPaths, fault: str
     elif fault == "revision_id":
         manifest = json.loads(run.manifest_path.read_bytes())
         manifest["scope"]["source_revision"] = dict(VERSION, id=OTHER)
+        rows[0]["observation"]["source_revision"] = dict(VERSION, id=OTHER)
+        _write(sweep, rows)
         _write(run.manifest_path, manifest)
     elif fault == "sweep":
         rows[0]["luid"] = OTHER
@@ -274,6 +346,7 @@ def test_reject_unproven_input_before_engine(run: work_dirs.RunPaths, fault: str
     elif fault == "different_twin":
         with zipfile.ZipFile(path.with_suffix(".tdsx"), "w") as archive:
             archive.writestr("Other.tds", XML + b"<!-- different -->")
+        _sweep(run, path)
     assert estate.main(argv) == estate.EXIT_USAGE
     assert not (run.bundle / "report.json").exists()
 
