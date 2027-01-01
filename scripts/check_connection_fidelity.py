@@ -774,33 +774,43 @@ def standalone_candidate(row: dict) -> bool:
     )
 
 
-def _file_query(body: str, connector: str, folder: Path) -> Path | None:
+def _file_query(body: str, connector: str, folder: Path, landing: Path) -> bool:
     """Only accept complete returned Import templates, never a file call in an unused binding."""
     tokens, errors = check_datamodel._tokenize(body)  # pylint: disable=protected-access
     words = [token.text for token in tokens]
     prefix = ["mode", ":", "import", "source", "=", "let", "Source", "=", connector, "(", "File.Contents", "("]
     if errors or words[: len(prefix)] != prefix:
-        return None
-    path = check_empty_model.native_file_path(
-        " ".join(words[len(prefix) : len(prefix) + 3]), {"SourceFolder": str(folder)}
-    )
-    if path is None:
-        return None
-    shape = " ".join('""' if word.startswith('"') else word for word in words[len(prefix) + 3 :])
+        return False
+    # The engine uses an absolute literal only for an explicitly bound extract in a subfolder.
+    path = [f'"{landing}"'] if landing.parent != folder else ['#"SourceFolder"', "&", f'"\\{landing.name}"']
+    end = len(prefix) + len(path)
+    if words[len(prefix) : end] != path:
+        return False
+    return _file_result(words[end:], connector)
+
+
+def _file_result(tail: list[str], connector: str) -> bool:
+    """Validate the native selector before ignoring column names in type conversions."""
     if connector == "Csv.Document":
-        start = ') , [ Delimiter = "" , Encoding = 1252 , QuoteStyle = QuoteStyle.Csv ] )'
+        start = ') , [ Delimiter = "," , Encoding = 1252 , QuoteStyle = QuoteStyle.Csv ] )'.split()
         source = "Source"
     else:
-        key = 'Item = "" , Kind = ""' if path.suffix.lower() == ".xlsx" else 'Name = ""'
-        start = f") , null , true ) , Navigation = Source {{ [ {key} ] }} [ Data ]"
+        nav = ") , null , true ) , Navigation = Source { [ Item =".split()
+        if tail[: len(nav)] != nav or len(tail) < len(nav) + 5:
+            return False
+        item, kind = tail[len(nav)], tail[len(nav) + 4]
+        if not item.startswith('"') or not item[1:-1].strip() or kind not in ('"Sheet"', '"DefinedName"'):
+            return False
+        start = [*nav, item, ",", "Kind", "=", kind, "]", "}", "[", "Data", "]"]
         source = "Navigation"
-    start += f" , Promoted = Table.PromoteHeaders ( {source} , [ PromoteAllScalars = true ] )"
-    if not shape.startswith(start):
-        return None
-    return path if _returned_file_steps(shape[len(start) :], connector, path) else None
+    start.extend(f", Promoted = Table.PromoteHeaders ( {source} , [ PromoteAllScalars = true ] )".split())
+    if tail[: len(start)] != start:
+        return False
+    rest = "".join(" " + ('""' if word.startswith('"') else word) for word in tail[len(start) :])
+    return _returned_file_steps(rest, connector)
 
 
-def _returned_file_steps(rest: str, connector: str, path: Path) -> bool:
+def _returned_file_steps(rest: str, connector: str) -> bool:
     """Follow only the optional transformations emitted after header promotion."""
     last = "Promoted"
     if connector == "Csv.Document":
@@ -812,9 +822,8 @@ def _returned_file_steps(rest: str, connector: str, path: Path) -> bool:
         ):
             rest, last = rest[match.end() :], "NumericText"
     pair = r'\{ "" , (?:Int64\.Type|type (?:number|text|datetime|logical)) \}'
-    culture = r' , ""' if path.suffix.lower() == ".xls" else r'(?: , "")?'
     if match := re.match(
-        rf" , Typed = Table\.TransformColumnTypes \( {last} , \{{ {pair}(?: , {pair})* \}}{culture} \)", rest
+        rf' , Typed = Table\.TransformColumnTypes \( {last} , \{{ {pair}(?: , {pair})* \}}(?: , "")? \)', rest
     ):
         rest, last = rest[match.end() :], "Typed"
     if connector == "Csv.Document" and (
@@ -846,19 +855,26 @@ def _native_folder(model: Path, folder: Path) -> bool:
     )
 
 
+def _single_landing(folder: Path, extract: bool) -> Path:
+    (landing,) = folder.iterdir()
+    if extract and landing.resolve(strict=True) == landing and landing.is_dir():
+        (landing,) = landing.iterdir()
+    if landing.resolve(strict=True) != landing or not landing.is_file() or landing.stat().st_nlink != 1:
+        raise ValueError("Invalid native file landing")
+    return landing
+
+
 def _file_landing(model: Path, row: dict, sources: dict[str, str]) -> bool:
     """Reconcile the returned file with the unique landing and the original engine receipt."""
     unit = model.parent
     folder = unit / f"{unit.name}.Data"
     if folder.resolve(strict=True) != folder or not _native_folder(model, folder):
         return False
-    (landing,) = folder.iterdir()
-    if landing.resolve(strict=True) != landing or not landing.is_file() or landing.stat().st_nlink != 1:
-        return False
+    landing = _single_landing(folder, row["flatfile_data"]["kind"] == "csv")
     connector = row["m_connector"]
-    suffixes = {".csv", ".tsv"} if connector == "Csv.Document" else {".xlsx", ".xls"}
+    suffixes = {".csv", ".tsv"} if connector == "Csv.Document" else {".xlsx"}
     if landing.suffix.lower() not in suffixes or not all(
-        _file_query(body, connector, folder) == landing for body in sources.values()
+        _file_query(body, connector, folder, landing) for body in sources.values()
     ):
         return False
     if row["flatfile_data"]["kind"] == "flatfile":

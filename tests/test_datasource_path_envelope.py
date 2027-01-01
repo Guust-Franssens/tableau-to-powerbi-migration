@@ -275,6 +275,7 @@ def _file_sources(root: Path) -> Path:
     for name, filename, content in (
         ("Flat", "Sales.csv", b"Id\nOne\n"),
         ("Snapshot", "Sales.hyper", extract.read_bytes()),
+        ("Nested", "Sales.hyper", extract.read_bytes()),
         ("Sheet", "Sales.xlsx", _spreadsheet()),
     ):
         kind, source, table = (
@@ -287,6 +288,12 @@ def _file_sources(root: Path) -> Path:
         <metadata-records><metadata-record class="column"><remote-name>Id</remote-name><local-name>[Id]</local-name>
         <parent-name>[Sales]</parent-name><local-type>string</local-type><ordinal>0</ordinal>
         </metadata-record></metadata-records></connection></datasource>'''
+        if name == "Nested":
+            xml = xml.replace(
+                "</datasource>",
+                '<extract enabled="true"><connection class="hyper" dbname="Data/Sales.hyper">'
+                '<relation name="Sales" type="table" table="[Extract].[Extract]"/></connection></extract></datasource>',
+            )
         with zipfile.ZipFile(assets / f"{name}.tdsx", "w") as archive:
             archive.writestr(f"{name}.tds", xml)
             archive.writestr(f"Data/{filename}", content)
@@ -298,11 +305,11 @@ def test_standalone_file_partitions(tmp_path: Path) -> None:
     """Use the real native Import and Hyper materializer; alter one piece of evidence at a time."""
     out, rows = _convert_sources(_file_sources(tmp_path.resolve()))
     migration_bundle.write_engine_receipt(out, _contract())
-    assert {row["name"] for row in rows} == {"Flat", "Snapshot", "Sheet"}
+    assert {row["name"] for row in rows} == {"Flat", "Snapshot", "Sheet", "Nested"}
     assert check_empty_model.scan(out, standalone=True)["status"] == "OK"
     for row in rows:
         model = next((out / row["pbip_folder"]).parent.glob("*.SemanticModel"))
-        assert row["flatfile_data"]["kind"] == ("csv" if row["name"] == "Snapshot" else "flatfile")
+        assert row["flatfile_data"]["kind"] == ("csv" if row["name"] in ("Snapshot", "Nested") else "flatfile")
         assert check_connection_fidelity.standalone_candidate(row), row["name"]
         assert check_connection_fidelity.standalone_source_issue(model, row) is None, row["name"]
         for change in (
@@ -315,7 +322,12 @@ def test_standalone_file_partitions(tmp_path: Path) -> None:
             assert not check_connection_fidelity.standalone_candidate({**row, **change})
         table = model / "definition" / "tables" / "Sales.tmdl"
         source = table.read_text(encoding="utf-8")
+        folder = model.parent / f"{row['name']}.Data"
+        (landing,) = (folder / "Sales" if row["name"] == "Nested" else folder).iterdir()
         for mutation in (
+            source.replace('Kind="Sheet"', 'Kind="NotASheet"')
+            if row["name"] == "Sheet"
+            else source.replace(landing.name, "other.csv"),
             source.replace("File.Contents(", "File.Contents(Other & "),
             source.replace("Table.PromoteHeaders", "Table.Unknown"),
             source.replace("let\n", "let\nUnused = #table({},{}),\n"),
@@ -325,7 +337,6 @@ def test_standalone_file_partitions(tmp_path: Path) -> None:
             table.write_text(mutation, encoding="utf-8")
             assert check_connection_fidelity.standalone_source_issue(model, row)
         table.write_text(source, encoding="utf-8")
-        (landing,) = (model.parent / f"{row['name']}.Data").iterdir()
         landing.write_bytes(b"Id\nChanged\n")
         assert check_connection_fidelity.standalone_source_issue(model, row)
 
