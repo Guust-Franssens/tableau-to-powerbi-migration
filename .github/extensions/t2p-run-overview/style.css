@@ -98,12 +98,11 @@ button:disabled { opacity: .5; cursor: default; }
 button[aria-pressed=true], button[aria-expanded=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 :focus-visible { outline: 2px solid var(--color-focus-outline, #0969da); outline-offset: 1px; }
 h2 { font-size: 15px; margin: 8px 0; }
-/* Atlas notices use spacing and type, not decorative side stripes. */
 .banner { padding-block: 4px; font-size: 13px; color: var(--muted); }
 .banner strong { font-weight: 400; }
 .banner.warn { color: var(--fg); }
 .banner.warn strong { font-weight: 600; }
-.strip, .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip { padding: 1px 6px; font-size: 12px; line-height: 20px; color: var(--muted); }
 .chip.btn { padding: 3px 10px; }
 .problems.has { border-color: var(--warn); color: var(--warn); font-weight: 600; }
@@ -159,13 +158,12 @@ ul.plain li { padding: 4px 0; }
 .capture-dialog > button { grid-area: 1 / 2; }
 .capture-dialog .capture-controls, .capture-dialog .capture-frame { grid-column: 1 / -1; }
 .capture-dialog img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.warnlist { color: var(--warn); }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; }
 code { font-family: var(--font-mono, Consolas, monospace); font-size: 12px; }
 @media (max-width: 420px) { dl { grid-template-columns: 1fr; } }
-.eyebrow, .totals { font-size: 13px; color: var(--muted); }
+.totals { font-size: 13px; color: var(--muted); }
 .assessment > *, .workbook-inventory > * { margin: 12px 0; }
 .workbook-inventory > .columns { margin-block: 0; }
 .workbook-inventory > .muted:empty { display: none; }
