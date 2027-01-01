@@ -569,6 +569,18 @@ def test_save_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert assess_site.valid_target("https://server.example.invalid", "")
 
 
+def test_unusable_saved_site_can_only_be_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An old record has no scan authority, but replacement still checks the confirmed revision."""
+    monkeypatch.setattr(assess_site, "ROOT", tmp_path)
+    atlas_vault.store(FIELDS | {"site": "sales.eu"})
+    prior = assess_site.preview()
+    assert prior["error"] == "target" and "revision" not in prior
+    with pytest.raises(assess_site.ConnectionChanged):
+        assess_site.recovery_connection(prior["replacement"], "fixture")
+    assert assess_site.save_connection(FIELDS, None) == {"error": "changed"}
+    assert assess_site.save_connection(FIELDS, prior["replacement"])["saved"]
+
+
 def test_vault_failure_never_creates_a_plaintext_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Return no original exception details or credential values to the panel."""
     monkeypatch.setattr(assess_site, "ROOT", tmp_path)
@@ -630,6 +642,8 @@ def test_preview_and_changed_target(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         "TABLEAU_SERVER_URL=https://example.invalid\nTABLEAU_SITE=test\n"
         "TABLEAU_PAT_NAME=fixture-name\nTABLEAU_PAT_SECRET=fixture-only\n"
     )
+    settings.write_text(values.replace("example.invalid", "example.invalid//"), encoding="utf-8")
+    assert assess_site.preview() == {"error": "target"}
     settings.write_text(values, encoding="utf-8")
     preview = assess_site.preview()
     assert preview["site"] == "test" and "fixture" not in json.dumps(preview)

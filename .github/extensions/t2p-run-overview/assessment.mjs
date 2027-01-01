@@ -87,7 +87,9 @@ function invoke(command, input, progress) {
             let event;
             try { event = JSON.parse(line); }
             catch { error = "unavailable"; return; }
-            if (errors.includes(event?.error)) error = event.error;
+            if (command[0] === "preview" && event?.error === "target" && /^[a-f0-9]{64}$/.test(event.replacement))
+                preview = {error: "target", replacement: event.replacement};
+            else if (errors.includes(event?.error)) error = event.error;
             else if (["preview", "save"].includes(command[0]) && /^https:\/\/[\w.-]+(:\d+)?$/.test(event?.server) &&
                 typeof event.site === "string" && /^[a-f0-9]{64}$/.test(event.revision))
                 preview = {server: event.server, site: event.site, siteKey: event.siteKey, revision: event.revision, saved: event.saved === true};

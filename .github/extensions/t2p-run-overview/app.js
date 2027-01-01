@@ -1171,7 +1171,8 @@ function welcome(view) {
         invalid: "Check the server, site and token details. Your connection wasn’t saved.",
         vault: "Couldn’t access Windows Credential Manager. Check your Windows account and refresh before trying again.",
         unsafe: "Local settings or storage could not be used safely. Check your workspace setup.",
-        target: "Use the HTTPS server address without a path, and put the site URL name in the site field.",
+        target: job?.saved ? "The saved connection is no longer supported. Confirm its replacement to use a different connection." :
+            "Use the HTTPS server address without a path, and put the site URL name in the site field.",
         changed: "Settings changed. Select Refresh to review the current site before starting.",
         locked: "This workspace is saving a connection or assessing a site. Wait for it to finish, then refresh.",
         unavailable: "Could not complete this step. Check Python, toolkit setup and access to the selected site.",

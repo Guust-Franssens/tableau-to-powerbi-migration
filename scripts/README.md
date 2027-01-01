@@ -55,6 +55,8 @@ combinations with `--file`, `--project`, `--workbook` or `--assess-only`. The su
 must establish the selected IDs before download. The run records `workbook_batch` with all IDs.
 Required published sources are fetched once for the set. Download and capture progress counts
 attempts, not successes; stage exits and artifacts remain authoritative.
+After a batch conversion failure, Migration Cockpit uses `batch_recovery.py` internally
+to verify the saved inputs and build narrower groups in fresh runs without replacing the original.
 
 Live starts use `--images-only --reference-best`. Only for explicit numeric comparison, pass
 `--require-numeric-comparison` at live start **and** packaging. Live capture then uses

@@ -190,9 +190,10 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         } while (settingsDirty && !editOperation);
         await loading;
         if (generation !== state.generation) return;
-        revision = result.revision;
+        revision = result.replacement ?? result.revision;
         configuredSite = result.siteKey ?? null;
-        setup = result.error === "missing" ? {missing: true} : result.error ? {error: result.error} :
+        setup = result.replacement ? {error: "target", saved: true} :
+            result.error === "missing" ? {missing: true} : result.error ? {error: result.error} :
             {server: result.server, site: result.site, saved: result.saved === true};
         if (openLatest && configuredSite && revision) {
             const snapshots = library.entries.filter(row => !row.archived && row.mode === "assessment" && row.key === configuredSite);
@@ -581,7 +582,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
                     const expected = replace ? revision : null;
                     await checkSettings(() => save({server, site, tokenName, secret}, expected));
                 } else {
-                    if (!revision) return json(409, {error: "Tableau settings are incomplete."});
+                    if (!revision || setup.error) return json(409, {error: "Tableau settings are incomplete."});
                     collect();
                 }
                 return json(200, view());

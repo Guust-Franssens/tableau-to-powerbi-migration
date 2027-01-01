@@ -90,11 +90,20 @@ def _validate(connection: dict) -> None:
         raise ValueError("Invalid Tableau connection")
 
 
+def _revision(connection: dict) -> str:
+    return hashlib.sha256(json.dumps(connection, sort_keys=True).encode()).hexdigest()
+
+
 def _target(connection: dict) -> dict:
     _validate(connection)
     server, site = connection["server"], connection["site"]
-    revision = hashlib.sha256(json.dumps(connection, sort_keys=True).encode()).hexdigest()
-    return {"server": server, "site": site, "siteKey": site_identity(server, site), "revision": revision, "saved": True}
+    return {
+        "server": server,
+        "site": site,
+        "siteKey": site_identity(server, site),
+        "revision": _revision(connection),
+        "saved": True,
+    }
 
 
 @contextmanager
@@ -130,7 +139,7 @@ def save_connection(fields: dict, expected: str | None) -> dict:
     try:
         with operation_lock():
             current = atlas_vault.load()
-            if (_target(current)["revision"] if current is not None else None) != expected:
+            if (_revision(current) if current is not None else None) != expected:
                 return {"error": "changed"}
             atlas_vault.store(fields)
             if atlas_vault.load() != fields:
@@ -147,9 +156,17 @@ def preview() -> dict:
     try:
         connection = atlas_vault.load()
         if connection is not None:
-            return _target(connection)
+            try:
+                return _target(connection)
+            except ValueError:
+                # A previously accepted record can be replaced, but never used to start work.
+                return {"error": "target", "replacement": _revision(connection)}
     except (OSError, ValueError):
         return {"error": "vault"}
+    return _legacy_preview()
+
+
+def _legacy_preview() -> dict:
     status = settings_status()
     if status != "present":
         return {"error": status}
@@ -158,7 +175,7 @@ def preview() -> dict:
     env, diagnostic = diagnose_env(path, explicit=True, environ={})
     if diagnostic["status"] != "READY_TO_ATTEMPT":
         return {"error": "configuration"}
-    server, site = env["TABLEAU_SERVER_URL"].rstrip("/"), env["TABLEAU_SITE"]
+    server, site = env["TABLEAU_SERVER_URL"].removesuffix("/"), env["TABLEAU_SITE"]
     if not valid_target(server, site) or pat_secret(env) in server + site:
         return {"error": "target"}
     return {"server": server, "site": site, "siteKey": site_identity(server, site), "revision": revision}

@@ -521,6 +521,27 @@ test("an explicit save never echoes the secret, opens an editor or runs an asses
     assert.deepEqual(saves, [[fields, null], [fields, "opaque-revision"]]);
 });
 
+test("unsupported saved targets allow confirmed replacement, never a scan", async t => {
+    const panel = await createPanel({sessionId: "11111111-1111-4111-8111-111111111111",
+        assess: async () => ({error: "target", replacement: "private-revision"}),
+        save: async ({server, site}, expected) => {
+            assert.equal(expected, "private-revision");
+            return {server, site, revision: "new", saved: true};
+        }});
+    t.after(() => panel.close());
+    const {origin} = new URL(panel.url);
+    const post = (route, data = {}) => fetch(`${origin}/api/${route}`, {
+        method: "POST", headers: {origin, "content-type": "application/json", "x-panel-key": panel.key},
+        body: JSON.stringify({generation: panel.state.generation, ...data}),
+    });
+    assert.equal((await post("assess")).status, 409);
+    const fields = {server: "https://example.invalid", site: "retail", tokenName: "fixture", secret: "fixture-only"};
+    assert.equal((await post("connection", {...fields, replace: false})).status, 400);
+    const view = await (await post("connection", {...fields, replace: true})).json();
+    assert.deepEqual(view.setup, {server: fields.server, site: fields.site, saved: true});
+    assert.doesNotMatch(JSON.stringify(view), /private-revision|fixture-only/);
+});
+
 test("a burst publishes the latest item before a long wait, and recovery previews rather than rescans", async t => {
     let emit, finish;
     const pending = new Promise(resolve => { finish = resolve; });
