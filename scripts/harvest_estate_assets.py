@@ -1653,7 +1653,7 @@ def project_ids_from_urls(urls: Sequence[str], project_ids: Sequence[str]) -> li
 
 def datasource_todo(con: sqlite3.Connection, luid: str) -> list[tuple[str, str, str]]:
     """A published source ID never expands via a project, workbook, or matching name."""
-    rows = con.execute("SELECT luid, name FROM datasource WHERE luid = ?", (luid,)).fetchall()
+    rows = con.execute("SELECT luid, name FROM datasource WHERE luid = ? COLLATE NOCASE", (luid,)).fetchall()
     if len(rows) != 1 or rows[0][0] != luid or not isinstance(rows[0][1], str) or not rows[0][1].strip():
         raise ValueError("Cannot establish one matching datasource")
     return [("datasource", luid, rows[0][1])]

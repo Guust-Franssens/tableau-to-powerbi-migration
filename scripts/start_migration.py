@@ -960,7 +960,7 @@ def assessed_source(root: Path, luid: str, env: dict[str, str]) -> dict[str, str
     context = snapshot.get("site_context") or {}
     site_key = run_status._site_key(env["TABLEAU_SERVER_URL"], env["TABLEAU_SITE"])  # pylint: disable=protected-access
     sources = (snapshot.get("planning") or {}).get("datasources", [])
-    selected = [row for row in sources if row.get("luid") == luid]
+    selected = [row for row in sources if str(row.get("luid")).lower() == luid]
     if not site_key or context.get("site_key") != site_key or context.get("assessment_scope") != "site":
         raise EvidenceError("Assessment belongs to a different or unknown site")
     if (
@@ -973,7 +973,7 @@ def assessed_source(root: Path, luid: str, env: dict[str, str]) -> dict[str, str
     rows = json.loads(raw.read_bytes(), object_pairs_hook=inventory_object)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise EvidenceError("Invalid datasource inventory")
-    matches = [row for row in rows if row.get("id") == luid]
+    matches = [row for row in rows if str(row.get("id")).lower() == luid]
     if len(matches) != 1 or matches[0].get("name") != selected[0]["name"]:
         raise EvidenceError("Cannot reconcile the datasource inventory")
     return _source_revision(matches[0])
@@ -1016,7 +1016,10 @@ def verified_model(root: Path, luid: str) -> str:
         or coverage.gaps
     ):
         raise EvidenceError("Cannot establish one receipted model for the selected datasource")
-    if run_estate.detect_downstream_work(bundle, coverage).total:
+    if (
+        receipt.get("artifacts") != migration_bundle.engine_artifact_records(bundle)
+        or run_estate.detect_downstream_work(bundle, coverage).total
+    ):
         raise EvidenceError("Model no longer matches its engine baseline")
     return provider.record["legacy_folder"]
 

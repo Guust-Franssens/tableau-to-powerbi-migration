@@ -53,7 +53,8 @@ def _inventory(root: Path, case: str) -> None:
     inventory = root / "assessment" / "raw" / "datasources.json"
     inventory.parent.mkdir(exist_ok=True)
     row = dict(VERSION, updatedAt=None) if case == "missing_version" else VERSION
-    inventory.write_text(json.dumps([row, row] if case == "duplicate" else [row]), encoding="utf-8")
+    rows = [row, dict(row, id=LUID.upper(), updatedAt="other")] if case == "duplicate" else [row]
+    inventory.write_text(json.dumps(rows), encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -152,7 +153,8 @@ def test_numbered_source_guard_precedes_manifest(
         assert "run.json" in artifacts and f"assets/{LUID}_Ledger.tds" in artifacts
         return True
 
-    monkeypatch.setattr(harvest, "refuse_unignored_output", refuse)
+    monkeypatch.setattr(front.harvest, "refuse_unignored_output", refuse)
+    monkeypatch.setattr(front, "_live_source", lambda *_: pytest.fail("Unexpected live lookup"))
     assert front.main(["--datasource-id", LUID, "--from-assessment", str(root)]) == 1
     assert list(root.parent.glob("*/run.json")) == [root / "run.json"]
 
@@ -164,7 +166,7 @@ def test_inconsistent_live_source_is_not_evidence(monkeypatch: pytest.MonkeyPatc
     def raw(_site: object, _method: str, path: str, *_args: object) -> tuple[int, bytes]:
         if path == "/auth/signin":
             identity = {"contentUrl": "wrong" if mismatch else "site", "id": "s1"}
-            return 200, json.dumps({"credentials": {"token": "test", "site": identity}}).encode()
+            return 200, json.dumps({"credentials": {"token": "synthetic-test", "site": identity}}).encode()
         source = json.dumps(VERSION).replace("{", '{"updatedAt":"other",')
         return 200, ('{"datasource":' + source + "}").encode()
 
