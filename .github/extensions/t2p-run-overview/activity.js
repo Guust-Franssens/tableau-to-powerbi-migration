@@ -23,13 +23,13 @@ function show({since, current: agents, recent}) {
     byId("feed").textContent = "Connected";
     byId("since").textContent = `Watching since ${clock.format(since)}`;
     byId("role").textContent = current?.role ?? "This session";
-    const task = current?.task ?? (recent.length ? "No active agent observed" : "Waiting for the first agent");
+    const task = current?.task ?? (recent.length ? "Watching for the next handoff" : "Watching for new agents");
     if (byId("task").textContent !== task) byId("task").textContent = task;
     byId("others").textContent = agents.length > 1 ? `Also open: ${agents.slice(1).map(a => a.role).join(", ")}` : "";
     if (current) tick();
     else {
         byId("elapsed").textContent = "";
-        byId("signal").textContent = "The next agent will appear here automatically.";
+        byId("signal").textContent = "Agents that started before this panel opened aren’t shown.";
     }
     byId("empty").hidden = recent.length > 0;
     byId("recent").replaceChildren(...recent.map(row => {

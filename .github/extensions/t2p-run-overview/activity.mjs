@@ -8,8 +8,11 @@ const roles = new Map([
 const signals = new Map([
     ["view", "Inspecting files or images"],
     ["rg", "Looking up project details"],
+    ["grep", "Looking up project details"],
     ["glob", "Locating project files"],
     ["apply_patch", "Editing project files"],
+    ["create", "Creating project files"],
+    ["edit", "Editing project files"],
     ["skill", "Consulting authoring guidance"],
     ["powershell", "Running a local command"],
     ["read_powershell", "Checking command output"],
@@ -49,7 +52,8 @@ export function watchActivity(session, publish) {
         } else if (type === "subagent.completed" || type === "subagent.failed") {
             if (!calls.has(data.toolCallId)) return;
             finish(data.toolCallId, type === "subagent.failed" ? "Failed" : data.cancelled ? "Interrupted" : "Returned");
-        } else if (type === "abort" || type === "session.shutdown") {
+        } else if ((type === "abort" && agentId) || type === "session.shutdown") {
+            // A root turn can stop while its background migration continues.
             for (const [id, call] of calls) {
                 if (type === "session.shutdown" || !agentId || call.agentId === agentId) finish(id, "Interrupted");
             }

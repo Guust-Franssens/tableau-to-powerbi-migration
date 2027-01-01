@@ -25,6 +25,7 @@ test("nested handoffs restore the coordinator and do not treat return as validat
     t.after(() => tracker.close());
     session.emit("subagent.started", 1, {agentName: "tableau-migrator"});
     session.emit("subagent.started", 2, {agentName: "pbi-report-builder"});
+    session.emit("abort", null);
     session.emit("subagent.started", 3, {agentName: "private helper"});
     session.emit("tool.execution_start", 2, {toolName: "view", arguments: {path: "private path"}});
     const {current} = tracker.snapshot();

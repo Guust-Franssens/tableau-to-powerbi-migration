@@ -34,7 +34,7 @@ await joinSession({
                 actions: declaration.actions?.map((action) => ({ ...action, handler: actionHandlers[action.name] })),
                 open: async (ctx) => {
                     let panel = panels.get(ctx.instanceId);
-                    const activity = ctx.input?.activity === true;
+                    const activity = ctx.input == null ? Boolean(panel?.activity) : ctx.input.activity === true;
                     if (panel && Boolean(panel.activity) !== activity) {
                         throw new CanvasError("different_view", "Use a separate panel for workbook activity.");
                     }
