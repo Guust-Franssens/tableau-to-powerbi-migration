@@ -27,8 +27,8 @@ On over-ceiling, retain the old run and exact new-run `--runs-parent` command; d
 Consume existing owner results only; any additional facade policy/scanner/state file requires replan.
 
 ## 2. Location and output contract
-✅ Sole allocator `work_dirs`: repo-local `_runs` default, explicit external parent only; no preallocation/number prediction:
-`scripts/work_dirs.py:17-27,779-856`.
+✅ Sole allocator `work_dirs`: new Windows `--file` runs default to `%USERPROFILE%\t2p\_runs`;
+other starts default to repo-local `_runs`. Explicit `--runs-parent` wins. Only the owner projects paths.
 Before allocation, first/last human lines are `RUN NOT_ALLOCATED; runs_root=<resolved-root>`;
 JSON has `run_location:null`, `runs_root:null` with reason `not_allocated_path_withheld`; invent no path.
 After allocation, first/last human lines are `RUN <absolute-physical-run>`, including failure/interrupt;

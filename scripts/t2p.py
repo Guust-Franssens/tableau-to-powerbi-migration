@@ -288,7 +288,11 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
                 action="store_true",
                 help="request numeric comparison; live starts also export CSV. COMPLETE is then unavailable",
             )
-            child.add_argument("--runs-parent", type=Path, help="explicit parent for _runs; no relocation")
+            child.add_argument(
+                "--runs-parent",
+                type=Path,
+                help="parent of _runs (default: home/t2p for Windows --file, toolkit otherwise)",
+            )
             child.add_argument("--storage-decision", type=Path, help="existing engine-owned storage policy")
             child.add_argument("--session-id", help="existing Copilot session UUID attribution")
         if command == "status":
@@ -309,7 +313,9 @@ def _add_units_actions(parser: argparse.ArgumentParser) -> None:
     ):
         child = actions.add_parser(action, help=help_text, description=help_text, allow_abbrev=False)
         child.add_argument("--json", action="store_true", help="one t2p/v1 JSON envelope on stdout")
-        child.add_argument("--runs-parent", type=Path, help="explicit parent for _runs (default: toolkit)")
+        child.add_argument(
+            "--runs-parent", type=Path, help="parent of _runs (default: toolkit); IDs are local to one root"
+        )
         if action == "show":
             child.add_argument("unit_id", metavar="ID", help="one unit ID, for example u0001")
         if action == "find":
@@ -935,10 +941,17 @@ def _run_line(result: dict, args: argparse.Namespace) -> str:
     location = result["run_location"]
     if location is not None:
         return "RUN " + location["physical_run"]
-    from work_dirs import runs_root  # pylint: disable=import-outside-toplevel
+    import work_dirs  # pylint: disable=import-outside-toplevel
 
-    parent = args.runs_parent.expanduser().resolve() if args.runs_parent is not None else None
-    return f"RUN NOT_ALLOCATED; runs_root={runs_root(parent)}"
+    parent = args.runs_parent
+    try:
+        if parent is not None:
+            parent = parent.expanduser().resolve()
+        elif args.command == "start" and args.file:
+            parent = work_dirs.default_file_parent()
+    except (OSError, RuntimeError):
+        return "RUN NOT_ALLOCATED; runs_root=unavailable"
+    return f"RUN NOT_ALLOCATED; runs_root={work_dirs.runs_root(parent)}"
 
 
 def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too-many-statements

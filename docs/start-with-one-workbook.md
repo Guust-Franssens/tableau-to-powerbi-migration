@@ -24,9 +24,11 @@ launcher below and `.\.venv\Scripts\python.exe` for `python`. Start runs plain p
 .\.venv\Scripts\t2p.exe start --file 'C:\inputs\Sales.twbx' --session-id '<real-session-UUID>'
 ```
 
-Use one file, not `--project` or `--env`. Leave the original unchanged. Windows checks the
-projected path before allocation and uses `%USERPROFILE%\t2p\_runs` if the repo path is too long.
+Use one file, not `--project` or `--env`. Leave the original unchanged. New Windows file runs
+default to `%USERPROFILE%\t2p\_runs` even in short checkouts. Other platforms use repo-local `_runs`.
 An explicit `--runs-parent` always wins. Verify in-repo outputs with `git check-ignore -v -- <path>`.
+Resume existing runs at their printed path. IDs are local to a runs root; for the Windows default
+use `.\.venv\Scripts\t2p.exe units list --runs-parent "$HOME\t2p"`.
 Keep the printed run and all evidence private. **Exit 0 means conversion only.**
 If setup failed before allocation, repair it and retry the same request. After allocation,
 inspect `.\.venv\Scripts\t2p.exe status --run <absolute-run>` first. Continue verified, in-scope steps without asking.
@@ -63,6 +65,8 @@ python scripts\package_unit.py --bundle "<run>\bundle" --assets "<run>\assets" -
 ```
 
 Use the generated brief. Bind where applicable with `python scripts\set_data_folder.py --package "<package>"`.
+Keep `packages\<id>` intact: the comparison depends on it. A path refusal is not permission
+to shorten internal folders, move a run or bypass a gate.
 Require `python scripts\check_reference_readiness.py "<package>"` to return **START_READY and exit 0**
 for the [whole cohort](reference-readiness.md#final-package-start_ready-562-622) before builders or validators.
 Live data still needs real-data proof through the shipped artifact. A credential, sign-in or modal
@@ -79,7 +83,9 @@ required comparison cannot earn COMPLETE.
 Show the [private comparison](../scripts/README.md#private-visual-review) beside chat where supported,
 or link the offline HTML. Tableau is on the left and Power BI on the right. Use **Overlay** for a
 movable divider, **Fit** to reset zoom, and **Review notes** for page findings. These are snapshots,
-not live filters. Close agent-owned Desktop windows when safe and offer to reopen the PBIP on request.
+not live filters. Close agent-owned Desktop windows when safe. If the user asked to open the report,
+open the saved PBIP after review without asking again. Honor an explicit request to see the draft
+sooner when safe, then resume review once the user releases Desktop. Otherwise offer to open it.
 If no current comparison is available, still hand off the draft and explain the missing evidence.
 
 If the installed `tableau-migration` skill was explicitly chosen, keep its allocator and route.

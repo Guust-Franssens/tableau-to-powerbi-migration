@@ -10,6 +10,8 @@ The toolkit calls the installed engine. Do not also start its standalone skill o
 
 1. **New request:** after session preflight succeeds, run `.\.venv\Scripts\t2p.exe start --file`
    with the workbook and session ID. No bare `t2p`, extra sync, confirmation or Tableau login.
+   Keep the printed run path. Unit IDs are local to that root: for `t2p units list --runs-parent <parent>`,
+   use the directory containing `_runs`.
 2. **Screenshots:** ingest any supplied PNGs in the same run. If visible pages are still missing,
    send only the following in chat, not a form. List the missing page names in order, one per line.
    No setup recap, paths, run IDs or warning counts.
@@ -22,6 +24,9 @@ The toolkit calls the installed engine. Do not also start its standalone skill o
 
 3. **References ready:** check delivery and dispatch `@tableau-migrator` in this turn. A conversion
    summary is not a handoff. Keep package readiness, human stops and independent validation intact.
+   After recovery is verified, continue the same assignment without another "continue".
+   If Desktop is busy, coordinate with its owner, do safe offline work and resume when available.
+   Don't ask the user to schedule Desktop or judge free memory.
 4. **Hand off visually:** request the [private comparison](../../../scripts/README.md#private-visual-review)
    with the final review, including a reviewable draft. Open the returned HTML beside chat when
    supported: use the Copilot App browser canvas with the local file URI, or an available
@@ -29,5 +34,8 @@ The toolkit calls the installed engine. Do not also start its standalone skill o
    Never start a server or upload it.
    Lead with the comparison and draft/complete verdict, not a technical recap. Link the PBIP,
    disclose outstanding limits and offer **Open in Power BI Desktop**. Only reopen on request.
+   If already requested, open the saved PBIP once safe without asking again. Finish any pending
+   comparison first unless the user explicitly wants to inspect the draft now. Never close a
+   window handed to the user; resume pending review after they release it.
 
 Never infer deployment consent.

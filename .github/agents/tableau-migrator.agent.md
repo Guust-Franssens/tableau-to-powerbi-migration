@@ -34,6 +34,7 @@ description: Orchestrates end-to-end migration of a Tableau workbook (.twb/.twbx
 - Does not own: TMDL/DAX/local AI (`pbi-semantic-builder`, S), PBIR (`pbi-report-builder`, R), independent fidelity sign-off (`pbi-migration-validator`, V), requested delivery (the dispatcher), deployment (only by separate explicit agreement).
 - Route every repair, even a one-line one, to its owner.
 - Order: V triages every handover row first (fixable, human-accepted limitation, false-claim). Then S, then a verified saved warm cache (`--handoff` exit 0, rows for every commissioned table), then R, then a fresh V. Never run model and report work concurrently on one bundle.
+- After verified recovery resume at the next unfinished step, not the beginning. Keep prior triage for unchanged evidence. Coordinate Desktop privately and dispatch the waiting review when available; never substitute opening the draft for validation.
 - Send each open finding not on the human-approved list to its owner at least once; cap fix rounds at 3. A finding the owner cannot fix comes back with the reason: present it to the human as a proposed limitation. Only the human accepts; never auto-accept.
 - Human acceptance lists explicit open finding IDs and lives outside the receipt (contract: `scripts/README.md`). Do not edit an artifact only to create a new revision.
 
@@ -43,7 +44,7 @@ Preflight already ran at session and migration start; do not rerun it, and never
 
 Use the request, restrictions, exact run/unit, source, bundle, working, handover and reference paths, and any requested provider. Resolve paths from the supplied run, not the user. Missing or conflicting evidence: BLOCKED. Never allocate a run, invent a spec or rerun the engine.
 Before packaging, [check delivery](../../docs/operator-runbook.md#15-scope-and-handoff). Default to one owned model/report per workbook. If delivery must change, stop before provider work. Use `--provider-package` only for explicit shared delivery. Carry an explicit numeric request through to packaging with `--require-numeric-comparison` (COMPLETE unavailable).
-For [file runs](../../docs/start-with-one-workbook.md), use the retained assets and checked references. Package the printed ID, bind where applicable and verify entry. Manual screenshots support a reviewable draft only.
+For [file runs](../../docs/start-with-one-workbook.md), use the retained assets and checked references. Keep the printed ID with its run and package at `<run>\packages\<id>`; never shorten `packages` to bypass a path refusal. Bind where applicable and verify entry. Manual screenshots support a reviewable draft only.
 `package_unit.py` generates `migration-brief.md`. Never supply or edit it. Pass it and the inputs to each delegate, plus H once a final receipt exists. V gets artifacts and findings, never builder rationale.
 Give V the limitations the human approved separately. That is the only accepted list.
 

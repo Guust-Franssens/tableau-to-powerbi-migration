@@ -276,6 +276,11 @@ def sanitize_unit_key(name: str) -> str:
     return slug[:_MAX_NEW_RUN_SLUG_LEN].strip("-")
 
 
+def default_file_parent() -> Path | None:
+    """Keep new Windows workbook runs short through packaging, not just conversion."""
+    return Path.home() / "t2p" if sys.platform == "win32" else None
+
+
 def runs_root(repo_root: Path | None = None) -> Path:
     """The one `_runs/` root every pre-bundle stage allocates under."""
     return (repo_root or REPO_ROOT) / "_runs"
