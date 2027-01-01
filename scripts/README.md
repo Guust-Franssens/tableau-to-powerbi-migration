@@ -193,9 +193,9 @@ writes **one** private `<run>/deliverables/<unit>/comparison.html` outside the p
 It contains report data. Respect screenshot-retention restrictions. Never commit, upload or serve it.
 This is a convenience, not a gate, approval or substitute for the final check.
 
-**Draft (validator):** use the existing successful, with-data `powerbi-report-author preview`
-`--host desktop --screenshot <dir> --all-pages` pass for this exact report. Save the CLI's intact
-JSON stdout as UTF-8 (no BOM) `preview.json` beside its PNGs in the private validation directory.
+**Draft (validator):** use the existing successful, with-data `t2p screenshot <pbip> --out <dir>`
+pass for this exact report; it writes the preview CLI's intact JSON stdout as `preview.json` beside its
+PNGs in the private validation directory.
 After reviewing the screenshots, before cleanup, use a private `review.json` there with
 the review's `pages` and `findings` (same fields as the judgement below). For example:
 
@@ -1298,7 +1298,7 @@ personas already use. Deleting them would make every persona *longer* — see
 |---|---|
 | `refresh_pbip_model.py` | `.github/skills/pbip-model-refresh/`: Desktop UI refresh plus guarded Save to `.pbi/cache.abf` |
 | `probe_desktop_query.py` | `.github/skills/pbip-model-refresh/` — one-row DAX probe against Desktop's local AS |
-| `open_desktop.py` | `.github/skills/pbip-model-refresh/`: open a `.pbip` in the installed Desktop and print its PID; `--refresh` also refreshes, Saves and closes it (`t2p refresh`); `--observe PID|PATH` takes one read-only look at a running Desktop (`t2p desktop observe`); `--collect PID|PATH` copies its open dialog's details (`t2p desktop collect`); a PATH is the `.pbip`, or its folder, that Desktop has open |
+| `open_desktop.py` | `.github/skills/pbip-model-refresh/`: open a `.pbip` in the installed Desktop and print its PID; `--refresh` also refreshes, Saves and closes it (`t2p refresh`); `--screenshot DIR` captures every page and closes it (`t2p screenshot`); `--observe PID|PATH` takes one read-only look at a running Desktop (`t2p desktop observe`); `--collect PID|PATH` copies its open dialog's details (`t2p desktop collect`); a PATH is the `.pbip`, or its folder, that Desktop has open |
 | `set_ai_instructions.py` | `.github/skills/powerbi-ai-readiness/` — stamp `CustomInstructions`, force `qnaEnabled` |
 | `check_ai_readiness.py` | `.github/skills/powerbi-ai-readiness/` — audit description coverage + enumerated domains |
 
@@ -1406,6 +1406,7 @@ t2p start --file <one.twb|one.twbx> [--require-numeric-comparison] [--runs-paren
 t2p status --run <absolute-local-run> [--json]
 t2p units {list | show <id> | find [--name <text>] [--luid <luid>]} [--runs-parent <path>] [--json]
 t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
+t2p screenshot <pbip-or-folder> --out <private-dir> [--json]
 t2p check <explicit-package-path> [--scope model] [--json]
 t2p desktop observe {--pid <pid> [--process-start <token>] | <pbip-or-folder>} [--json]
 t2p desktop collect {--pid <pid> --process-start <token> | <pbip-or-folder>} --out <private-file>
@@ -1561,6 +1562,25 @@ refuses a dirty one. `--no-save` discards the data on close. JSON adds `authorit
 with the child's output on stderr. No run is allocated and no path gate applies. The
 [refresh skill](../.github/skills/pbip-model-refresh/SKILL.md#one-step-open-refresh-save-close-863) owns
 the procedure.
+
+`screenshot` (Refs #969) renders ONE `.pbip`, or a folder holding exactly one, in one step. `--out`
+must name a new or empty private folder. A nonempty folder is refused before launch (exit 2); never
+clear prior evidence to retry. For validation, reuse the workflow's temporary folder but give each
+capture or retry its own empty subfolder. Finish review and any comparison before cleaning up only
+the verified temporary folder, never retained output.
+
+It runs `open_desktop.py --screenshot`: open the model in a NEW Desktop (refused when any running
+Desktop has or may have it open, or the listing fails), wait 20 seconds after bridge readiness (readiness is not paint:
+without the wait a live run captured the first page blank), recheck that the same process is the only
+Desktop holding the file, run
+`powerbi-report-author preview <pbip> --host desktop --screenshot <out> --all-pages` against it, write
+that command's JSON to `<out>/preview.json` beside the PNGs, then close that PID as `refresh` does, also
+after Ctrl+C. Only a held modal requires a human, regardless of the result. Nothing is saved, and that
+Desktop's unsaved-changes flag or banners are ignored. Exit 0 every page captured (not proof every page
+painted: look at each PNG), 1 capture failed or partial, 2 refused, not ready, not finished or not
+closed, 3 a dialog left open for a human. Desktop startup and the wait are paid
+on every call. After model edits Desktop opens without data until the model is refreshed; a render
+without data is not evidence.
 
 Launch, refresh and save-only failures automatically collect Desktop's Copy details text when a
 supported dialog is open. The shared collector prints the full details on stderr, prefixed

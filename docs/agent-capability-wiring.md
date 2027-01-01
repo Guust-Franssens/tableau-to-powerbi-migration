@@ -89,7 +89,7 @@ appear only where the tier is not obvious. `scripts/README.md` remains the advan
 | `scripts/make_showcase.py` | `advanced` | |
 | `scripts/make_visual_review.py` | `advanced` | Optional private visual handoff, never a gate. |
 | `scripts/migration_cost_report.py` | `advanced` | |
-| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` is reached through `t2p refresh`. |
+| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` and `--screenshot` are reached through `t2p refresh` and `t2p screenshot`. |
 | `scripts/parse_tableau.py` | `advanced` | |
 | `scripts/preflight_source_credentials.py` | `advanced` | |
 | `scripts/probe_desktop_query.py` | `advanced` | Skill shim. |

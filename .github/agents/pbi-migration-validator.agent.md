@@ -52,6 +52,8 @@ Unknown identity or proof: stop that review and ask.
 - Read-only DAX values: `scripts\dax_oracle_server.py --pid <pid> --query "EVALUATE ..."`, or `powerbi-modeling-mcp` `dax_query_operations` on a connected, loaded model (DAX guide). ConnectFolder is metadata-only; `powerbi-remote` is published-model-only, not local proof.
 - `pbip-model-refresh` skill and `live-source-reachability` skill, to read their evidence only.
 - `t2p check <package>` (read-only layered diagnostics, never COMPLETE) and `scripts\check_migration_progress.py --handoff`.
+- Renders (required): `t2p screenshot <pbip> --out <private-dir>` opens its own Desktop, captures every page, writes `preview.json` beside the PNGs and closes that Desktop. Exit 0 means every page captured, not necessarily painted: inspect each PNG against Tableau. Exit 3 leaves a dialog for a human; report 2 (refused, not ready, unfinished or not closed). Never stop a PID on an exit code alone. A render without data is not evidence: route refresh to `pbi-semantic-builder`.
+- Follow `powerbi-report-cli` (`preview-part-03.md`). For routine validation, create one unique folder under `<LocalApplicationData>\Power BI Report Authoring\Screenshots` without asking. Reuse it for the whole loop; pass a fresh empty subfolder to `--out` for each capture or retry. Never reuse builder captures. Build any required private comparison before cleanup. On every handled exit, including failure, verify and delete only your validation folder, never retained user output.
 - A hanging or refusing Desktop: the `powerbi-desktop-debugging` skill (`t2p desktop observe`, then `collect` only if needed).
 
 ## Stop conditions

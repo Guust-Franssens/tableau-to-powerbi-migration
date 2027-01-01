@@ -28,6 +28,12 @@ Install `pythonnet`; otherwise install or repair Desktop, then rerun.
 - `scripts/open_desktop.py`: open a `.pbip` in the installed Desktop and print its PID; with `--refresh`,
   also refresh, Save and close it ([one step](#one-step-open-refresh-save-close-863)); `--observe` and
   `--collect` are `t2p desktop observe` / `t2p desktop collect`, each taking a PID, a `.pbip` or its folder.
+  `--screenshot DIR` (`t2p screenshot <pbip> --out DIR`) requires a new or empty private folder per
+  capture. It refuses a nonempty DIR before launch, or a `.pbip` any Desktop has or may have open.
+  Otherwise it opens its own Desktop, waits 20 s, captures every page with
+  `powerbi-report-author preview` into DIR (PNGs and `preview.json`) and closes that PID without saving:
+  exit 0 every page captured (not proof each page painted correctly, so look at each PNG), 1 capture
+  failed or partial, 2 refused, not ready, not finished or not closed, 3 a dialog left open.
 - `scripts/_desktop_details.py`: shared automatic failure diagnostics and explicit collection; clicks
   Copy details and reads the clipboard in a bounded child.
 - [**`scripts/_desktop_observer.py`**](scripts/_desktop_observer.py): the sole read-only observer.
@@ -51,7 +57,7 @@ observer looks about every 2 s; when the same owned window with a disabled owner
 the startup splash) stays the blocker for 10 s, the wait ends early with `not ready after <s> seconds
 (a dialog stayed open)`, exit 2, Desktop left open. A minimized Desktop hides its dialog, so then the
 180 s deadline applies. On failure it automatically copies the dialog's details when available.
-Without `--refresh` it never closes Desktop: close it yourself
+Without `--refresh` or `--screenshot` it never closes Desktop: close it yourself
 by that literal PID. `--check` starts nothing and
 prints the exe source and the Desktop and client file versions. A small frame collapses the Home
 ribbon. Measured: a 900x600 frame was refused before Invoke, and a maximized frame worked. Best

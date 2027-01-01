@@ -466,11 +466,7 @@ def _launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     clock = _Clock()
     monkeypatch.setattr(open_desktop, "time", clock)
     monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: observer.Observation())
-    monkeypatch.setattr(
-        open_desktop,
-        "_credential_state",
-        lambda pid: types.SimpleNamespace(dialog=None, state="READY"),
-    )
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda pid, **_kw: observer.Observation())
     return types.SimpleNamespace(pbip=pbip, log=log, clock=clock)
 
 
@@ -586,9 +582,7 @@ def test_the_pid_is_printed_when_readiness_fails(monkeypatch, capsys, launch, pa
 
 def test_a_dialog_is_reported_for_a_human_and_left_alone(monkeypatch, capsys, launch) -> None:
     monkeypatch.setattr(open_desktop, "_ui_bridge_status", _slice_timeout)
-    monkeypatch.setattr(
-        open_desktop, "_credential_state", lambda pid: types.SimpleNamespace(dialog=object(), state="DIALOG")
-    )
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda pid, **_kw: _modal())
     monkeypatch.setattr(open_desktop, "dialog_stop_detail", lambda _finding: "A dialog is open. A human must act.")
 
     assert open_desktop.main([str(launch.pbip)]) == 2
@@ -910,6 +904,76 @@ def test_bridge_ready_in_the_pass_that_would_stop_still_wins(monkeypatch, capsys
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["pid"] == PID
 
 
+@pytest.mark.parametrize(
+    ("diagnostic", "reason"),
+    [
+        (_modal(), "backend_failed"),
+        (observer.Observation(unknown_reason="timeout"), "timeout"),
+        (None, "minimized"),
+    ],
+    ids=["modal-at-diagnosis", "modal-at-launch", "preview-succeeded"],
+)
+def test_screenshot_never_closes_on_an_unknown_final_look(monkeypatch, capsys, launch, diagnostic, reason) -> None:
+    """An unreadable cleanup check neither clears an established modal nor diagnoses one after preview."""
+    taskkills = []
+    unknown = observer.Observation(unknown_reason=reason, complete=False, reason=reason)
+    monkeypatch.setattr(open_desktop, "_holders", lambda _model: ({PID} if launch.log["start"] else set(), set()))
+    monkeypatch.setattr(open_desktop.shutil, "which", lambda name: f"C:\\npm\\{name}.CMD")
+    monkeypatch.setattr(open_desktop.subprocess, "run", lambda command, **_k: taskkills.append(command) or _Done(""))
+    if diagnostic is not None:
+
+        def diagnose(*_args, **_kwargs):
+            monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: unknown)
+            return diagnostic
+
+        monkeypatch.setattr(open_desktop, "_ui_bridge_status", _pending)
+        monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: _modal())
+        monkeypatch.setattr(open_desktop, "_credential_state", diagnose)
+        monkeypatch.setattr(open_desktop, "collect_command", lambda *_a: 0)
+    else:
+        monkeypatch.setattr(open_desktop, "_ui_bridge_status", lambda *_a: _ready(currentFilePath=str(launch.pbip)))
+        monkeypatch.setattr(open_desktop, "fit_launched_frame", lambda *_a: types.SimpleNamespace(describe=lambda: ""))
+        monkeypatch.setattr(open_desktop, "_preview", lambda *_a: 0)
+        monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: unknown)
+
+    code = open_desktop.main([str(launch.pbip), "--screenshot", str(launch.pbip.parent / "renders")])
+    out = capsys.readouterr().out
+    assert ("a dialog stayed open" if diagnostic is not None else "preview exit 0") in out
+    assert (code, taskkills) == (3 if diagnostic is not None else 2, [])
+    assert ("left open for a human" in out) == (diagnostic is not None)
+
+
+@pytest.mark.parametrize(
+    ("look", "starts", "killed", "said"),
+    [
+        (
+            observer.Observation(),
+            [f"start-{PID}"] * 3,
+            [["taskkill", "/PID", str(PID), "/T", "/F"]],
+            f"closed PID {PID}",
+        ),
+        (_modal(), [f"start-{PID}"] * 3, [], f"PID {PID} left open for a human"),
+        (observer.Observation(), [f"start-{PID}", "stranger"], [], f"PID {PID} is now a different process"),
+    ],
+    ids=["closed", "held-modal", "pid-reused"],
+)
+def test_ctrl_c_while_a_screenshot_desktop_starts_still_releases_it(
+    monkeypatch, capsys, launch, tmp_path, look, starts, killed, said
+) -> None:
+    taskkills, tokens = [], iter(starts)
+    monkeypatch.setattr(open_desktop, "_holders", lambda model: (set(), set()))
+    monkeypatch.setattr(open_desktop.shutil, "which", lambda name: f"C:\\npm\\{name}.CMD")
+    monkeypatch.setattr(open_desktop, "_wait_ready", _raise(KeyboardInterrupt()))
+    monkeypatch.setattr(open_desktop, "process_start", lambda pid: next(tokens))
+    monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: look)
+    monkeypatch.setattr(open_desktop.subprocess, "run", lambda command, **_k: taskkills.append(command) or _Done(""))
+
+    with pytest.raises(KeyboardInterrupt):
+        open_desktop.main([str(launch.pbip), "--screenshot", str(tmp_path / "renders")])
+    assert taskkills == killed
+    assert f"OPEN_DESKTOP: {said}" in capsys.readouterr().out
+
+
 @pytest.fixture(name="collect")
 def _collect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """A collect whose observer and identity check are fakes and whose helper is a tiny real script."""
@@ -1055,7 +1119,7 @@ def test_failed_launch_collects_once_without_extra_arguments(monkeypatch, capsys
     monkeypatch.setattr(open_desktop, "process_start", lambda _pid: collect.token)
     monkeypatch.setattr(open_desktop, "_ui_bridge_status", _pending)
     monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: collect.observation)
-    monkeypatch.setattr(open_desktop, "_credential_state", lambda _pid: collect.observation)
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda _pid, **_kw: collect.observation)
     monkeypatch.setattr(open_desktop, "_run", lambda *_a, **_k: pytest.fail("refresh invoked after failed launch"))
     run = details.subprocess.run
     calls = []
