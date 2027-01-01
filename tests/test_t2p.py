@@ -653,6 +653,17 @@ def test_start_owner_parity_and_native_stages(monkeypatch, tmp_path, capsys, nat
     )
 
 
+def test_windows_file_start_reports_home_before_allocation(monkeypatch, tmp_path, capsys):
+    """Even a refused file start identifies the selected root, not the checkout."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    assert t2p.main(["start", "--file", str(tmp_path / "missing.twb"), "--json"]) == 1
+    result, streams = _json(capsys)
+    marker = f"RUN NOT_ALLOCATED; runs_root={tmp_path / 't2p' / '_runs'}"
+    assert streams.err.splitlines()[0] == streams.err.splitlines()[-1] == marker
+    assert result["run_location"] is None and not (tmp_path / "t2p").exists()
+
+
 def test_file_start_requests_pages_in_the_retained_run(monkeypatch, tmp_path, capsys, caplog):
     """Use the real local selector and page reader, replacing only preflight and engine conversion."""
     import start_migration  # pylint: disable=import-outside-toplevel
@@ -674,6 +685,9 @@ def test_file_start_requests_pages_in_the_retained_run(monkeypatch, tmp_path, ca
     monkeypatch.setattr(start_migration, "_run_child", convert)
     assert t2p.main(["start", "--file", str(source), "--runs-parent", str(tmp_path), "--json"]) == 0
     result, streams = _json(capsys)
+    assert streams.err.splitlines()[0] == f"RUN NOT_ALLOCATED; runs_root={tmp_path / '_runs'}"
+    assert Path(result["run_location"]["physical_run"]).parent == tmp_path / "_runs"
+    assert result["run_location"]["relationship"] == "external"
     assert [row["stage"] for row in result["stages"]] == ["preflight", "bundle"]
     assert result["checks"] == [] and "conversion_only_not_completion" in result["limitations"]
     assert caplog.text.count('1. "Sales Overview"') == 1 and "Placed" not in caplog.text

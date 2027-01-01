@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--file", type=Path, action="append", help="one local .twb/.twbx, without Tableau Server access"
     )
     parser.add_argument(
-        "--runs-parent", type=Path, help="pin the parent of _runs; Windows file starts otherwise choose a fitting root"
+        "--runs-parent", type=Path, help="parent of _runs (default: home/t2p for Windows --file, toolkit otherwise)"
     )
     parser.add_argument("--storage-decision", type=Path, help="engine-owned datasource storage policy JSON")
     parser.add_argument("--session-id", help="Copilot session UUID for run-cost attribution")
@@ -653,28 +653,23 @@ def _verify_file_bundle(bundle: Path, digest: str) -> None:
         raise EvidenceError("local fingerprint does not match the selected file")
 
 
-def _file_runs_parent(source: Path) -> Path | None:
-    """Avoid a doomed Windows run without reserving either a run number or a unit ID."""
+def _file_location_error(parent: Path, source: Path) -> str | None:
+    """Check the default Windows destination before reserving a run number or unit ID."""
+    root = work_dirs.runs_root(parent)
+    if parent.drive.startswith("\\\\") or root.resolve() != root:
+        return "the default workbook location must be local and not redirected"
+
     import run_estate  # pylint: disable=import-outside-toplevel
     import unit_ids  # pylint: disable=import-outside-toplevel
 
-    def fits(root: Path) -> bool:
-        run = work_dirs.projected_run_dir(root, source.stem)
-        unit = unit_ids.format_unit_id(unit_ids.highest_reserved(root) + 1)
-        return (
-            run_estate.project_estate_path_ceiling(run / "bundle", [unit])["status"] == "ok"
-            and run_estate.utf16_len(str(run / "assets" / source.name)) <= run_estate.FILE_CEILING
-        )
-
-    if fits(work_dirs.runs_root()):
-        return None
-    short = Path.home() / "t2p"
-    root = work_dirs.runs_root(short)
-    if short.drive.startswith("\\\\") or root.resolve() != root or not fits(root):
-        print("Desktop path limit: no suitable private location. No run was created.", file=sys.stderr)
-        raise ValueError("no safe short root")
-    print(f"Desktop path limit: using {root} for this workbook.", file=sys.stderr)
-    return short
+    run = work_dirs.projected_run_dir(root, source.stem)
+    unit = unit_ids.format_unit_id(unit_ids.highest_reserved(root) + 1)
+    if (
+        run_estate.project_estate_path_ceiling(run / "bundle", [unit])["status"] != "ok"
+        or run_estate.utf16_len(str(run / "assets" / source.name)) > run_estate.FILE_CEILING
+    ):
+        return "Desktop path limit exceeded at the default workbook location"
+    return None
 
 
 def _retain_file(
@@ -725,8 +720,11 @@ def _retain_file(
         "front_door": _front_door_options(args),
     }
     try:
-        if parent is None and sys.platform == "win32":
-            parent = _file_runs_parent(source)
+        if parent is None:
+            parent = work_dirs.default_file_parent()
+            if parent is not None and (reason := _file_location_error(parent, source)):
+                print(f"Cannot start: {reason}. {FRONT_DOOR_HINT}", file=sys.stderr)
+                return None
         guard(work_dirs.runs_root(parent) / "000-front-door-preflight")
         run = work_dirs.allocate_run(source.stem, repo_root=parent, extra_manifest=metadata, before_write=guard)
         guard(run.root)

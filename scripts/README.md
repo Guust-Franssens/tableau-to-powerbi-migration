@@ -37,8 +37,9 @@ If recovery is allowed, retry the **exact originating command and arguments**: r
 
 Use one `t2p start` selector. Both delegate to `python -B scripts\start_migration.py`, run plain
 tooling preflight and allocate once. An explicit `--runs-parent` always wins. On Windows, `--file`
-checks the default `_runs/` path first and uses `%USERPROFILE%\t2p\_runs` if it is too long.
-The actual path gates still apply. For `t2p units`, use the selected parent with `--runs-parent`.
+defaults to `%USERPROFILE%\t2p\_runs` even if conversion alone would fit the checkout. Other
+starts default to the toolkit's `_runs`. The path gates still apply. Resume at the printed path;
+unit IDs are root-specific, so use `t2p units list --runs-parent <selected-parent>`.
 
 - `--file <one.twb|one.twbx>`: no Tableau configuration, doctor or `--env`. Exit 0 means conversion
   only. Read the private missing-page request on stderr. [Continue in the same run](../docs/start-with-one-workbook.md)
