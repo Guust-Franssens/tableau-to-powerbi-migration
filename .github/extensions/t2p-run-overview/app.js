@@ -38,7 +38,7 @@ function h(tag, props = {}, ...kids) {
 const show = (v) => (v === null || v === undefined || v === "" ? "not provided" : String(v));
 const label = (s) => String(s ?? "unknown").replaceAll("_", " ");
 const tail = (p) => String(p ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
-const chip = (text, cls = "") => h("span", { class: `chip ${cls}` }, text);
+const chip = text => h("span", {class: "chip"}, text);
 const banner = (cls, strong, text) => h("div", { class: `banner ${cls}`, role: "status" }, h("strong", {}, strong), text ? ` ${text}` : "");
 const percent = share => `${Number((100 * share).toFixed(2))}%`;
 const scoreMark = book => book.complexity_understated && book.complexity != null ?
@@ -87,12 +87,15 @@ function problemList(env) {
     return { failed, findings, count: failed.length + findings.length };
 }
 
-function stageBar(units) {
-    const counts = {};
-    for (const u of units) counts[u.stage ?? "unknown"] = (counts[u.stage ?? "unknown"] ?? 0) + 1;
+function stageBar(counts) {
     const names = [...STAGES.filter((s) => counts[s]), ...Object.keys(counts).filter((s) => !STAGES.includes(s))];
-    const btn = (stage, text, n, cls) => h("button", { type: "button", class: `seg ${cls}`, "aria-pressed": String(filters.stage === stage), title: `Filter: ${text}`, onclick: () => { filters.stage = filters.stage === stage ? "" : stage; selected = null; render(); } }, h("span", { class: "n" }, String(n)), h("span", {}, text));
-    return h("div", { class: "stagebar", role: "group", "aria-label": "Units by recorded stage" }, names.map((s) => btn(s, label(s), counts[s], `s-${STAGES.indexOf(s) < 0 ? "x" : STAGES.indexOf(s)}`)));
+    return h("div", {class: "stagebar", role: "group", "aria-label": "Units by recorded stage"},
+        names.map(stage => h("button", {type: "button", class: "seg", "aria-pressed": String(filters.stage === stage),
+            title: `Filter: ${label(stage)}`, onclick: () => {
+                filters.stage = filters.stage === stage ? "" : stage;
+                selected = null;
+                render();
+            }}, h("span", {class: "n"}, String(counts[stage])), h("span", {}, label(stage)))));
 }
 
 function nextAction(env) {
@@ -682,7 +685,7 @@ function costPanel(runPath) {
         h("p", { class: "muted" }, "Snapshot, not live billing. Partial attribution omits descendants. Call span is not total migration time."));
 }
 
-function problemsPanel(env, p) {
+function problemsPanel(p) {
     if (!showProblems) return null;
     return h("div", { class: "panel" }, h("ul", { class: "plain" },
         p.failed.map((f) => h("li", {}, `⚠ Failed phase: ${label(f.phase)}`)),
@@ -722,7 +725,7 @@ function emptyBatch(view, problems) {
 
 function stepper(stage) {
     const at = STAGES.indexOf(stage);
-    return h("ol", { class: "steps", "aria-label": `Recorded stage: ${label(stage)}` }, STAGES.map((s, i) => h("li", { class: i < at ? "done" : i === at ? "now" : "" }, `${i < at ? "✓ " : i === at ? "● " : "○ "}${label(s)}`)));
+    return h("ol", { class: "steps", "aria-label": `Recorded stage: ${label(stage)}` }, STAGES.map((s, i) => h("li", { class: i === at ? "now" : "" }, `${i < at ? "✓ " : i === at ? "● " : "○ "}${label(s)}`)));
 }
 
 function captureFrame(content) {
@@ -868,8 +871,9 @@ function detail(env, u, single = false) {
                 pkg ? h("li", {}, h("code", {}, show(pkg.relative_path))) : null)));
 }
 
-function unitList(env, units) {
-    const kinds = [...new Set(units.map((u) => u.kind ?? "unknown"))].sort();
+function unitList(env, byKind) {
+    const {units} = env;
+    const kinds = Object.keys(byKind).sort();
     const rows = units.filter((u) => (!filters.stage || (u.stage ?? "unknown") === filters.stage) && (!filters.kind || (u.kind ?? "unknown") === filters.kind));
     const kindBtn = (k) => h("button", { type: "button", class: "chip btn", "aria-pressed": String(filters.kind === k), onclick: () => { filters.kind = filters.kind === k ? "" : k; selected = null; render(); } }, label(k));
     const noun = kinds.length > 1 ? "items" : kinds[0] === "workbook" ? "workbooks" : kinds[0] === "datasource" ? "data sources" : "items";
@@ -894,7 +898,7 @@ function unitList(env, units) {
             ? `${shown.length} of ${units.length} recorded ${noun} · batch total unknown`
             : `${shown.length} of ${units.length} ${noun}`;
         list.replaceChildren(...shown.map((u) => h("li", {}, h("button", { type: "button", class: "unit", "aria-pressed": String(selected === u), onclick: () => { selected = u; render(); } },
-            h("span", { class: "name" }, show(u.name ?? u.unit)), kinds.length > 1 ? chip(label(u.kind)) : null, chip(label(u.stage), `st-${STAGES.indexOf(u.stage)}`),
+            h("span", { class: "name" }, show(u.name ?? u.unit)), kinds.length > 1 ? chip(label(u.kind)) : null, chip(label(u.stage)),
             env.reviews?.[u.package?.relative_path] ? chip(`Review: ${label(env.reviews[u.package.relative_path].state)}`) : null))));
         if (!shown.length) list.append(h("li", { class: "muted" }, `No ${noun} match these filters.`));
     };
@@ -1054,7 +1058,7 @@ function scanProgress(job, timing) {
     const counts = h("div", {class: "scan-counts"});
     const steps = h("ul", {class: "scan-steps"}, scanStages.map(([, name]) =>
         h("li", {}, h("span", {}, name), h("small", {}))));
-    const section = h("section", {class: "welcome scan-progress"},
+    const section = h("section", {class: "welcome"},
         h("div", {class: "scan-status"}, h("span", {class: "site-label"}, h("strong", {}, job.site || "Default site"),
             h("small", {}, job.server)), clock),
         h("div", {class: "scan-grid"},
@@ -1141,7 +1145,7 @@ function assessmentStart(view) {
         h("span", {class: "site-edit"}, "Change connection")));
     const start = h("button", {type: "button", class: "guide-primary",
         onclick: () => run(() => api("/api/assess", {generation: view.generation}))}, "Assess entire site");
-    return h("section", {class: "welcome assessment-start"},
+    return h("section", {class: "welcome"},
         change,
         h("div", {class: "scan-intro"},
             h("div", {class: "scan-copy"},
@@ -1239,7 +1243,7 @@ function render() {
         out.push(h("button", { type: "button", class: "chip btn problems has", "aria-expanded": String(showProblems),
             onclick: () => { showProblems = !showProblems; render(); } },
             `⚠ ${p.count} recorded problem${p.count > 1 ? "s" : ""} · ${showProblems ? "Hide" : "Inspect"}`),
-            problemsPanel(env, p));
+            problemsPanel(p));
     }
     if (snap.mode === "assessment") {
         out.push(assessmentView(env));
@@ -1248,8 +1252,8 @@ function render() {
     } else if (snap.counts.total === 1) {
         out.push(detail(env, env.units[0], true));
     } else {
-        out.push(stageBar(env.units));
-        const body = h("div", { class: `split ${selected ? "has-detail" : ""}` }, unitList(env, env.units), selected ? detail(env, selected) : null);
+        out.push(stageBar(snap.counts.byStage));
+        const body = h("div", { class: `split ${selected ? "has-detail" : ""}` }, unitList(env, snap.counts.byKind), selected ? detail(env, selected) : null);
         out.push(body);
     }
     if (snap.mode === "migration") out.push(batchDiagnostics(env, p), costPanel(view.run));

@@ -148,7 +148,7 @@ export function dependencyExplorer(h, plan, allLinks, links, {projectOf, sourceN
         }
         if (missing) detail.append(h("p", {class: "muted"}, `${count(missing, "reference")} outside the recorded inventory.`));
         if (!related.size) return;
-        const diagram = h("div", {class: "trace-tree"});
+        const diagram = h("div");
         for (const [project, assets] of [...branches].sort(([, a], [, b]) => b.length - a.length)) {
             const path = project?.path_label ?? "Project unknown";
             const leaves = [...assets].sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
@@ -274,7 +274,7 @@ export function matrixWindow(data, focus = null, start = 0, column = 0) {
 
 export function projectDependencies(h, links, unresolved, {bookName, sourceName, icon, trace}) {
     const metrics = h("dl", {class: "access-metrics dependency-metrics"});
-    const grid = h("div", {class: "dependency-grid"});
+    const grid = h("div");
     const detail = h("div", {class: "dependency-detail"});
     const warning = h("p", {class: "muted"});
     const search = h("input", {type: "search", placeholder: "Find a project", "aria-label": "Find a project", oninput: display});

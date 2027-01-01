@@ -125,7 +125,7 @@ export function analysisPanel(h, env, state, { estate: plan, planning, scope, fo
         }
         line(points, "curve");
         return h("div", { class: "usage" },
-            h("div", { class: "usage-summary" },
+            h("div", {},
                 h("h2", {}, number(total), h("span", {}, " lifetime views")),
                 h("p", {}, `Across ${count(books.length, "workbook")} in this scope`),
                 h("div", { class: "cutoffs", role: "group", "aria-label": "Filter by cumulative lifetime views" },
@@ -175,7 +175,7 @@ export function analysisPanel(h, env, state, { estate: plan, planning, scope, fo
             if (entry.contentRect.width) draw(entry.contentRect);
         });
         state.observer.observe(plot);
-        return h("div", {class: "score-plot"}, caption(`Lifetime views · logarithmic scale · ${count(measured.length, "workbook")} with both measurements`),
+        return h("div", {}, caption(`Lifetime views · logarithmic scale · ${count(measured.length, "workbook")} with both measurements`),
             plot, axis, detail, choices);
     }
 

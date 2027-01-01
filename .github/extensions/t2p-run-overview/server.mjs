@@ -20,7 +20,6 @@ const STATIC = {
     "/estate.mjs": ["estate.mjs", "text/javascript; charset=utf-8"],
     "/estate.css": ["estate.css", "text/css; charset=utf-8"],
     "/style.css": ["style.css", "text/css; charset=utf-8"],
-    "/tableau-token-guide.gif": ["docs/tableau-token-guide.gif", "image/gif"],
 };
 const MAX_BODY = 4096;
 

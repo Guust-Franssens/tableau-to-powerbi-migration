@@ -122,7 +122,7 @@ export function accessFilters(model) {
 export function accessPanel(h, plan, index) {
     const access = plan.access;
     const [value, label, coverage] = plan.permissions;
-    const intro = h("div", {class: "access-intro"}, h("h2", {}, "Tableau permissions"),
+    const intro = h("div", {}, h("h2", {}, "Tableau permissions"),
         h("p", {}, "Recorded rules, not effective access. Site roles, group membership and ownership also affect what people can do."));
     if (!access || access.unavailable) {
         return {element: h("section", {class: "access"}, intro, h("p", {}, `${value} ${label}. Rule details unavailable for this snapshot.`),
