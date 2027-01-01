@@ -1,0 +1,348 @@
+"""One commissioned datasource must survive the run, harvest, engine and model joins."""
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import run_estate as estate  # pylint: disable=wrong-import-position
+import work_dirs  # pylint: disable=wrong-import-position
+
+LUID = "abcdefab-1234-4321-aaaa-111111111111"
+OTHER = "abcdefab-1234-4321-aaaa-222222222222"
+XML = (Path(__file__).parent / "fixtures" / "Meridian_Custom_SQL_Snowflake.tds").read_bytes()
+
+
+def _write(path: Path, value: dict | list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def _land(run: work_dirs.RunPaths, suffix: str = ".tds", luid: str = LUID) -> Path:
+    path = run.assets / f"{luid}_Orders{suffix}"
+    if suffix == ".tdsx":
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("Source.tds", XML)
+    else:
+        path.write_bytes(XML)
+    _sweep(run, path)
+    return path
+
+
+def _sweep(run: work_dirs.RunPaths, path: Path) -> None:
+    entry = {
+        "version": 1,
+        "status": "established",
+        "path": str(path),
+        "size_bytes": path.stat().st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    _write(run.root / "parse-sweep.json", [{"kind": "datasource", "luid": LUID, "engine_input": entry}])
+
+
+def _selection(_engine: Path, assets: Path) -> list[dict]:
+    path = sorted(assets.iterdir())[0]
+    return [{"name": "Orders", "kind": "datasource", "asset_path": str(path), "legacy_folder": "Orders"}]
+
+
+def _emit(_engine: Path, assets: Path, bundle: Path, _dax: Path | None) -> tuple[int, str]:
+    path = sorted(assets.iterdir())[0]
+    asset = {
+        "name": "Orders",
+        "kind": "datasource",
+        "staged_input_path": str(path),
+        "size_bytes": path.stat().st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    manifest = {"source_kind": "LocalFilesSource", "assets": [asset]}
+    row = {"name": "Orders", "source_id": str(path), "status": "migrated", "pbip_folder": "pbip/Orders/Orders.pbip"}
+    _write(bundle / "input_manifest.json", manifest)
+    _write(bundle / "report.json", {"workbooks": [], "datasources": [row], "input_manifest": manifest})
+    project = bundle / "pbip" / "Orders"
+    _write(project / "Orders.pbip", {"artifacts": [{"report": {"path": "Orders.Report"}}]})
+    _write(
+        project / "Orders.Report" / "definition.pbir",
+        {"datasetReference": {"byPath": {"path": "../Orders.SemanticModel"}}},
+    )
+    model = project / "Orders.SemanticModel"
+    _write(model / "definition.pbism", {})
+    tables = model / "definition" / "tables"
+    tables.mkdir(parents=True)
+    (tables.parent / "model.tmdl").write_text("model Model\n", encoding="utf-8")
+    (tables / "Orders.tmdl").write_text(
+        'table Orders\n\tpartition Orders = m\n\t\tsource = Sql.Database("example.invalid", "Orders")\n',
+        encoding="utf-8",
+    )
+    return 0, ""
+
+
+@pytest.fixture(name="run")
+def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> work_dirs.RunPaths:
+    scope = {
+        "kind": "datasource",
+        "server": "https://example.invalid",
+        "site": "",
+        "selection": {"datasource_id": LUID},
+    }
+    monkeypatch.setattr(estate, "resolve_run_engine", lambda _: (tmp_path, 0))
+    monkeypatch.setattr(estate, "_engine_unit_records", _selection)
+    monkeypatch.setattr(estate, "run_engine", _emit)
+    monkeypatch.setattr(
+        estate,
+        "scan_pbir_validity",
+        lambda *_a, **_kw: {"status": "OK", "reports_scanned": 1, "reports_invalid": 0, "findings": []},
+    )
+    return work_dirs.allocate_run("d", repo_root=tmp_path.resolve(), extra_manifest={"scope": scope})
+
+
+def _args(run: work_dirs.RunPaths) -> list[str]:
+    return ["--input", str(run.assets), "--output", str(run.bundle), "--datasource-id", LUID]
+
+
+def test_unflagged_datasource_does_not_gain_provenance(run: work_dirs.RunPaths) -> None:
+    """The normal workbook worker must not authorize provider delivery implicitly."""
+    _land(run)
+    assert estate.main(_args(run)[:-2]) == estate.EXIT_PROVENANCE_FAILED
+    stamp = json.loads((run.bundle / "source-provenance.json").read_bytes())
+    assert stamp["phase"]["status"] == "empty" and not stamp["inputs"]
+
+
+@pytest.mark.parametrize("shape", ["bare", "archive", "harvested_twins"])
+def test_commissioned_bytes_reach_the_native_phase_and_receipt(run: work_dirs.RunPaths, shape: str) -> None:
+    """The bare twin wins only when it really is the extracted datasource."""
+    if shape == "harvested_twins":
+        _land(run, ".tdsx")
+    path = _land(run, ".tdsx" if shape == "archive" else ".tds")
+    assert estate.main(_args(run)) == 0
+    stamp = json.loads((run.bundle / "source-provenance.json").read_bytes())
+    assert stamp["phase"] == {"status": "local_only", "errors": []}
+    assert stamp["input_count"] == 1
+    assert stamp["inputs"] == [
+        {
+            "input": {"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+            "origin": {"match": "packaged_bytes", "datasource_luid": LUID},
+        }
+    ]
+    receipt = json.loads((run.bundle / "engine-output-receipt.json").read_bytes())
+    assert (
+        receipt["input_manifest_sha256"]
+        == hashlib.sha256((run.bundle / "input_manifest.json").read_bytes()).hexdigest()
+    )
+    phases = json.loads((run.bundle / "phase-timings.json").read_bytes())["phases"]
+    assert [p["phase"] for p in phases] == [
+        "engine_run",
+        "engine_receipt",
+        "path_ceiling",
+        "provenance",
+        "adjudicate",
+        "slice_handovers",
+    ]
+    assert phases[3]["status"] == "local_only" and phases[-1]["count"] == 0
+    assert not (run.root / "engine-input").exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--tableau-live-lookup"],
+        ["--scope-survey", "other.json"],
+        ["--slice-only"],
+        ["--datasource-id", OTHER],
+        ["--output", "other"],
+    ],
+)
+def test_illegal_provider_combination(run: work_dirs.RunPaths, extra: list[str]) -> None:
+    """No lookup, ambiguous selection or unowned bundle."""
+    _land(run)
+    if extra[0] == "--output":
+        extra = ["--output", str(run.root / "other")]
+    assert estate.main([*_args(run), *extra]) == estate.EXIT_USAGE
+    assert not (run.bundle / "report.json").exists()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "empty",
+        "non_uuid",
+        "scope",
+        "sweep",
+        "duplicate",
+        "filename",
+        "changed",
+        "mixed",
+        "two_sources",
+        "different_twin",
+    ],
+)
+def test_reject_unproven_input_before_engine(run: work_dirs.RunPaths, fault: str) -> None:
+    """Names, valid XML and even identical file bytes cannot replace exact inventory."""
+    argv = _args(run)
+    path = _land(run, luid=OTHER if fault == "filename" else LUID)
+    sweep = run.root / "parse-sweep.json"
+    rows = json.loads(sweep.read_bytes())
+    if fault == "empty":
+        path.unlink()
+    elif fault == "non_uuid":
+        argv[-1] = LUID.replace("-", "")
+    elif fault == "scope":
+        manifest = json.loads(run.manifest_path.read_bytes())
+        manifest["scope"]["selection"] = {"datasource_id": OTHER}
+        _write(run.manifest_path, manifest)
+    elif fault == "sweep":
+        rows[0]["luid"] = OTHER
+        _write(sweep, rows)
+    elif fault == "duplicate":
+        _write(sweep, rows * 2)
+    elif fault == "changed":
+        path.write_bytes(XML.replace(b"MERIDIAN", b"REPLACED"))
+    elif fault == "mixed":
+        (run.assets / "Extra.twb").write_bytes(b"<workbook/>")
+    elif fault == "two_sources":
+        (run.assets / f"{OTHER}_Orders.tds").write_bytes(XML)
+    elif fault == "different_twin":
+        with zipfile.ZipFile(path.with_suffix(".tdsx"), "w") as archive:
+            archive.writestr("Other.tds", XML + b"<!-- different -->")
+    assert estate.main(argv) == estate.EXIT_USAGE
+    assert not (run.bundle / "report.json").exists()
+
+
+@pytest.mark.parametrize(
+    "suffix,content", [(".tds", b"<datasource>"), (".tds", b"<workbook/>"), (".tdsx", XML), (".tdsx", b"not a zip")]
+)
+def test_wrong_document_even_with_matching_hash(run: work_dirs.RunPaths, suffix: str, content: bytes) -> None:
+    """The standalone datasource path cannot process workbooks or malformed exports."""
+    path = _land(run, suffix)
+    path.write_bytes(content)
+    _sweep(run, path)
+    assert estate.main(_args(run)) == estate.EXIT_USAGE
+
+
+@pytest.mark.parametrize("extra", ["Other.tds", "Other.twb"])
+def test_archive_cannot_conceal_a_second_document(run: work_dirs.RunPaths, extra: str) -> None:
+    """The engine takes the first TDS member, which does not prove uniqueness."""
+    path = _land(run, ".tdsx")
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr(extra, XML)
+    _sweep(run, path)
+    assert estate.main(_args(run)) == estate.EXIT_USAGE
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_provider_run_privacy(run: work_dirs.RunPaths, ignored: bool) -> None:
+    """An intact allocation does not prove the checkout ignores the run."""
+    repo = run.root.parent.parent
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / ".gitignore").write_text("/_runs/\n" if ignored else "!/_runs/\n", encoding="utf-8")
+    _land(run)
+    assert estate.main(_args(run)) == (estate.EXIT_OK if ignored else estate.EXIT_USAGE)
+    assert (run.bundle / "report.json").exists() == ignored
+
+
+@pytest.mark.parametrize("fault", ["empty_project", "wrong_report", "workbook_twin", "changed_archive"])
+def test_native_project_and_companion_evidence(run: work_dirs.RunPaths, fault: str) -> None:
+    """An adjacent PBIR or unchanged bare document cannot substitute for pinned evidence."""
+    twin = _land(run, ".tdsx")
+    _land(run)
+    provider = estate.provider_input(run.assets, run.bundle, LUID, run.root)
+    _emit(run.root, run.assets, run.bundle, None)
+    report = json.loads((run.bundle / "report.json").read_bytes())
+    assert estate.provider_output_issue(provider, run.bundle, report) is None
+    project = run.bundle / "pbip" / "Orders" / "Orders.pbip"
+    if fault == "empty_project":
+        project.write_bytes(b"")
+    elif fault == "wrong_report":
+        _write(project, {"artifacts": [{"report": {"path": "Missing.Report"}}]})
+    elif fault == "workbook_twin":
+        with zipfile.ZipFile(twin, "w") as archive:
+            archive.writestr("Other.twb", b"<workbook/>")
+    else:
+        with zipfile.ZipFile(twin, "a") as archive:
+            archive.comment = b"same document, different archive"
+    assert estate.provider_output_issue(provider, run.bundle, report) is not None
+
+
+@pytest.mark.parametrize("keep_source", [False, True])
+def test_provider_needs_a_source_partition(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, keep_source: bool
+) -> None:
+    """A stub is not a source, but a separate real source still qualifies."""
+    _land(run)
+
+    def emit(engine: Path, assets: Path, bundle: Path, dax: Path | None) -> tuple[int, str]:
+        result = _emit(engine, assets, bundle, dax)
+        tables = bundle / "pbip" / "Orders" / "Orders.SemanticModel" / "definition" / "tables"
+        if not keep_source:
+            (tables / "Orders.tmdl").unlink()
+        (tables / "Stub.tmdl").write_text(
+            "table Stub\n\tpartition Stub = m\n\t\tsource = #table(type table [], {})\n", encoding="utf-8"
+        )
+        return result
+
+    monkeypatch.setattr(estate, "run_engine", emit)
+    assert estate.main(_args(run)) == (estate.EXIT_OK if keep_source else estate.EXIT_VALIDATION_UNAVAILABLE)
+
+
+def test_empty_shipping_model_cannot_ride_on_pristine_model(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The assessed partitions must be in the actual bound model."""
+    _land(run)
+
+    def emit(engine: Path, assets: Path, bundle: Path, dax: Path | None) -> tuple[int, str]:
+        result = _emit(engine, assets, bundle, dax)
+        definition = Path("Orders.SemanticModel") / "definition" / "tables"
+        baseline = bundle / "semantic_models" / definition
+        baseline.mkdir(parents=True)
+        (bundle / "pbip" / "Orders" / definition / "Orders.tmdl").rename(baseline / "Orders.tmdl")
+        return result
+
+    monkeypatch.setattr(estate, "run_engine", emit)
+    assert estate.main(_args(run)) == estate.EXIT_VALIDATION_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    "fault", ["sha256", "size_bytes", "duplicate", "workbook", "source_id", "changed", "fallback", "unit", "no_model"]
+)
+def test_engine_exit_zero_is_not_provider_proof(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """Do not publish a success record or advance to adjudication for wrong or missing output."""
+    path = _land(run)
+
+    def emit(engine: Path, source: Path, bundle: Path, dax: Path | None) -> tuple[int, str]:
+        result = _emit(engine, source, bundle, dax)
+        report = json.loads((run.bundle / "report.json").read_bytes())
+        row = report["datasources"][0]
+        assets = report["input_manifest"]["assets"]
+        if fault in ("sha256", "size_bytes"):
+            assets[0][fault] = "0" * 64 if fault == "sha256" else len(XML) + 1
+        elif fault == "duplicate":
+            assets.append(assets[0])
+        elif fault == "workbook":
+            report["workbooks"].append({"name": "Orders"})
+        elif fault == "source_id":
+            row["source_id"] = str(path.with_name(f"{OTHER}_Orders.tds"))
+        elif fault == "changed":
+            path.write_bytes(XML + b"\n")
+        elif fault == "fallback":
+            row["status"] = "fallback"
+        elif fault == "unit":
+            row["pbip_folder"] = "pbip/u0001/u0001.pbip"
+        elif fault == "no_model":
+            (run.bundle / "pbip" / "Orders" / "Orders.SemanticModel" / "definition" / "model.tmdl").unlink()
+        _write(run.bundle / "input_manifest.json", report["input_manifest"])
+        _write(run.bundle / "report.json", report)
+        return result
+
+    monkeypatch.setattr(estate, "run_engine", emit)
+    assert estate.main(_args(run)) == estate.EXIT_PROVENANCE_FAILED
+    stamp = json.loads((run.bundle / "source-provenance.json").read_bytes())
+    assert stamp["phase"]["status"] == "failed" and stamp["inputs"] == []
+    phases = json.loads((run.bundle / "phase-timings.json").read_bytes())["phases"]
+    assert phases[-1]["phase"] == "provenance" and phases[-1]["status"] == "failed"
