@@ -1651,6 +1651,14 @@ def project_ids_from_urls(urls: Sequence[str], project_ids: Sequence[str]) -> li
     return resolved
 
 
+def datasource_todo(con: sqlite3.Connection, luid: str) -> list[tuple[str, str, str]]:
+    """A published source ID never expands via a project, workbook, or matching name."""
+    rows = con.execute("SELECT luid, name FROM datasource WHERE luid = ?", (luid,)).fetchall()
+    if len(rows) != 1 or rows[0][0] != luid or not isinstance(rows[0][1], str) or not rows[0][1].strip():
+        raise ValueError("Cannot establish one matching datasource")
+    return [("datasource", luid, rows[0][1])]
+
+
 def scoped_todo(
     con: sqlite3.Connection,
     project_names: list[str],
@@ -2192,7 +2200,10 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
     """Harvest and sweep. Exit 0 complete, 1 nothing assessed, 2 committable `--out`, 3 partial."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, type=Path, help="output directory (must be git-ignored, see below)")
-    ap.add_argument("--env", type=Path, default=REPO_ROOT / ".env")
+    ap.add_argument("--env", type=Path)
+    ap.add_argument(
+        "--datasource-id", action="append", help="one exact published source; fresh environment-only download"
+    )
     ap.add_argument("--db", type=Path, help="assess_estate.py estate.db to take LUIDs from")
     ap.add_argument(
         "--project",
@@ -2253,6 +2264,13 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
         help="write to --out even when git does not ignore it (escape hatch; logs a warning instead)",
     )
     args = ap.parse_args()
+    if args.datasource_id:
+        if len(args.datasource_id) != 1 or _canonical_luid(args.datasource_id[0]) != args.datasource_id[0]:
+            ap.error("--datasource-id requires one canonical UUID")
+        if any((args.project, args.project_id, args.project_url, args.workbook_id, args.workbooks_only)):
+            ap.error("--datasource-id cannot be combined with other selectors")
+        if not args.db or args.env or args.skip_download or args.limit is not None:
+            ap.error("--datasource-id requires --db and a fresh download using the process environment")
 
     # BEFORE the output guard, the engine, the `.env` and above all the sign-in: a URL we cannot
     # turn into an exact LUID is a usage error, and refusing it here is what keeps it from becoming
@@ -2299,26 +2317,36 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
         LOG.error("%s", exc)
         return EXIT_NOTHING_ASSESSED
 
-    env = resolve_env(args.env)
+    env = resolve_env(None if args.datasource_id else args.env or REPO_ROOT / ".env")
     if not args.skip_download:
         require(env)
     assets_dir = args.out / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
 
     db = args.db or (REPO_ROOT / "_assessment" / "estate.db")
-    con = sqlite3.connect(db)
+    if args.datasource_id and (assets_dir.resolve() != assets_dir or any(assets_dir.iterdir())):
+        LOG.error("Standalone datasource requires an empty assets directory")
+        return EXIT_NOTHING_ASSESSED
+    con = None
     try:
-        todo, selected, project_workbooks, project_datasources, pulled_datasources = scoped_todo(
-            con, args.project, args.project_id, args.workbooks_only, args.workbook_id
-        )
+        if args.datasource_id:
+            con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+            todo = datasource_todo(con, args.datasource_id[0])
+            selected, project_workbooks, project_datasources, pulled_datasources = [], 0, 1, 0
+        else:
+            con = sqlite3.connect(db)
+            todo, selected, project_workbooks, project_datasources, pulled_datasources = scoped_todo(
+                con, args.project, args.project_id, args.workbooks_only, args.workbook_id
+            )
     except (sqlite3.OperationalError, ValueError) as exc:
-        con.close()
+        if con is not None:
+            con.close()
         LOG.error("%s; run assess_estate.py with --survey again before using project scoping", exc)
         return EXIT_NOTHING_ASSESSED
     # Captured while the connection is open, and used only at the END: a datasource that fails to
     # download orphans every workbook bound to it, and the edges are the only thing that knows which.
     try:
-        edges = dependency_edges(con)
+        edges = [] if args.datasource_id else dependency_edges(con)
     except sqlite3.OperationalError as exc:
         # An older estate.db with no dependency/workbook table still harvests fine; it just cannot
         # answer the orphan question, and saying so is better than failing the run over it.
@@ -2356,7 +2384,7 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
             # Ask what LANDED, not what was requested, on BOTH sides of the download: before it so an
             # asset already on disk (any extension, LUID-prefixed or legacy) is not re-fetched at a
             # fresh sign-in, and after it because the fetcher decides the extension, not us.
-            actual = existing_asset(assets_dir, kind, name, luid)
+            actual = None if args.datasource_id else existing_asset(assets_dir, kind, name, luid)
             if not args.skip_download and actual is None:
                 ok, detail = download(
                     kind,
