@@ -1554,13 +1554,15 @@ with the child's output on stderr. No run is allocated and no path gate applies.
 the procedure.
 
 `screenshot` (Refs #969) renders ONE `.pbip`, or a folder holding exactly one, in one step. It runs
-`open_desktop.py --screenshot`: open the model in a NEW Desktop (refused when another Desktop already has
-it open), wait 20 seconds after bridge readiness (readiness is not paint: without the wait a live run
-captured the first page blank), run `powerbi-report-author preview <pbip> --host desktop --screenshot <out> --all-pages` against
-it, write that command's JSON to `<out>/preview.json` beside the PNGs, then close that PID exactly as
-`refresh` does. Nothing is saved, and that Desktop's unsaved-changes flag or banners are ignored. Exit 0
-every page captured (not proof every page painted: look at each PNG), 1 capture failed or partial, 2 not
-ready, not finished or not closed, 3 a dialog left open for a human. Desktop startup and the wait are paid
+`open_desktop.py --screenshot`: open the model in a NEW Desktop (refused when any running Desktop has or
+may have it open, or the listing fails), wait 20 seconds after bridge readiness (readiness is not paint:
+without the wait a live run captured the first page blank), run
+`powerbi-report-author preview <pbip> --host desktop --screenshot <out> --all-pages` against it, write
+that command's JSON to `<out>/preview.json` beside the PNGs, then close that PID as `refresh` does, also
+after Ctrl+C; a held modal is left open even after a successful capture. Nothing is saved, and that
+Desktop's unsaved-changes flag or banners are ignored. Exit 0 every page captured (not proof every page
+painted: look at each PNG), 1 capture failed or partial, 2 refused, not ready, not finished or not
+closed, 3 a dialog left open for a human. Desktop startup and the wait are paid
 on every call. After model edits Desktop opens without data until the model is refreshed; a render
 without data is not evidence.
 

@@ -3359,11 +3359,13 @@ def test_direct_pid_without_names_keeps_single_table_probe(operator_model, monke
 @pytest.fixture(name="self_open")
 def _self_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """`open_desktop --refresh` with `open_pbip` and `_run` controlled; returns the .pbip and a log."""
-    log: dict = {"opened": [], "run": [], "ready": {"pid": 123}, "result": 0}
+    log: dict = {"opened": [], "run": [], "ready": {"pid": 123}, "result": 0, "token": "tok"}
 
-    def open_pbip(path):
+    def open_pbip(path, launched=None):
         log["opened"].append(path)
-        return 123, log["ready"], "tok"
+        if launched is not None:
+            launched.append((123, log["token"]))
+        return 123, log["ready"], log["token"]
 
     def run(args, pid, *, require_clean):
         log["run"].append((pid, require_clean, args.pid, args.canaries, args.no_save))
@@ -3374,6 +3376,7 @@ def _self_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(open_desktop, "open_pbip", open_pbip)
     monkeypatch.setattr(open_desktop, "_run", run)
     monkeypatch.setattr(open_desktop, "_credential_state", lambda _pid: Observation())
+    monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: pytest.fail("refresh looked for a held modal"))
     log["killed"] = _taskkill_recorder(monkeypatch)
     return SimpleNamespace(pbip=_pbip(tmp_path / "package"), log=log)
 
@@ -3548,27 +3551,52 @@ def test_refresh_options_without_a_refresh_or_a_path_start_nothing(
 
 @pytest.fixture(name="shoot")
 def _shoot(monkeypatch: pytest.MonkeyPatch, self_open) -> SimpleNamespace:
-    """`open_desktop --screenshot` with `open_pbip` faked (PID 123), a fake preview CLI and recorded taskkills."""
+    """`open_desktop --screenshot` with `open_pbip` faked (PID 123), an empty Desktop listing, a fake preview CLI
+    in a fake kill-on-close job, no modal, and recorded taskkills."""
     state = SimpleNamespace(pbip=self_open.pbip, log=self_open.log, preview=[], preview_code=0, kill_code=0)
+    state.waited, state.job, state.bridge, state.processes, state.close_error = [], [], [], [], None
     out = self_open.pbip.parent / "renders"
     out.mkdir()
     (out / "preview.json").write_text("stale", encoding="utf-8")
     state.out = out
 
-    def run(command, **kwargs):
-        if command[0] == "taskkill":
-            self_open.log["killed"].append(command)
-            return SimpleNamespace(returncode=state.kill_code)
-        state.preview.append(["slept", *state.slept, *command[1:]])
-        if isinstance(state.preview_code, Exception):
-            raise state.preview_code
-        kwargs["stdout"].write(b'{"ok": true}')
-        return SimpleNamespace(returncode=state.preview_code)
+    def run(command, **_kwargs):
+        if command[0] != "taskkill":
+            pytest.fail(f"unexpected subprocess: {command}")
+        self_open.log["killed"].append(command)
+        return SimpleNamespace(returncode=state.kill_code)
+
+    class Preview:  # pylint: disable=too-few-public-methods
+        def __init__(self, command, *, stdout, creationflags):
+            state.preview.append(["slept", *state.slept, *command[1:]])
+            state.creationflags = creationflags
+            stdout.write(b'{"ok": true}')
+
+        def wait(self, timeout):
+            state.waited.append(timeout)
+            if isinstance(state.preview_code, BaseException):
+                raise state.preview_code
+            return state.preview_code
+
+    class Job:
+        def start(self, child):
+            state.job.append(("start", type(child).__name__))
+
+        def close(self):
+            state.job.append("close")
+            if state.close_error is not None:
+                raise state.close_error
 
     state.slept = []
     monkeypatch.setattr(open_desktop.time, "sleep", state.slept.append)
     monkeypatch.setattr(open_desktop.subprocess, "run", run)
+    monkeypatch.setattr(open_desktop.subprocess, "Popen", Preview)
+    monkeypatch.setattr(open_desktop, "_BridgeStatusJob", Job)
     monkeypatch.setattr(open_desktop.shutil, "which", lambda name: f"C:\\npm\\{name}.CMD")
+    monkeypatch.setattr(open_desktop, "_ui_bridge_command", lambda: ["powerbi-desktop"])
+    monkeypatch.setattr(open_desktop, "_ui_bridge_status", lambda *_a: {"instances": state.bridge})
+    monkeypatch.setattr(open_desktop, "_processes", lambda: state.processes)
+    monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: Observation())
     return state
 
 
@@ -3584,6 +3612,8 @@ def test_screenshot_captures_every_page_of_the_desktop_it_opened_then_closes_it(
         ["slept", 20, "preview", str(shoot.pbip), "--host", "desktop", "--screenshot", str(shoot.out), "--all-pages"]
     ]
     assert (shoot.out / "preview.json").read_text(encoding="utf-8") == '{"ok": true}'
+    assert (shoot.creationflags, shoot.waited) == (0x4, [open_desktop.PREVIEW_TIMEOUT_SECONDS])
+    assert shoot.job == [("start", "Preview"), "close"]
     assert shoot.log["killed"] == KILL_123
     assert capsys.readouterr().out.rstrip().endswith("OPEN_DESKTOP: closed PID 123")
 
@@ -3596,10 +3626,27 @@ def test_screenshot_of_a_desktop_that_never_got_ready_captures_nothing_and_still
     assert not (shoot.out / "preview.json").exists(), "a stale preview.json must not survive a failed run"
 
 
-def test_screenshot_that_times_out_still_closes_the_desktop(shoot) -> None:
-    shoot.preview_code = subprocess.TimeoutExpired("preview", 1)
+@pytest.mark.parametrize(
+    ("stop", "close_error"),
+    [(subprocess.TimeoutExpired("preview", 1), None), (None, TimeoutError("owned status job did not empty"))],
+    ids=["timeout", "job-not-emptied"],
+)
+def test_screenshot_that_times_out_or_cannot_end_its_worker_still_closes_the_desktop(shoot, stop, close_error) -> None:
+    shoot.preview_code = stop if stop is not None else 0
+    shoot.close_error = close_error
 
     assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    assert shoot.waited == [open_desktop.PREVIEW_TIMEOUT_SECONDS]
+    assert shoot.job == [("start", "Preview"), "close"]
+    assert shoot.log["killed"] == KILL_123
+
+
+def test_ctrl_c_during_the_capture_ends_the_preview_job_and_closes_the_desktop(shoot) -> None:
+    shoot.preview_code = KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)])
+    assert shoot.job == [("start", "Preview"), "close"]
     assert shoot.log["killed"] == KILL_123
 
 
@@ -3628,6 +3675,90 @@ def test_screenshot_leaves_a_dialog_for_a_human(monkeypatch: pytest.MonkeyPatch,
 
     assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 3
     assert shoot.log["killed"] == []
+
+
+def _modal_look(owner_hwnd: int = 9, owner_enabled: bool | None = False) -> Observation:
+    window = DesktopWindow(
+        "Unable to open document", "#32770", 400, 300, hwnd=77, owner_hwnd=owner_hwnd, owner_enabled=owner_enabled
+    )
+    return Observation(dialog=DialogFinding(window, window.title))
+
+
+@pytest.mark.parametrize(
+    ("look", "code"),
+    [(_modal_look(), 3), (_modal_look(owner_hwnd=0), 0), (_modal_look(owner_enabled=True), 0)],
+    ids=["held-modal", "unowned-banner", "owner-enabled"],
+)
+def test_screenshot_leaves_a_held_modal_open_even_after_a_good_capture(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], shoot, look: Observation, code: int
+) -> None:
+    looks = []
+    monkeypatch.setattr(open_desktop, "observe", lambda pid, **kw: looks.append((pid, kw)) or look)
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == code
+    assert looks == [(123, {"expected_process_start": "tok"})]
+    assert shoot.log["killed"] == ([] if code == 3 else KILL_123)
+    assert ("PID 123 left open for a human" in capsys.readouterr().out) == (code == 3)
+
+
+@pytest.mark.parametrize(
+    ("flag", "live", "said", "code"),
+    [
+        ("--refresh", "other", "PID 123 is now a different process; nothing closed", 1),
+        ("--refresh", None, UNPROVEN, 1),
+        ("--screenshot", "other", "PID 123 is now a different process; nothing closed", 1),
+        ("--screenshot", None, UNPROVEN, 2),
+    ],
+    ids=["refresh-reused", "refresh-unproven", "screenshot-reused", "screenshot-unproven"],
+)
+def test_a_dialog_on_a_pid_not_proven_ours_is_neither_left_open_nor_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], shoot, flag, live, said, code
+) -> None:
+    shoot.log["result"] = shoot.preview_code = 1
+    monkeypatch.setattr(open_desktop, "process_start", lambda _pid: live)
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda _pid: _modal_look())
+    monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: _modal_look())
+    argv = [str(shoot.pbip), flag] + ([str(shoot.out)] if flag == "--screenshot" else [])
+
+    assert open_desktop.main(argv) == code
+    out = capsys.readouterr().out
+    assert shoot.log["killed"] == []
+    assert f"OPEN_DESKTOP: {said}" in out
+    assert "left open" not in out and "Stop-Process" not in out
+
+
+def _held_by(shoot, bridge, processes: list) -> None:
+    shoot.bridge, shoot.processes = bridge, processes
+
+
+@pytest.mark.parametrize(
+    ("listing", "said"),
+    [
+        (lambda pbip: ([{"pid": 88}], [(88, ["PBIDesktop.exe", str(pbip.resolve())])]), "Desktop PID 88 has or may"),
+        (lambda pbip: ([{"pid": 88, "currentFilePath": str(pbip)}], []), "Desktop PID 88 has or may"),
+        (lambda pbip: ([], [(88, None)]), "Desktop PID 88 has or may"),
+        (lambda pbip: ([], [(88, ["PBIDesktop.exe", "model.pbip"])]), "Desktop PID 88 has or may"),
+        (lambda pbip: ("malformed", []), "cannot list the open Desktops"),
+    ],
+    ids=["command-line", "current-file", "unreadable-command-line", "relative-argument", "listing-fails"],
+)
+def test_screenshot_refuses_a_pbip_another_desktop_has_or_may_have_open(
+    capsys: pytest.CaptureFixture[str], shoot, listing, said: str
+) -> None:
+    _held_by(shoot, *listing(shoot.pbip))
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    out = capsys.readouterr().out
+    assert said in out and out.rstrip().endswith("nothing started")
+    assert shoot.log["opened"] == [] and shoot.preview == [] and shoot.log["killed"] == []
+
+
+def test_screenshot_lets_a_current_file_elsewhere_outrank_a_stale_command_line(shoot) -> None:
+    other = _pbip(shoot.pbip.parent / "other")
+    _held_by(shoot, [{"pid": 88, "currentFilePath": str(other)}], [(88, ["PBIDesktop.exe", str(shoot.pbip.resolve())])])
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 0
+    assert shoot.log["opened"] == [shoot.pbip]
 
 
 @pytest.mark.parametrize("argv", [["{pbip}", "--refresh", "--screenshot", "x"], ["--screenshot", "x"]])

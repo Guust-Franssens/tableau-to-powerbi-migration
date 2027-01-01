@@ -910,6 +910,37 @@ def test_bridge_ready_in_the_pass_that_would_stop_still_wins(monkeypatch, capsys
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["pid"] == PID
 
 
+@pytest.mark.parametrize(
+    ("look", "starts", "killed", "said"),
+    [
+        (
+            observer.Observation(),
+            [f"start-{PID}"] * 2,
+            [["taskkill", "/PID", str(PID), "/T", "/F"]],
+            f"closed PID {PID}",
+        ),
+        (_modal(), [f"start-{PID}"] * 2, [], f"PID {PID} left open for a human"),
+        (observer.Observation(), [f"start-{PID}", "stranger"], [], f"PID {PID} is now a different process"),
+    ],
+    ids=["closed", "held-modal", "pid-reused"],
+)
+def test_ctrl_c_while_a_screenshot_desktop_starts_still_releases_it(
+    monkeypatch, capsys, launch, tmp_path, look, starts, killed, said
+) -> None:
+    taskkills, tokens = [], iter(starts)
+    monkeypatch.setattr(open_desktop, "_holders", lambda model: (set(), set()))
+    monkeypatch.setattr(open_desktop.shutil, "which", lambda name: f"C:\\npm\\{name}.CMD")
+    monkeypatch.setattr(open_desktop, "_wait_ready", _raise(KeyboardInterrupt()))
+    monkeypatch.setattr(open_desktop, "process_start", lambda pid: next(tokens))
+    monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: look)
+    monkeypatch.setattr(open_desktop.subprocess, "run", lambda command, **_k: taskkills.append(command) or _Done(""))
+
+    with pytest.raises(KeyboardInterrupt):
+        open_desktop.main([str(launch.pbip), "--screenshot", str(tmp_path / "renders")])
+    assert taskkills == killed
+    assert f"OPEN_DESKTOP: {said}" in capsys.readouterr().out
+
+
 @pytest.fixture(name="collect")
 def _collect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """A collect whose observer and identity check are fakes and whose helper is a tiny real script."""
