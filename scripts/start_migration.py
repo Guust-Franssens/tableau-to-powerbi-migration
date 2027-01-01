@@ -6,10 +6,11 @@ usage:   python -B scripts/start_migration.py --file PATH [--runs-parent PATH]
                                                [--env PATH] [--runs-parent PATH]
                                                [--storage-decision PATH] [--session-id UUID]
          python -B scripts/start_migration.py --workbook-id UUID [--workbook-id UUID ...]
+         python -B scripts/start_migration.py --datasource-id UUID --from-assessment RUN
          python -B scripts/start_migration.py --assess-only [--html] [--env PATH] [--runs-parent PATH]
                                                [--session-id UUID]
 
-Live starts capture images. Add --require-numeric-comparison only for an explicit comparison
+Live workbook starts capture images. Add --require-numeric-comparison only for an explicit comparison
 request. Local starts list missing visible pages. Assessment alone never runs a migration.
 No start establishes fidelity, START_READY, COMPLETE or deployability.
 """
@@ -34,14 +35,19 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Protocol, TypeVar
 
 from lxml import etree
+
+if TYPE_CHECKING:
+    from run_estate import ProviderInput
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harvest_estate_assets as harvest  # noqa: E402  # pylint: disable=wrong-import-position
 import stamp_tableau_provenance as provenance  # noqa: E402  # pylint: disable=wrong-import-position
 import work_dirs  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import inventory_object  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_oracle_manifest import check_recovery_path  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import diagnose_env, engine_child_env, require, resolve_env  # noqa: E402  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -115,6 +121,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="UUID",
         help="Exact Tableau workbook LUID; repeat for one selected batch. No name fallback or project expansion.",
+    )
+    parser.add_argument("--datasource-id", action="append", metavar="UUID", help="convert one published source only")
+    parser.add_argument(
+        "--from-assessment", action="append", type=Path, metavar="RUN", help="source site assessment run"
     )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--env", type=Path, default=REPO_ROOT / ".env", help="Tableau environment file")
@@ -654,6 +664,8 @@ def _preflight(env: dict[str, str], *, observer: Callable[[dict], None] | None =
 
 
 def _scope_label(args: argparse.Namespace, env: dict[str, str]) -> tuple[str, str]:
+    if args.datasource_id:
+        return "datasource", f"model-{args.datasource_id[0][:8]}"
     if args.workbook_id:
         return "workbook_batch", f"{len(args.workbook_id)} workbooks"
     if args.workbook:
@@ -943,6 +955,110 @@ def _retry_capture(
     return StageResult("reference", code, output)
 
 
+def _model_json(path: Path) -> Any:
+    return json.loads(check_recovery_path(path).read_bytes(), object_pairs_hook=inventory_object)
+
+
+def _unique_source(rows: object, luid: str, key: str = "id") -> dict:
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise EvidenceError("Invalid datasource inventory")
+    matches = [row for row in rows if str(row.get(key)).casefold() == luid]
+    if len(matches) != 1 or matches[0][key] != luid:
+        raise EvidenceError("Expected one exact published source")
+    return matches[0]
+
+
+def assessed_source(root: Path, luid: str, env: dict[str, str]) -> dict:
+    """Join the original dated assessment, raw inventory and catalogue before allocating a model."""
+    # Status imports the front door lazily to reconstruct workbook reruns.
+    import run_status  # pylint: disable=import-outside-toplevel,cyclic-import
+
+    snapshot, _ = run_status.build_status(root, workspace=True)
+    context = snapshot.get("site_context") or {}
+    site_key = run_status._site_key(env["TABLEAU_SERVER_URL"], env["TABLEAU_SITE"])  # pylint: disable=protected-access
+    planning = snapshot.get("planning") or {}
+    if not site_key or context.get("site_key") != site_key or context.get("assessment_scope") != "site":
+        raise EvidenceError("Assessment belongs to a different or unknown site")
+    if snapshot.get("intent") != "assessment" or snapshot["assessment"]["assessment"] != "established":
+        raise EvidenceError("Expected one published source from this site's established assessment")
+    assessment = root / "assessment"
+    document = _model_json(assessment / "assessment.json")
+    projection = document.get("standalone_sources") if isinstance(document, dict) else None
+    if (
+        not isinstance(projection, dict)
+        or not _nonblank(planning.get("assessed_at"))
+        or projection.get("assessed_at") != planning["assessed_at"]
+        or projection.get("site") != env["TABLEAU_SITE"]
+        or not harvest.valid_site_id(projection.get("site_id"))
+    ):
+        raise EvidenceError("Reassess this site to establish standalone source identity")
+    selected = _unique_source(planning.get("datasources"), luid, "luid")
+    version = _unique_source(projection.get("datasources"), luid)
+    raw = _unique_source(_model_json(assessment / "raw" / "datasources.json"), luid)
+    if version != harvest.source_revision(raw) or version["name"] != selected.get("name"):
+        raise EvidenceError("Cannot reconcile the datasource inventory")
+    return {"site_id": projection["site_id"], "source_revision": version}
+
+
+def _check_model_scope(root: Path, expected: dict) -> None:
+    manifest = _model_json(root / "run.json")
+    if not isinstance(manifest, dict) or manifest.get("scope") != expected:
+        raise EvidenceError("Commissioned datasource scope changed")
+
+
+def _check_model_observation(path: Path, admitted: dict) -> None:
+    rows = _model_json(path)
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise EvidenceError("Expected one datasource observation")
+    row = rows[0]
+    if (
+        row.get("luid") != admitted["source_revision"]["id"]
+        or row.get("kind") != "datasource"
+        or not harvest.valid_model_observation(row.get("observation"), admitted)
+        or "download_error" in row
+    ):
+        raise EvidenceError("Cannot confirm commissioned download")
+
+
+def verified_model(root: Path, luid: str) -> str:
+    """Use the native selection, working model and receipt, not a guessed folder name."""
+    provider, _ = verified_commission(root, luid)
+    return provider.record["legacy_folder"]
+
+
+def verified_commission(root: Path, luid: str) -> tuple[ProviderInput, dict]:
+    """Return the actual input and receipt checked together at the conversion boundary."""
+    import migration_bundle  # pylint: disable=import-outside-toplevel
+    import run_estate  # pylint: disable=import-outside-toplevel
+    import run_status  # pylint: disable=import-outside-toplevel,cyclic-import
+    from engine_source import resolve_engine  # pylint: disable=import-outside-toplevel
+
+    bundle = root / "bundle"
+    if not run_status.model_conversion_passed(root):
+        raise EvidenceError("Standalone model adjudication missing or unsuccessful")
+    try:
+        provider = run_estate.provider_input(root / "assets", bundle, luid, resolve_engine())
+    except ValueError as exc:
+        raise EvidenceError("Cannot establish commissioned datasource input") from exc
+    report = _read_json(bundle / "report.json", "model report")
+    receipt, gap = run_estate.read_engine_receipt(bundle)
+    coverage = run_estate.assess_coverage(bundle, receipt, gap)
+    if (
+        run_estate.provider_output_issue(provider, bundle, report)
+        or not receipt
+        or not migration_bundle._receipt_matches_bundle(bundle, receipt)  # pylint: disable=protected-access
+        or not coverage.complete
+        or coverage.gaps
+    ):
+        raise EvidenceError("Cannot establish one receipted model for the selected datasource")
+    if (
+        receipt.get("artifacts") != migration_bundle.engine_artifact_records(bundle)
+        or run_estate.detect_downstream_work(bundle, coverage).total
+    ):
+        raise EvidenceError("Model no longer matches its engine baseline")
+    return provider, receipt
+
+
 # This entry point is intentionally the five-stage composition; stage contracts stay adjacent here.
 # pylint: disable=too-many-locals,too-many-return-statements,too-many-branches,too-many-statements
 def main(
@@ -956,6 +1072,26 @@ def main(
     parser = build_parser()
     args = parser.parse_args(argv)
     assessing = args.assess_only
+    if args.datasource_id or args.from_assessment:
+        if any(
+            (
+                args.workbook_id,
+                args.file,
+                assessing,
+                args.project is not None,
+                args.workbook is not None,
+                args.require_numeric_comparison,
+                retry is not None,
+            )
+        ):
+            parser.error("Standalone sources cannot be combined with assessment, workbook or retry options")
+        if (
+            len(args.datasource_id or []) != 1
+            or not valid_workbook_ids(args.datasource_id)
+            or len(args.from_assessment or []) != 1
+        ):
+            parser.error("Expected one --datasource-id UUID and --from-assessment RUN without workbook options")
+        args.datasource_id[0] = args.datasource_id[0].lower()
     if args.workbook_id:
         if assessing or args.file or args.project is not None or args.workbook is not None:
             parser.error("--workbook-id cannot be combined with --file, --assess-only, --project or --workbook")
@@ -965,7 +1101,7 @@ def main(
         parser.error("Only live migrations accept a retry adapter")
     if args.html and not assessing:
         parser.error("--html requires --assess-only")
-    stage_total = (4 if args.html else 3) if assessing else 5
+    stage_total = (4 if args.html else 3) if assessing else (2 if args.datasource_id else 5)
     if assessing and (
         args.project is not None
         or args.workbook is not None
@@ -1104,8 +1240,29 @@ def main(
     if assessing:
         metadata["intent"] = "assessment"
         metadata["assessment_html"] = args.html
+    allocation = {}
+    if args.datasource_id:
+        luid = args.datasource_id[0]
+        try:
+            source_run = check_recovery_path(args.from_assessment[0].expanduser().absolute())
+            database = check_recovery_path(source_run / "assessment" / "estate.db")
+            admitted = assessed_source(source_run, luid, env)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            print("Cannot establish assessed datasource. Reassess this site before starting a model.", file=sys.stderr)
+            return 3
+        metadata["scope"].update(selection={"datasource_id": luid}, **admitted)
+
+        def guard_model(folder: Path) -> None:
+            outputs = (*artifacts, *harvest.model_artifacts(admitted["source_revision"]))
+            if harvest.refuse_unignored_output(folder, None, artifacts=outputs, hint=FRONT_DOOR_HINT):
+                emit({"event": "output_guard", "state": "blocked"})
+                raise PermissionError("Model run is not private")
+
+        allocation["before_write"] = guard_model
     try:
-        run = work_dirs.allocate_run(display, repo_root=parent, extra_manifest=metadata)
+        run = work_dirs.allocate_run(display, repo_root=parent, extra_manifest=metadata, **allocation)
+        if args.datasource_id:
+            guard_model(run.root)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Run allocation refused: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return 1
@@ -1157,6 +1314,55 @@ def main(
                 return finalize_assessment(1, "preflight_failed")
             failed = True
             return _finalize(root, bundle, oracle_root, failed, invalid, fidelity)
+
+        if args.datasource_id:
+            # A source has no views. Bracket its one download with live reads on the same frozen target.
+            emit({"event": "stage", "stage": "reference", "state": "not_applicable", "native_exit_code": None})
+            model_stage = "harvest"
+            try:
+                command = [
+                    *common_python,
+                    str(REPO_ROOT / "scripts" / "harvest_estate_assets.py"),
+                    "--out",
+                    str(root),
+                    "--db",
+                    str(database),
+                    "--datasource-id",
+                    luid,
+                ]
+                _check_model_scope(root, metadata["scope"])
+                result = run_child("harvest", 1, command, child_env, root / "parse-sweep.json")
+                _check_model_scope(root, metadata["scope"])
+                if result.code != 0:
+                    finish(result, 1, "FAILED")
+                    return 130 if result.code == 130 else 1
+                _verify_harvest(result.output, root / "parse-sweep-totals.json", {("datasource", luid)})
+                _check_model_observation(result.output, admitted)
+                finish(result, 1, "OK")
+                model_stage = "bundle"
+                command = _bundle_command(run, args.storage_decision, site=False) + ["--datasource-id", luid]
+                _check_model_scope(root, metadata["scope"])
+                _check_model_observation(result.output, admitted)
+                result = run_child("bundle", 2, command, child_env, bundle / "report.json")
+                if result.code != 0:
+                    finish(result, 2, "FAILED")
+                    return 130 if result.code == 130 else 1
+                _check_model_scope(root, metadata["scope"])
+                unit = verified_model(root, luid)
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+                emit({"event": "stage", "stage": model_stage, "state": "cannot_establish", "native_exit_code": None})
+                print(
+                    f"Cannot establish datasource {model_stage} ({type(exc).__name__}). "
+                    "Check the connection and retained evidence.",
+                    file=sys.stderr,
+                )
+                return 3
+            finish(result, 2, "OK")
+            print(
+                f"MODEL {unit}\nBUNDLE {bundle}\nReferences not applicable. "
+                f"Conversion only; not START_READY.\nRUN {root}"
+            )
+            return 0
 
         survey_command = [
             *common_python,

@@ -77,6 +77,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -110,8 +111,11 @@ for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and _stream.encoding and _stream.encoding.lower() != "utf-8":
         _stream.reconfigure(encoding="utf-8")
 
+import work_dirs  # noqa: E402  # pylint: disable=wrong-import-position
 from engine_source import EngineNotFoundError, engine_scripts_dir  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import engine_child_env, pat_secret, redact, require, resolve_env  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_inventory import inventory_object  # noqa: E402  # pylint: disable=wrong-import-position
+from tableau_oracle_manifest import check_recovery_path  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("harvest_estate_assets")
 
@@ -539,6 +543,12 @@ ENGINE_DOWNLOAD_BUDGET_SECONDS = (
 )  # 1200 + 180 = 1380s
 DEFAULT_DOWNLOAD_TIMEOUT = ENGINE_DOWNLOAD_BUDGET_SECONDS + ENGINE_SIGNIN_TIMEOUT_SECONDS + CHILD_STARTUP_GRACE_SECONDS
 # = 1530s
+# Standalone worker: one sign-in, two metadata reads and sign-out, each with no retries.
+MODEL_DOWNLOAD_TIMEOUT = (
+    CHILD_STARTUP_GRACE_SECONDS + ENGINE_DOWNLOAD_BUDGET_SECONDS + 4 * ENGINE_SIGNIN_TIMEOUT_SECONDS
+)
+MODEL_STAGE = "scratch/model-download.part"
+OBSERVATION_LIMIT = 16384
 # ⚠️ This MUST NOT sit below `ENGINE_READ_TIMEOUT_SECONDS`. The first version of this fix defaulted
 # to 120s, by analogy with `refresh_pbip_model.py`'s liveness timer -- but that one WARNS and this
 # one KILLS, which is a different thing entirely. A bursty-but-healthy source pausing 120-300s
@@ -1651,6 +1661,111 @@ def project_ids_from_urls(urls: Sequence[str], project_ids: Sequence[str]) -> li
     return resolved
 
 
+def datasource_todo(con: sqlite3.Connection, luid: str) -> list[tuple[str, str, str]]:
+    """A published source ID never expands via a project, workbook, or matching name."""
+    rows = con.execute("SELECT luid, name FROM datasource WHERE luid = ? COLLATE NOCASE", (luid,)).fetchall()
+    if len(rows) != 1 or rows[0][0] != luid or not isinstance(rows[0][1], str) or not rows[0][1].strip():
+        raise ValueError("Cannot establish one matching datasource")
+    return [("datasource", luid, rows[0][1])]
+
+
+def valid_site_id(value: object) -> bool:
+    """Only one nonempty REST path component may identify the authenticated site."""
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value))
+
+
+def source_revision(row: object) -> dict[str, str]:
+    """Project only the four required source identity fields, with no normalization."""
+    fields = ("id", "name", "contentUrl", "updatedAt")
+    if not isinstance(row, dict) or not all(isinstance(row.get(key), str) and row[key].strip() for key in fields):
+        raise ValueError("Incomplete datasource revision")
+    return {key: row[key] for key in fields}
+
+
+def model_identity(scope: dict, luid: str) -> dict:
+    """Require the exact assessed site and revision for this one datasource."""
+    version = source_revision(scope.get("source_revision"))
+    if not valid_site_id(scope.get("site_id")) or version != scope["source_revision"] or version["id"] != luid:
+        raise ValueError("Invalid model site or revision")
+    return {"site_id": scope["site_id"], "source_revision": version}
+
+
+def valid_model_observation(observed: object, expected: dict) -> bool:
+    """A worker reports exactly the admitted identity and a digest of the downloaded bytes."""
+    if not isinstance(observed, dict):
+        return False
+    digest = observed.get("sha256")
+    return (
+        isinstance(digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        and observed == {**expected, "sha256": digest}
+    )
+
+
+def model_artifacts(version: dict) -> tuple[str, ...]:
+    """Guard the native plain and packaged outputs and the streamed scratch file."""
+    target = asset_path(Path("assets"), "datasource", version["name"], version["id"])
+    return target.as_posix(), target.with_suffix(".tds").as_posix(), MODEL_STAGE
+
+
+def model_scope(root: Path, luid: str, env: dict[str, str]) -> dict:
+    """Both processes must admit this fresh private run before starting acquisition."""
+    manifest = json.loads(check_recovery_path(root / "run.json").read_bytes(), object_pairs_hook=inventory_object)
+    if not work_dirs.check_run_location(manifest, root).is_intact:
+        raise ValueError("Unverified model run")
+    scope = manifest.get("scope")
+    if not isinstance(scope, dict) or scope.get("kind") != "datasource" or _canonical_luid(luid) != luid:
+        raise ValueError("Invalid model selection")
+    if (
+        scope.get("selection") != {"datasource_id": luid}
+        or scope.get("server") != env["TABLEAU_SERVER_URL"]
+        or scope.get("site") != env["TABLEAU_SITE"]
+    ):
+        raise ValueError("Unverified model scope")
+    identity = model_identity(scope, luid)
+    outputs = model_artifacts(identity["source_revision"])
+    if any(check_recovery_path(root / name).exists() for name in outputs) or refuse_unignored_output(
+        root, None, artifacts=("run.json", *OUTPUT_ARTIFACTS, *outputs)
+    ):
+        raise ValueError("Invalid model output")
+    return identity
+
+
+def _model_download(root: Path, expected: dict, env: dict[str, str], args: argparse.Namespace) -> dict | None:
+    version = expected["source_revision"]
+    command = [
+        sys.executable,
+        "-B",
+        str(Path(__file__).with_name("download_model_source.py")),
+        "--run",
+        str(root),
+        "--datasource-id",
+        version["id"],
+    ]
+    accepted = False
+    try:
+        run = run_watched(
+            command,
+            engine_child_env(env),
+            timeout=max(args.download_timeout, MODEL_DOWNLOAD_TIMEOUT),
+            stall_timeout=args.download_stall_timeout,
+            label="standalone datasource",
+        )
+        if run.verdict or run.returncode != 0 or len(run.stdout) > OBSERVATION_LIMIT:
+            return None
+        observed = json.loads(run.stdout, object_pairs_hook=inventory_object)
+        if not valid_model_observation(observed, expected):
+            return None
+        accepted = True
+        return observed
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        return None
+    finally:
+        # The worker cannot run its own finally when killed by the watchdog.
+        for name in (MODEL_STAGE,) if accepted else model_artifacts(version):
+            check_recovery_path(root / name).unlink(missing_ok=True)
+
+
 def scoped_todo(
     con: sqlite3.Connection,
     project_names: list[str],
@@ -2187,12 +2302,15 @@ def report_failed_downloads(
     return missing
 
 
-# pylint: disable-next=too-many-locals,too-many-statements,too-many-branches
+# pylint: disable-next=too-many-locals,too-many-statements,too-many-branches,too-many-return-statements
 def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
     """Harvest and sweep. Exit 0 complete, 1 nothing assessed, 2 committable `--out`, 3 partial."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, type=Path, help="output directory (must be git-ignored, see below)")
-    ap.add_argument("--env", type=Path, default=REPO_ROOT / ".env")
+    ap.add_argument("--env", type=Path)
+    ap.add_argument(
+        "--datasource-id", action="append", help="one exact published source; fresh environment-only download"
+    )
     ap.add_argument("--db", type=Path, help="assess_estate.py estate.db to take LUIDs from")
     ap.add_argument(
         "--project",
@@ -2253,6 +2371,23 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
         help="write to --out even when git does not ignore it (escape hatch; logs a warning instead)",
     )
     args = ap.parse_args()
+    if args.datasource_id:
+        if len(args.datasource_id) != 1 or _canonical_luid(args.datasource_id[0]) != args.datasource_id[0]:
+            ap.error("--datasource-id requires one canonical UUID")
+        if any((args.project, args.project_id, args.project_url, args.workbook_id, args.workbooks_only)):
+            ap.error("--datasource-id cannot be combined with other selectors")
+        if not args.db or args.env or args.skip_download or args.limit is not None or args.allow_unignored_out:
+            ap.error("--datasource-id requires --db and a fresh download using the process environment")
+        if not all(
+            math.isfinite(value) and value > 0 for value in (args.download_timeout, args.download_stall_timeout)
+        ):
+            ap.error("--datasource-id requires bounded timeouts")
+        try:
+            env = resolve_env()
+            expected = model_scope(args.out, args.datasource_id[0], env)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            LOG.error("Standalone datasource requires a matching private model run")
+            return EXIT_NOTHING_ASSESSED
 
     # BEFORE the output guard, the engine, the `.env` and above all the sign-in: a URL we cannot
     # turn into an exact LUID is a usage error, and refusing it here is what keeps it from becoming
@@ -2299,26 +2434,39 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
         LOG.error("%s", exc)
         return EXIT_NOTHING_ASSESSED
 
-    env = resolve_env(args.env)
+    if not args.datasource_id:
+        env = resolve_env(args.env or REPO_ROOT / ".env")
     if not args.skip_download:
         require(env)
     assets_dir = args.out / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
 
     db = args.db or (REPO_ROOT / "_assessment" / "estate.db")
-    con = sqlite3.connect(db)
+    if args.datasource_id and (assets_dir.resolve() != assets_dir or any(assets_dir.iterdir())):
+        LOG.error("Standalone datasource requires an empty assets directory")
+        return EXIT_NOTHING_ASSESSED
+    con = None
     try:
-        todo, selected, project_workbooks, project_datasources, pulled_datasources = scoped_todo(
-            con, args.project, args.project_id, args.workbooks_only, args.workbook_id
-        )
+        if args.datasource_id:
+            con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+            todo = datasource_todo(con, args.datasource_id[0])
+            if todo[0][2] != expected["source_revision"]["name"]:
+                raise ValueError("Datasource catalogue changed")
+            selected, project_workbooks, project_datasources, pulled_datasources = [], 0, 1, 0
+        else:
+            con = sqlite3.connect(db)
+            todo, selected, project_workbooks, project_datasources, pulled_datasources = scoped_todo(
+                con, args.project, args.project_id, args.workbooks_only, args.workbook_id
+            )
     except (sqlite3.OperationalError, ValueError) as exc:
-        con.close()
+        if con is not None:
+            con.close()
         LOG.error("%s; run assess_estate.py with --survey again before using project scoping", exc)
         return EXIT_NOTHING_ASSESSED
     # Captured while the connection is open, and used only at the END: a datasource that fails to
     # download orphans every workbook bound to it, and the edges are the only thing that knows which.
     try:
-        edges = dependency_edges(con)
+        edges = [] if args.datasource_id else dependency_edges(con)
     except sqlite3.OperationalError as exc:
         # An older estate.db with no dependency/workbook table still harvests fine; it just cannot
         # answer the orphan question, and saying so is better than failing the run over it.
@@ -2351,13 +2499,24 @@ def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="offline-parse") as parser:
         for index, (kind, luid, name) in enumerate(todo, 1):
             target = asset_path(assets_dir, kind, name, luid)
+            if args.datasource_id and refuse_unignored_output(
+                assets_dir, None, artifacts=(target.name, target.with_suffix(".tds").name)
+            ):
+                return EXIT_REFUSED_UNIGNORED_OUT
             row: dict[str, Any] = {"name": name, "kind": kind, "luid": luid, "file": str(target)}
 
             # Ask what LANDED, not what was requested, on BOTH sides of the download: before it so an
             # asset already on disk (any extension, LUID-prefixed or legacy) is not re-fetched at a
             # fresh sign-in, and after it because the fetcher decides the extension, not us.
-            actual = existing_asset(assets_dir, kind, name, luid)
-            if not args.skip_download and actual is None:
+            actual = None if args.datasource_id else existing_asset(assets_dir, kind, name, luid)
+            if args.datasource_id:
+                observed = _model_download(args.out, expected, env, args)
+                if observed is None:
+                    LOG.error("Standalone datasource download not verified; check connection and reassess the site")
+                    return EXIT_NOTHING_ASSESSED
+                row["observation"] = observed
+                actual = existing_asset(assets_dir, kind, name, luid)
+            elif not args.skip_download and actual is None:
                 ok, detail = download(
                     kind,
                     luid,

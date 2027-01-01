@@ -94,6 +94,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -167,6 +168,7 @@ class HttpPolicy:
     retry_budget_sec: float = DEFAULT_RETRY_BUDGET_SEC
     run_deadline_sec: float = DEFAULT_RUN_DEADLINE_SEC
     max_consecutive_transient_failures: int = DEFAULT_MAX_CONSECUTIVE_TRANSIENT_FAILURES
+    allow_reauth: bool = True
 
 
 @dataclass(frozen=True)
@@ -268,14 +270,16 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
     recorded error so the caller can degrade one data point instead of losing the whole run.
     """
 
-    def __init__(self, env: dict[str, str], policy: HttpPolicy | None = None) -> None:
+    def __init__(self, env: dict[str, str], policy: HttpPolicy | None = None, *, verify_site: bool = False) -> None:
         self.base = env["TABLEAU_SERVER_URL"].rstrip("/")
         self.version = env.get("TABLEAU_REST_API_VERSION", "3.21")
         self.site = env["TABLEAU_SITE"]
+        self.verify_site = verify_site
         self._pat = (env["TABLEAU_PAT_NAME"], pat_secret(env))
         self.policy = policy or HttpPolicy()
         self.token: str | None = None
         self.site_id: str | None = None
+        self.site_identity_verified: bool | None = None
         self.reauths = 0
         self.retries = 0
         self.run_started = time.monotonic()
@@ -330,7 +334,15 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
             kind = classify(status, text)
             if status == 200:
                 creds = json.loads(payload)["credentials"]
-                self.token, self.site_id = creds["token"], creds["site"]["id"]
+                previous = self.site_id
+                self.token, self.site_id = creds["token"], creds["site"].get("id")
+                # A missing or ambiguous identity must not break ordinary estate assessment.
+                # Once lost, a later successful sign-in cannot restore the original binding.
+                self.site_identity_verified = self.site_identity_verified is not False and self._verified_identity(
+                    payload, previous
+                )
+                if self.verify_site and not self.site_identity_verified:
+                    raise ValueError("Authenticated site does not match the requested site")
                 return
             if kind != "transient" or attempt == self.policy.max_attempts:
                 if kind in {"denied", "failed"}:
@@ -345,6 +357,22 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
             delay = backoff_delay(attempt)
             LOG.warning("  sign-in transient failure (HTTP %s); retry %d in %.1fs", status, attempt, delay)
             time.sleep(delay)
+
+    def _verified_identity(self, payload: bytes, previous: str | None) -> bool:
+        try:
+            identity = json.loads(payload, object_pairs_hook=inventory_object)["credentials"]["site"]
+        except ValueError:
+            return False
+        return (
+            identity.get("contentUrl") == self.site
+            and isinstance(self.site_id, str)
+            and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", self.site_id))
+            and previous in (None, self.site_id)
+            and isinstance(self.token, str)
+            and bool(self.token.strip())
+            and self.scrub_text(self.site_id) == self.site_id
+            and self.scrub_text(self.site) == self.site
+        )
 
     def sign_out(self) -> None:
         """Best-effort release."""
@@ -455,7 +483,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
                     return None, self._fail(_record(path, status, detail, attempt, started))
                 self.consecutive_transient_failures = 0
                 return parsed, None
-            if kind == "session_lost" and reauths < MAX_REAUTH:
+            if kind == "session_lost" and self.policy.allow_reauth and reauths < MAX_REAUTH:
                 reauths += 1
                 self.reauths += 1
                 try:
@@ -481,7 +509,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
             )
             time.sleep(delay)
 
-    def get(self, path: str) -> dict[str, Any] | None:
+    def get(self, path: str, *, inventory: bool = False) -> dict[str, Any] | None:
         """GET a metadata endpoint, recovering from mid-run session loss.
 
         Returns ``None`` on a permission or not-found failure rather than raising: one 403 on one
@@ -489,7 +517,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
         covers a failure that never produced a status at all - a timeout, a reset connection - which
         used to bypass this ladder entirely and take the process down.
         """
-        return self._request_json("GET", path)[0]
+        return self._request_json("GET", path, inventory=inventory)[0]
 
     def get_checked(self, path: str) -> tuple[dict[str, Any] | None, dict | None]:
         """GET -> ``(payload, error)``, for callers that must tell a REFUSAL from a lost connection.
@@ -1127,7 +1155,7 @@ def _clear_final_artifacts(out: Path) -> None:
             path.unlink()
 
 
-def _write_run_marker(conn: sqlite3.Connection, assembled: dict[str, Any]) -> None:
+def _write_run_marker(conn: sqlite3.Connection, assembled: dict[str, Any]) -> str:
     """Stamp the run's completeness into the DB itself.
 
     A programmatic consumer that never opens ``assessment.json`` (``harvest_estate_assets.py --db``,
@@ -1138,10 +1166,11 @@ def _write_run_marker(conn: sqlite3.Connection, assembled: dict[str, Any]) -> No
     """
     summary = assembled.get("summary") or {}
     errors = assembled.get("listing_errors") or []
+    assessed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     conn.execute(
         "INSERT INTO assessment_run VALUES (?,?,?,?,?)",
         (
-            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            assessed_at,
             int(bool(assembled.get("degraded"))),
             int(bool(assembled.get("degraded_primary"))),
             summary.get("workbooks_total", len(assembled.get("workbooks") or [])),
@@ -1167,8 +1196,24 @@ def _write_run_marker(conn: sqlite3.Connection, assembled: dict[str, Any]) -> No
         ],
     )
 
+    return assessed_at
 
-def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redactor=None) -> Path:
+
+def _standalone_sources(originals: list[dict], scrubbed: list[dict]) -> list[dict]:
+    """Withhold ambiguous, incomplete or redacted identities, not the rest of the inventory."""
+    counts = Counter(str(row.get("id")).casefold() for row in originals)
+    fields = ("id", "name", "contentUrl", "updatedAt")
+    return [
+        {key: clean[key] for key in fields}
+        for row, clean in zip(originals, scrubbed, strict=True)
+        if counts[str(row.get("id")).casefold()] == 1
+        and all(isinstance(row.get(key), str) and row[key].strip() and row[key] == clean.get(key) for key in fields)
+    ]
+
+
+def write_store(
+    out: Path, raw: dict[str, Any], assembled: dict[str, Any], redactor=None, *, site: Site | None = None
+) -> Path:
     """Raw JSON as evidence, SQLite as the query layer.
 
     Raw responses are kept because an assessment is evidence for a COMMERCIAL decision - "retire
@@ -1289,7 +1334,14 @@ def write_store(out: Path, raw: dict[str, Any], assembled: dict[str, Any], redac
         "INSERT OR REPLACE INTO flow VALUES (?,?,?)",
         [(f["id"], f.get("name"), (f.get("project") or {}).get("name")) for f in scrubbed_raw.get("flows", [])],
     )
-    _write_run_marker(conn, scrubbed_assembled)
+    assessed_at = _write_run_marker(conn, scrubbed_assembled)
+    if not raw.get("catalogue") and site and site.site_identity_verified and site.site_id:
+        assembled["standalone_sources"] = {
+            "assessed_at": assessed_at,
+            "site": site.site,
+            "site_id": site.site_id,
+            "datasources": _standalone_sources(raw["datasources"], scrubbed_raw["datasources"]),
+        }
     if raw.get("catalogue"):
         # An absent table reads as unknown; an empty one would read as a measured zero.
         for table in OMITTED_TABLES:
@@ -1951,7 +2003,7 @@ def main() -> int:
     )
     _atlas_progress("writing")
     assembled = assemble(raw, args.coverage_target)
-    db = write_store(args.out, raw, assembled, site.scrub_text)
+    db = write_store(args.out, raw, assembled, site.scrub_text, site=site)
     site.sign_out()
     report = _write_final_artifacts(args.out, raw, assembled, args.coverage_target, site.scrub_text)
 

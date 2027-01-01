@@ -470,8 +470,8 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         if (!canPlan() || body?.generation !== state.generation || body.run !== state.run) return {error: "stale"};
         const {action, revision: version, ids, sourceIds = []} = body;
         const {planning} = state.snapshot.envelope;
-        if (!["read", "save", "prepare", "fresh"].includes(action)) return {error: "invalid"};
-        if (["prepare", "fresh"].includes(action) && !canPrepare()) return {error: "scope"};
+        if (!["read", "save", "prepare", "fresh", "model"].includes(action)) return {error: "invalid"};
+        if (["prepare", "fresh", "model"].includes(action) && !canPrepare()) return {error: "scope"};
         function valid(values, inventory) {
             const available = new Map();
             for (const {luid} of inventory) available.set(luid, (available.get(luid) ?? 0) + 1);
@@ -480,7 +480,9 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         }
         const validPlan = (workbooks, sources = []) => valid(workbooks, planning.workbooks) && valid(sources, planning.datasources ?? []);
         if (action !== "read" && (!validPlan(ids, sourceIds) || (version !== null && !/^[a-f0-9]{32}$/.test(version)))) return {error: "invalid"};
+        if (action === "model" && !sourceIds.includes(body.sourceId)) return {error: "scope"};
         const result = await planAction({action, revision: version, ids, sourceIds, session: sessionId,
+            ...(action === "model" ? {sourceId: body.sourceId} : {}),
             run: state.run, site: siteKey(state.snapshot), date: planning.assessed_at});
         if (body.generation !== state.generation || body.run !== state.run) return {error: "stale"};
         if (!result.error && !validPlan(result.ids, result.sourceIds)) return {error: "scope"};

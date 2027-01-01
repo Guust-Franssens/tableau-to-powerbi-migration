@@ -16,6 +16,7 @@ from pathlib import Path
 import atlas_artifacts
 import atlas_batch
 import atlas_retry
+import check_reference_readiness as readiness
 import migration_bundle
 import package_data_access
 import package_unit
@@ -136,18 +137,19 @@ def _source_matches(root: Path, unit: str, luid: str) -> bool:
     )
 
 
-def _invoke(script: str, *args: str | Path) -> subprocess.CompletedProcess:
+def _invoke(script: str, *args: str | Path, expected: bytes | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
         cwd=start_migration.REPO_ROOT,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if expected is None else None,
+        input=expected,
         capture_output=True,
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
-def _assemble(root: Path, oracle: Path, unit: str, outcome: dict) -> bool | None:
+def _assemble(root: Path, oracle: Path | None, unit: str, outcome: dict) -> bool | None:
     """Return whether binding is needed, or None when assembly cannot be established."""
     output = root / "packages"
     with package_data_access.gate_transaction(output / unit):
@@ -166,8 +168,7 @@ def _assemble(root: Path, oracle: Path, unit: str, outcome: dict) -> bool | None
                 unit,
                 "--assets",
                 str(root / "assets"),
-                "--oracle",
-                str(oracle),
+                *(["--oracle", str(oracle)] if oracle is not None else []),
                 "--assemble-only",
                 "--quiet",
             ]
@@ -184,21 +185,40 @@ def _assemble(root: Path, oracle: Path, unit: str, outcome: dict) -> bool | None
             or not (output / unit / "migration-brief.md").is_file()
         ):
             raise ValueError("Construction did not establish the requested unit")
+        if oracle is None and (record["kind"] != "datasource" or not record["artifacts"]["model"]):
+            raise ValueError("Expected a standalone model package")
         outcome.update(assembled=True, selfContained=record["self_contained"] is True)
         outcome["hasSpec"] = record["artifacts"]["migration_spec"] == "migration-spec.json"
         return record["data_sources"]["binding"] is not None
 
 
-def _check(package: Path, bind: bool, outcome: dict) -> None:
+def _check(
+    package: Path, bind: bool, outcome: dict, *, expected: bytes | None = None, digest: str | None = None
+) -> None:
     if bind and outcome["hasSpec"]:
         outcome["bindingExit"] = package_unit.bind_package(str(package)).exit_code
-    ready = _invoke("check_reference_readiness.py", package, "--json", "-")
+    if expected is None:
+        ready = _invoke("check_reference_readiness.py", package, "--json", "-")
+    else:
+        ready = _invoke(
+            "check_reference_readiness.py", package, "--json", "-", "--commissioned-model", expected=expected
+        )
     outcome["readinessExit"] = ready.returncode
     outcome["checkedAt"] = time.time_ns() // 1_000_000
     report = json.loads(ready.stdout)
     (verdict,) = report["package_readiness"]
     if report["status"] != verdict["status"] or report["packages_scanned"] != 1:
         raise ValueError("Readiness result does not identify one package")
+    if expected is not None and ready.returncode == 0:
+        (role,) = report["role_identity"]
+        if (
+            role["kind"] != "datasource"
+            or role["topology"] != "standalone_datasource"
+            or role["verdict"] != "START_READY"
+            or not digest
+            or role["source_identity"] != {"kind": "datasource", "sha256": digest}
+        ):
+            raise ValueError("Readiness did not establish standalone model scope")
     if report["status"] in {"START_READY", "CANNOT_ESTABLISH", "FINDINGS"}:
         outcome["readiness"] = report["status"]
     if not outcome.get("hasSpec"):
@@ -214,6 +234,47 @@ def _check(package: Path, bind: bool, outcome: dict) -> None:
         outcome["state"] = "ready"
     else:
         outcome["state"] = "check"
+
+
+def package_model(row: dict, site: str, progress: Callable[[str], None]) -> None:
+    """Reconcile the commissioned source against the native model before any package writes."""
+    outcome = row["package"] = {"state": "evidence", "assembled": False}
+    root = atlas_retry.admitted_run(row["run"], site)
+    with package_data_access.gate_transaction(root / "bundle"):
+        provider, receipt = start_migration.verified_commission(root, row["id"])
+        unit = provider.record["legacy_folder"]
+        row["unit"] = unit
+        dest = root / "packages" / unit
+        if any(folder.resolve(strict=True) != folder for folder in (root / "packages", root / "scratch")):
+            return
+        if start_migration.harvest.refuse_unignored_output(
+            dest,
+            None,
+            artifacts=("migration-brief.md", "package-manifest.json", "fabric/model.pbip", "assets/source.tds"),
+        ):
+            return
+        with package_data_access.gate_transaction(dest):
+            bind = _assemble(root, None, unit, outcome)
+            if bind is None:
+                return
+            if bind and outcome["hasSpec"]:
+                outcome["bindingExit"] = package_unit.bind_package(str(dest)).exit_code
+                if outcome["bindingExit"]:
+                    outcome["state"] = "binding"
+                    return
+            identity = (dest, unit, provider.luid, provider.physical.sha256)
+            expected = readiness.model_expectation(*identity)
+        progress("readiness")
+        # The checker process must acquire its own package lock and read authority.
+        checked = outcome.copy()
+        _check(dest, False, checked, expected=expected, digest=provider.physical.sha256)
+        with package_data_access.gate_transaction(dest):
+            if checked["state"] == "ready" and (
+                start_migration.verified_commission(root, row["id"]) != (provider, receipt)
+                or readiness.model_expectation(*identity) != expected
+            ):
+                raise ValueError("Commission changed during model preparation")
+            outcome.update(checked)
 
 
 def package_workbook(row: dict, inputs: RunInputs, progress: Callable[[str], None]) -> None:

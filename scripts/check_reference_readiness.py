@@ -2288,6 +2288,69 @@ def _emit_json_stdout(report: dict[str, Any]) -> bool:
     return True
 
 
+def _model_expectation(checked: _Prechecked) -> bytes:
+    """Describe this verified post-bind instance, never the in-process read authority itself."""
+    role = checked.roles
+    if not checked.binding_valid or role is None or not _typed_roles(role) or not role.is_start_ready:
+        raise ValueError("Package role not established")
+    if role.kind != pri.KIND_DATASOURCE or role.topology != pri.TOPOLOGY_STANDALONE_DATASOURCE or role.dependencies:
+        raise ValueError("Not a standalone datasource")
+    if not role.verified or not role.verified.is_bound_to(checked.root_identity) or not role.unit:
+        raise ValueError("Model root not established")
+    if not role.brief_policy or role.brief_policy.requested_scope != "model_only":
+        raise ValueError("Expected a model-only brief")
+    if not role.source_identity or not role.source_identity.tableau_luid or not role.source_identity.sha256:
+        raise ValueError("Standalone model identity not established")
+    integrity = role.verified.integrity
+    if not integrity.has_read_authority() or not integrity.manifest or not integrity.boundary_identity:
+        raise ValueError("Package identity not established")
+    return json.dumps(
+        {
+            "unit": role.unit,
+            "luid": role.source_identity.tableau_luid,
+            "sha256": role.source_identity.sha256,
+            "boundary": integrity.boundary_identity,
+            "manifest": integrity.manifest.sha256,
+            "members": sorted((m.relative_path, m.sha256, m.file_identity) for m in integrity.verified_files),
+        },
+        separators=(",", ":"),
+    ).encode("ascii")
+
+
+def model_expectation(root: Path, unit: str, luid: str, digest: str) -> bytes:
+    """Capture the issued model only while the caller holds the publication transaction."""
+    checked = _precheck(root)
+    expected = _model_expectation(checked)
+    role = checked.roles
+    if role.unit != unit or role.source_identity.tableau_luid != luid or role.source_identity.sha256 != digest:
+        raise ValueError("Package does not match the commissioned source")
+    return expected
+
+
+def _check_commissioned_model(root: Path) -> int:
+    """Compare private expectations inside the checker, before disclosing a redacted verdict."""
+    try:
+        with data_access.gate_transaction(root, timeout=data_access.TX_READER_TIMEOUT):
+            before = _precheck(root)
+            current = _model_expectation(before)
+            # Compare exact canonical bytes. No extra fields, duplicate keys or unbounded stdin.
+            if sys.stdin.buffer.read(len(current) + 1) != current:
+                raise ValueError("Package replaced")
+            report = scan(root, prechecked=before)
+            after = _precheck(root)
+            if _model_expectation(after) != current or not _same_integrity(
+                before.roles.verified.integrity, after.roles.verified.integrity
+            ):
+                raise ValueError("Package changed")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        report = _public_package_report(_package_refusal(root, "role_identity", (CODE_CHANGED,)))
+    if not _emit_json_stdout(report):
+        return EXIT_CANNOT_ESTABLISH
+    if report["status"] == STATUS_FINDINGS:
+        return EXIT_FINDINGS
+    return EXIT_OK if report["status"] == STATUS_START_READY else EXIT_CANNOT_ESTABLISH
+
+
 def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-branches
     """CLI entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2303,12 +2366,24 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-bran
     parser.add_argument("--json", metavar="-", help="emit JSON on stdout; only '-' is accepted (no file output)")
     parser.add_argument("--quiet", action="store_true", help="suppress default rendering, not explicit --json -")
     parser.add_argument("--verbose", action="store_true", help="also list the pages that are ready")
+    parser.add_argument("--commissioned-model", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     if args.json is not None and args.json != "-":
         parser.error("readiness_json_file_output_removed: use --json -")
     if not args.paths:
         parser.error("give a bundle or migration-unit path")
+    if args.commissioned_model:
+        piped = sys.stdin is not None and not sys.stdin.isatty()
+        if (
+            len(args.paths) != 1
+            or not args.paths[0].is_absolute()
+            or args.json != "-"
+            or any((args.source, args.reference, args.oracle, args.require_validation_grade, args.verbose))
+            or not piped
+        ):
+            parser.error("expected a single commissioned package and private input")
+        return _check_commissioned_model(args.paths[0])
 
     classifications = [_classify(path) for path in args.paths]
     if args.source is not None and any(classification.is_package for classification in classifications):

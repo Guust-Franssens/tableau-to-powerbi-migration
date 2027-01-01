@@ -877,6 +877,18 @@ def _recorded_phases(run: Path, findings: list[Finding]) -> tuple[dict[str, str]
     return evidence, records
 
 
+def _model_exit(records: list[dict]) -> int | None:
+    verdicts = [record["last_observed"].get("exit_code") for record in records if record.get("phase") == "adjudicate"]
+    return verdicts[0] if len(verdicts) == 1 else None
+
+
+def model_conversion_passed(run: Path) -> bool:
+    """An engine receipt alone does not show that standalone adjudication finished."""
+    findings: list[Finding] = []
+    _, records = _recorded_phases(run, findings)
+    return not findings and _model_exit(records) == 0 and not any(row["failed"] for row in records)
+
+
 def _scope_bridge(
     bundle: Path, units: list[UnitStatus], findings: list[Finding], *, workspace: bool
 ) -> dict[str, Any] | None:
@@ -1039,6 +1051,8 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     def text(value: Any) -> str | None:
         return value if isinstance(value, str) and value else None
 
+    if kind == "datasource" or "datasource_id" in selection:
+        return withheld("requires_source_assessment")
     batch = selection.get("workbook_ids", [])
     if scope.get("kind") == "workbook_batch" or "workbook_ids" in selection:
         if (
@@ -1136,6 +1150,7 @@ def _next_action(  # pylint: disable=too-many-arguments
     run: Path | None = None,
     rerun: dict[str, Any] | None = None,
     local_packages: set[str] | None = None,
+    standalone: bool = False,
 ) -> dict[str, Any]:
     affected = sorted(
         {unit.unit for unit in units if unit.unit is not None}
@@ -1162,6 +1177,16 @@ def _next_action(  # pylint: disable=too-many-arguments
                 if command
                 else f"Inspect the retained selection before a fresh run. No retry command: {rerun['reason']}."
             )
+    elif standalone:
+        return {
+            "headline": "Model conversion only. Check the saved migration plan for the separate package handoff.",
+            "affected_units": affected,
+            "details": [],
+            "kind": "human",
+            "command": None,
+            "owner": "run_estate.py",
+            "gate": "model_conversion",
+        }
     elif failed := [row for row in findings if row.code == "ENGINE_UNIT_FAILED"]:
         affected, details = sorted({row.unit for row in failed}), [asdict(row) for row in failed]
         headline = f"Inspect conversion failures for {json.dumps(affected)}; preserve the failed run."
@@ -1387,6 +1412,18 @@ def _assessment_scope(manifest: dict[str, Any], scope: dict[str, Any]) -> str | 
     mode = manifest.get("assessment_scope")
     kind = scope.get("kind")
     selection = scope.get("selection", {})
+    if isinstance(selection, dict) and (kind == "datasource" or "datasource_id" in selection):
+        import start_migration  # pylint: disable=import-outside-toplevel
+
+        if (
+            kind == "datasource"
+            and set(selection) == {"datasource_id"}
+            and start_migration.valid_workbook_ids([selection["datasource_id"]])
+            and mode == "catalogue"
+            and "intent" not in manifest
+        ):
+            return "catalogue"
+        return "unknown"
     if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook", "workbook_batch"):
         return "unknown"
     if kind == "workbook_batch" or "workbook_ids" in selection:
@@ -1493,8 +1530,9 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
     if "intent" in manifest:
         intent = _display_known(manifest["intent"], {"assessment"}, findings, "run.json")
         status["intent"] = intent
+    scope = manifest.get("scope") if isinstance(manifest.get("scope"), dict) else {}
+    standalone = scope.get("kind") == "datasource"
     if workspace and intent in (None, "assessment"):
-        scope = manifest.get("scope") if isinstance(manifest.get("scope"), dict) else {}
         mode = _assessment_scope(manifest, scope)
         status["site_context"] = _site_context(scope, mode)
         if intent == "assessment" and mode == "unknown":
@@ -1538,6 +1576,11 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
         _scope_bridge(path / "bundle", units, findings, workspace=workspace) if states["bundle"] == "present" else None
     )
     _unit_columns(path, units, findings)
+    if standalone and (failures or findings or _model_exit(records) != 0):
+        if not failures and _model_exit(records) is None:
+            _problem(findings, "bundle/phase-timings.json", "model_verdict_unavailable")
+        for unit in units:
+            unit.stage = "failed" if failures else "unknown"
     if workspace and discovered:
         status["reviews"] = _workspace_reviews(discovered)
     budget = _path_budget(path, states)
@@ -1567,6 +1610,7 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
                 run=path,
                 rerun=budget["rerun"],
                 local_packages=local_packages,
+                standalone=standalone,
             ),
         }
     )

@@ -142,6 +142,8 @@ from pathlib import Path
 from typing import Any
 
 import check_empty_model
+import check_datamodel
+import migration_bundle
 import read_handover
 from bundle_corpus import shipping_models
 
@@ -626,6 +628,300 @@ def _root_verdict(root: str, token: str, navigations: int, native_queries: int) 
     if native_queries and navigations == 0 and root not in DIRECT_DATABASE_ROOTS:
         return frozenset()
     return frozenset({token})
+
+
+_DATABASE_FUNCTIONS = {
+    "sqlserver": ("Sql.Database", "Database"),
+    "postgres": ("PostgreSQL.Database", "Database"),
+    "mysql": ("MySQL.Database", "Database"),
+    "redshift": ("AmazonRedshift.Database", "Database"),
+    "snowflake": ("Snowflake.Databases", "Warehouse"),
+    "databricks": ("Databricks.Catalogs", "HttpPath"),
+    **dict.fromkeys(("starburst", "trino", "presto"), ("StarburstPresto.Contents", "Port")),
+}
+
+
+def _database_templates(function: str, parameter: str, mode: str) -> list[str]:
+    """Complete 2.454.0 partition shapes, not a count of navigation steps."""
+    root = f'mode : {mode} source = let Source = {function} ( #"Server" , #"{parameter}"'
+    options = ("",)
+    if parameter == "Database":
+        table = "Data = Source { [ Schema = $schema , Item = $item ] } [ Data ] in Data"
+        target = "Source"
+        drill = ""
+    else:
+        if parameter == "Port":
+            options = (", [ Catalog = $db ]", ', [ Role = #"Role" , Catalog = $db ]')
+        table = (
+            'Db = Source { [ Name = $db , Kind = "Database" ] } [ Data ] , '
+            'Schema = Db { [ Name = $schema , Kind = "Schema" ] } [ Data ] , '
+            'Data = Schema { [ Name = $item , Kind = "Table" ] } [ Data ] in Data'
+        )
+        target = "Catalog"
+        handle = "NativeData" if parameter == "Port" else "Data"
+        drill = 'Catalog = Source { [ Name = $db , Kind = "Database" ] } ' + f"[ {handle} ] , "
+    query = f"{drill}Result = Value.NativeQuery ( {target} , $sql , null , [ EnableFolding = true ] ) in Result"
+    return [f"{root} {option} ) , {tail}" for option in options for tail in (table, query)]
+
+
+def _matches_database_template(words: list[str], template: str) -> bool:
+    """Each $slot is one nonempty text literal; Starburst's two $db values must agree."""
+    expected = template.split()
+    if len(words) != len(expected):
+        return False
+    literals = {}
+    for word, token in zip(words, expected, strict=True):
+        if token.startswith("$"):
+            if not word.startswith('"') or not word[1:-1].strip():
+                return False
+            token = literals.setdefault(token, word)
+        if word != token:
+            return False
+    return True
+
+
+def _database_sources(row: dict, sources: dict[str, str]) -> bool:
+    spec = _DATABASE_FUNCTIONS.get(str(row.get("connector")))
+    decision = row.get("storage_decision")
+    if not spec or not isinstance(decision, dict):
+        return False
+    function, parameter = spec
+    mode = {"DirectQuery": "directQuery", "Import": "import"}.get(str(row.get("storage_mode")))
+    if (
+        not mode
+        or decision.get("mode") != row["storage_mode"]
+        or decision.get("connector") != function
+        or row.get("m_connector") != function
+    ):
+        return False
+    templates = _database_templates(function, parameter, mode)
+    for body in sources.values():
+        tokens, errors = check_datamodel._tokenize(body)  # pylint: disable=protected-access
+        words = [token.text for token in tokens]
+        if errors or not any(_matches_database_template(words, template) for template in templates):
+            return False
+    return True
+
+
+def _standalone_partitions(model: Path, tables: list[str]) -> dict[str, str]:
+    """Match the report inventory to the working model; never borrow a sibling's partition."""
+    definition = model / "definition"
+    refs = re.findall(r"^ref table (.+)$", (definition / "model.tmdl").read_text(encoding="utf-8-sig"), re.M)
+    references = [ref.strip("'").replace("''", "'") for ref in refs]
+    files = list((definition / "tables").glob("*.tmdl"))
+    if collections.Counter(references) != collections.Counter(path.stem for path in files):
+        return {}
+    sources = {}
+    for path in files:
+        name = path.stem
+        text = path.read_text(encoding="utf-8-sig")
+        blocks = _partition_blocks(text)
+        if len(blocks) != 1 or not text.startswith(
+            ("table " + name + "\n", "table '" + name.replace("'", "''") + "'\n")
+        ):
+            return {}
+        block = blocks[0]
+        if block["kind"] == "calculated":
+            if name == "_Measures" and re.search(r'(?m)^\s*source = Row\("Value", BLANK\(\)\)\s*$', block["body"]):
+                continue
+            if name == "Date" and re.search(r"(?m)^\s*source = CALENDAR\(DATE\(", block["body"]):
+                continue
+            return {}
+        if block["kind"] != "m":
+            return {}
+        sources[name] = block["body"]
+    if len(set(tables)) != len(tables) or set(tables) != set(references) - {"_Measures"}:
+        return {}
+    return sources
+
+
+def standalone_candidate(row: dict) -> bool:
+    """The engine keeps two manual notices even after landing a complete file-backed Import."""
+    connector = row.get("m_connector")
+    data = row.get("flatfile_data")
+    if data is None and not row.get("flatfile_landed"):
+        return row.get("status") == "migrated"
+    decision = row.get("storage_decision")
+    notices = [
+        "Configure connection credentials in Fabric (bind links IDs only).",
+        f"Set the file path (and sheet/range) for the {connector} M partition.",
+    ]
+    if not isinstance(data, dict) or not isinstance(decision, dict):
+        return False
+    expected = {
+        "textscan": "Csv.Document",
+        "csv": "Csv.Document",
+        "excel": "Excel.Workbook",
+        "excel-direct": "Excel.Workbook",
+    }
+    headers = row.get("flatfile_header_reconcile", {})
+    return all(
+        (
+            row.get("status") == "migrated_with_followups",
+            row.get("storage_mode") == decision.get("mode") == "Import",
+            data.get("landed") is True,
+            data.get("kind") in ("flatfile", "csv"),
+            not data.get("reason"),
+            data.get("kind") != "csv" or (connector == "Csv.Document" and data.get("hyper_present") is True),
+            connector is not None and connector == expected.get(str(row.get("connector"))) == decision.get("connector"),
+            not decision.get("fallback"),
+            row.get("manual_followups") == decision.get("manual_followups") == notices,
+            isinstance(headers, dict) and not headers.get("mismatches"),
+            row.get("skipped_tables") == [],
+            row.get("partitions_stubbed") == 0,
+            row.get("partitions_needs_review") == [],
+        )
+    )
+
+
+def _file_query(body: str, connector: str, folder: Path, landing: Path) -> bool:
+    """Only accept complete returned Import templates, never a file call in an unused binding."""
+    tokens, errors = check_datamodel._tokenize(body)  # pylint: disable=protected-access
+    words = [token.text for token in tokens]
+    prefix = ["mode", ":", "import", "source", "=", "let", "Source", "=", connector, "(", "File.Contents", "("]
+    if errors or words[: len(prefix)] != prefix:
+        return False
+    # The engine uses an absolute literal only for an explicitly bound extract in a subfolder.
+    path = [f'"{landing}"'] if landing.parent != folder else ['#"SourceFolder"', "&", f'"\\{landing.name}"']
+    end = len(prefix) + len(path)
+    if words[len(prefix) : end] != path:
+        return False
+    return _file_result(words[end:], connector)
+
+
+def _file_result(tail: list[str], connector: str) -> bool:
+    """Validate the native selector before ignoring column names in type conversions."""
+    if connector == "Csv.Document":
+        start = ') , [ Delimiter = "," , Encoding = 1252 , QuoteStyle = QuoteStyle.Csv ] )'.split()
+        source = "Source"
+    else:
+        nav = ") , null , true ) , Navigation = Source { [ Item =".split()
+        if tail[: len(nav)] != nav or len(tail) < len(nav) + 5:
+            return False
+        item, kind = tail[len(nav)], tail[len(nav) + 4]
+        if not item.startswith('"') or not item[1:-1].strip() or kind not in ('"Sheet"', '"DefinedName"'):
+            return False
+        start = [*nav, item, ",", "Kind", "=", kind, "]", "}", "[", "Data", "]"]
+        source = "Navigation"
+    start.extend(f", Promoted = Table.PromoteHeaders ( {source} , [ PromoteAllScalars = true ] )".split())
+    if tail[: len(start)] != start:
+        return False
+    rest = "".join(" " + ('""' if word.startswith('"') else word) for word in tail[len(start) :])
+    return _returned_file_steps(rest, connector)
+
+
+def _returned_file_steps(rest: str, connector: str) -> bool:
+    """Follow only the optional transformations emitted after header promotion."""
+    last = "Promoted"
+    if connector == "Csv.Document":
+        number = (
+            r'\{ "" , each if _ = null or _ = "" then null else Number.FromText \( _ , "" \) , type nullable number \}'
+        )
+        if match := re.match(
+            rf" , NumericText = Table\.TransformColumns \( Promoted , \{{ {number}(?: , {number})* \}} \)", rest
+        ):
+            rest, last = rest[match.end() :], "NumericText"
+    pair = r'\{ "" , (?:Int64\.Type|type (?:number|text|datetime|logical)) \}'
+    if match := re.match(
+        rf' , Typed = Table\.TransformColumnTypes \( {last} , \{{ {pair}(?: , {pair})* \}}(?: , "")? \)', rest
+    ):
+        rest, last = rest[match.end() :], "Typed"
+    if connector == "Csv.Document" and (
+        match := re.match(
+            rf' , Nulls = Table\.ReplaceValue \( {last} , "" , null , Replacer\.ReplaceValue , \{{ ""(?: , "")* \}} \)',
+            rest,
+        )
+    ):
+        rest, last = rest[match.end() :], "Nulls"
+    return rest == f" in {last}"
+
+
+def _native_folder(model: Path, folder: Path) -> bool:
+    definition = model / "definition"
+    expressions = (definition / "expressions.tmdl").read_text(encoding="utf-8-sig")
+    tokens, errors = check_datamodel._tokenize(expressions)  # pylint: disable=protected-access
+    expected = (
+        f'expression SourceFolder = "{folder}" meta [ IsParameterQuery = true , '
+        'Type = "Text" , IsParameterQueryRequired = true ]'
+    )
+    return (
+        not errors
+        and " ".join(token.text for token in tokens) == expected
+        and not any(
+            re.search(r"(?m)^\s*expression\s+", path.read_text(encoding="utf-8-sig"))
+            for path in definition.glob("*.tmdl")
+            if path.name != "expressions.tmdl"
+        )
+    )
+
+
+def _single_landing(folder: Path, extract: bool) -> Path:
+    (landing,) = folder.iterdir()
+    if extract and landing.resolve(strict=True) == landing and landing.is_dir():
+        (landing,) = landing.iterdir()
+    if landing.resolve(strict=True) != landing or not landing.is_file() or landing.stat().st_nlink != 1:
+        raise ValueError("Invalid native file landing")
+    return landing
+
+
+def _file_landing(model: Path, row: dict, sources: dict[str, str]) -> bool:
+    """Reconcile the returned file with the unique landing and the original engine receipt."""
+    unit = model.parent
+    folder = unit / f"{unit.name}.Data"
+    if folder.resolve(strict=True) != folder or not _native_folder(model, folder):
+        return False
+    landing = _single_landing(folder, row["flatfile_data"]["kind"] == "csv")
+    connector = row["m_connector"]
+    suffixes = {".csv", ".tsv"} if connector == "Csv.Document" else {".xlsx"}
+    if landing.suffix.lower() not in suffixes or not all(
+        _file_query(body, connector, folder, landing) for body in sources.values()
+    ):
+        return False
+    if row["flatfile_data"]["kind"] == "flatfile":
+        if row.get("flatfile_landed") != str(landing):
+            return False
+    elif len(sources) != 1 or row.get("flatfile_landed"):
+        return False
+    bundle = unit.parents[1]
+    receipt = json.loads((bundle / migration_bundle.ENGINE_RECEIPT).read_bytes())
+    expected = {
+        "path": landing.relative_to(bundle).as_posix(),
+        "size": landing.stat().st_size,
+        "sha256": migration_bundle.sha256_file(landing),
+    }
+    category, _, _ = check_empty_model._classify_file_source(str(landing), model, False)  # pylint: disable=protected-access
+    return (
+        migration_bundle.is_engine_artifact(landing)
+        and receipt["artifacts"].count(expected) == 1
+        and category == check_empty_model.CATEGORY_FILE_OK
+    )
+
+
+def _file_issue(model: Path, row: dict, sources: dict[str, str]) -> str | None:
+    try:
+        if standalone_candidate(row) and _file_landing(model, row, sources):
+            return None
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return "file landing unavailable"
+    return "file-backed source not qualified"
+
+
+def standalone_source_issue(model: Path, row: dict) -> str | None:
+    """Only engine-emitted, returned source chains qualify. This is not live-data proof."""
+    tables = row.get("tables")
+    if not isinstance(tables, list) or not all(isinstance(name, str) and name for name in tables):
+        return "invalid model inventory"
+    try:
+        sources = _standalone_partitions(model, tables)
+    except (OSError, UnicodeError):
+        return "unreadable model inventory"
+    if not sources or row.get("skipped_tables") or row.get("partitions_stubbed") or row.get("partitions_needs_review"):
+        return "model has missing or unqualified source tables"
+    if row.get("flatfile_data") or row.get("flatfile_landed"):
+        return _file_issue(model, row, sources)
+    if not _database_sources(row, sources):
+        return "unverified returned database source"
+    return None
 
 
 def partition_connectors(body: str) -> frozenset[str]:

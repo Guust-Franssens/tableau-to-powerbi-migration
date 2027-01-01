@@ -367,7 +367,15 @@ def _classify_file_source(raw: str, model_dir: Path, expect_folder: bool = False
     return CATEGORY_FILE_OK, str(candidate), f"{noun} is present and carries data rows"
 
 
-def _judge_file_sources(body: str, model_dir: Path, params: dict[str, str]) -> dict | None:
+def native_file_path(arg: str, params: dict[str, str]) -> Path | None:
+    """The engine emits a Windows separator even when the conversion runs on Linux."""
+    match = re.fullmatch(r'\s*#"SourceFolder"\s*&\s*"\\([^/\\:"\r\n]+)"\s*', arg)
+    if match and match[1] not in {".", ".."} and "SourceFolder" in params:
+        return Path(params["SourceFolder"]) / match[1]
+    return None
+
+
+def _judge_file_sources(body: str, model_dir: Path, params: dict[str, str], *, standalone: bool = False) -> dict | None:
     """Judge every local-file reference in a partition body, or None when there is none.
 
     A partition can hold several. The first BLOCKING one decides, because a model with one unloadable
@@ -378,7 +386,8 @@ def _judge_file_sources(body: str, model_dir: Path, params: dict[str, str]) -> d
     healthy: dict | None = None
     for function in _FILE_FUNCTIONS:
         for arg in _first_call_arg(body, function):
-            resolved = eval_m_path(arg, params)
+            native = native_file_path(arg, params) if standalone else None
+            resolved = str(native) if native else eval_m_path(arg, params)
             if resolved is None:
                 unresolved = True
                 continue
@@ -416,7 +425,9 @@ def _classify_non_file(body: str) -> dict:
     return {"category": "unrecognized", "detail": "no recognizable data source - not judged"}
 
 
-def classify_partition(block: dict, model_dir: Path, params: dict[str, str] | None = None) -> dict:
+def classify_partition(
+    block: dict, model_dir: Path, params: dict[str, str] | None = None, *, standalone: bool = False
+) -> dict:
     """Decide whether one partition would load rows, and record WHY that verdict was reached."""
     body = block["body"]
     mode_match = _MODE.search(body)
@@ -427,10 +438,15 @@ def classify_partition(block: dict, model_dir: Path, params: dict[str, str] | No
 
     decided = (
         _classify_shape(block, body, mode)
-        or _judge_file_sources(body, model_dir, params or {})
+        or _judge_file_sources(body, model_dir, params or {}, standalone=standalone)
         or _classify_non_file(body)
     )
     return {**verdict, **decided}
+
+
+def has_model_definition(model: Path) -> bool:
+    """Require the openable project definition, not just a model-shaped directory."""
+    return all((model / part).is_file() for part in ("definition.pbism", "definition/model.tmdl"))
 
 
 def _has_tmdl_documents(model_dir: Path) -> bool:
@@ -440,7 +456,7 @@ def _has_tmdl_documents(model_dir: Path) -> bool:
     return any(path.is_file() for path in root.rglob("*.tmdl"))
 
 
-def scan_model(model_dir: Path, root: Path) -> dict:
+def scan_model(model_dir: Path, root: Path, *, standalone: bool = False) -> dict:
     """Classify every partition of one `.SemanticModel` folder."""
     params = model_parameters(model_dir)
     partitions = []
@@ -448,7 +464,7 @@ def scan_model(model_dir: Path, root: Path) -> dict:
         text = tmdl.read_text(encoding="utf-8-sig", errors="replace")
         table = tmdl.stem
         for block in _partition_blocks(text):
-            verdict = classify_partition(block, model_dir, params)
+            verdict = classify_partition(block, model_dir, params, standalone=standalone)
             verdict["table"] = table
             verdict["tmdl"] = tmdl.relative_to(root).as_posix() if tmdl.is_relative_to(root) else str(tmdl)
             partitions.append(verdict)
@@ -495,9 +511,9 @@ def find_models(root: Path) -> list[Path]:
     return shipping_models(root, include_standalone=True)
 
 
-def scan(root: Path) -> dict:
+def scan(root: Path, *, standalone: bool = False) -> dict:
     """Scan a bundle (or a single model) and return the machine-readable report."""
-    models = [scan_model(model, root) for model in find_models(root)]
+    models = [scan_model(model, root, standalone=standalone) for model in find_models(root)]
     empty = [m for m in models if m["status"] == "EMPTY"]
     skipped = [m for m in models if m["status"] == STATUS_SKIPPED]
     status = STATUS_EMPTY_MODELS if empty else (STATUS_SKIPPED if skipped or not models else STATUS_OK)

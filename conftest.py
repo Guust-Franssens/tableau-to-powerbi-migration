@@ -123,6 +123,13 @@ ENGINE_SKIP_REASONS: tuple[str, ...] = (
     "canonical engine not installed, so its constants cannot be read",
 )
 EXPECTED_ENGINE_SKIP_REASONS_BY_NODEID: dict[str, str] = {
+    "tests/test_datasource_path_envelope.py::test_standalone_database_partitions[custom_sql]": (
+        "deterministic tier not installed"
+    ),
+    "tests/test_datasource_path_envelope.py::test_standalone_database_partitions[table]": (
+        "deterministic tier not installed"
+    ),
+    "tests/test_datasource_path_envelope.py::test_standalone_file_partitions": "deterministic tier not installed",
     "tests/test_datasource_path_envelope.py::test_a_standalone_datasource_emits_a_self_service_page_with_visuals": (
         "deterministic tier not installed"
     ),
