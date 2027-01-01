@@ -1,6 +1,6 @@
 """
 purpose: narrow diagnostic and migration pilot delegating to existing owners.
-usage:   python -B scripts/t2p.py {doctor,start,assess,status,units,refresh,desktop,check} [args]
+usage:   python -B scripts/t2p.py {doctor,start,assess,status,units,refresh,screenshot,desktop,check} [args]
 
 No readiness, liveness, fidelity, credential validity or completion certification.
 """
@@ -69,7 +69,9 @@ ENVELOPE_SCHEMA = {
     ],
     "properties": {
         "schema_version": {"const": SCHEMA_VERSION},
-        "command": {"enum": ["doctor", "start", "assess", "status", "units", "refresh", "desktop", "check", None]},
+        "command": {
+            "enum": ["doctor", "start", "assess", "status", "units", "refresh", "screenshot", "desktop", "check", None]
+        },
         "status": {
             "enum": [
                 "ok",
@@ -174,7 +176,8 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         allow_abbrev=False,
         description=(
             "Diagnostic doctor, assessment-only survey, local workbook or live project start, read-only status, "
-            "read-only unit lookup, local .pbip refresh, Desktop observation, dialog details and unit checks. "
+            "read-only unit lookup, local .pbip refresh and page screenshots, Desktop observation, dialog details "
+            "and unit checks. "
             "Without a command, help prints to stderr and exits 2; use --help for stdout or --json for a "
             "structured syntax-error response."
         ),
@@ -198,10 +201,11 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             "Convert one local workbook without Tableau Server, or start one live project "
             "with catalogue-only assessment. Neither establishes fidelity.",
         ),
-        ("assess", "Assess one Tableau site and write offline HTML; no harvest, capture, or conversion."),
+        ("assess", "Assess one Tableau site for the Migration Cockpit canvas; no harvest, capture, or conversion."),
         ("status", "Read-only inventory for one absolute run: units, path budget and the owner's next command."),
         ("units", "Read-only unit-ID lookup across one runs root; no allocation, rename or refresh."),
         ("refresh", "Open one .pbip in a new Power BI Desktop, refresh it, Save, close; progress streams live."),
+        ("screenshot", "Open one .pbip in a new Power BI Desktop, capture every page into a folder, close it."),
         (
             "desktop",
             "Look at one running Power BI Desktop, or copy its open dialog's details; nothing is started or closed.",
@@ -264,6 +268,13 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             child.add_argument("--canaries", nargs="*", help="optional: check these tables, not every Import M table")
             child.add_argument("--no-save", action="store_true", help="refresh in memory only; nothing is saved")
             child.add_argument("--verbose", action="store_true", help="include raw Desktop observations on stderr")
+        if command == "screenshot":
+            child.epilog = f"Example:\n  {child.prog} C:\\path\\to\\model.pbip --out C:\\private\\renders"
+            child.formatter_class = ExamplesHelpFormatter
+            child.add_argument("path", type=Path, help="a .pbip file, or the folder holding exactly one")
+            child.add_argument(
+                "--out", type=Path, required=True, help="new or empty private folder for the PNGs and preview.json"
+            )
         if command in {"doctor", "start", "assess"}:
             child.add_argument("--env", type=Path, help="selected environment file (default: toolkit .env)")
         if command == "start":
@@ -283,6 +294,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
         if command == "status":
             child.add_argument("--run", required=True, help="absolute local physical run; never latest")
         if command == "assess":
+            child.add_argument("--html", action="store_true", help="also export a self-contained offline HTML report")
             child.add_argument("--runs-parent", type=Path, help="explicit parent for _runs; no relocation")
             child.add_argument("--session-id", help="existing Copilot session UUID attribution")
     return parser
@@ -508,11 +520,13 @@ def envelope(command: str | None) -> dict[str, Any]:
         "runs_root": None,
         "run_location_reason": (
             "not_applicable_no_run"
-            if command in {"doctor", "units", "refresh", "desktop", "check"}
+            if command in {"doctor", "units", "refresh", "screenshot", "desktop", "check"}
             else "not_allocated_path_withheld"
         ),
         "path_report": (
-            None if command in {"doctor", "assess", "units", "refresh", "desktop", "check"} else path_report(command)
+            None
+            if command in {"doctor", "assess", "units", "refresh", "screenshot", "desktop", "check"}
+            else path_report(command)
         ),
         "limitations": [],
         "proof_boundary": {
@@ -936,6 +950,8 @@ def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too
     if assessing:
         stage_names = ("preflight", "survey", "assessment", "admin_insights", "report")
         delegated = ["--assess-only"]
+        if args.html:
+            delegated.append("--html")
     elif args.file:
         stage_names = ("preflight", "bundle")
         delegated = ["--file", args.file[0]]
@@ -944,7 +960,10 @@ def start(args: argparse.Namespace, result: dict) -> int:  # pylint: disable=too
         delegated = ["--project", args.project]
     if not assessing and args.require_numeric_comparison:
         delegated.append("--require-numeric-comparison")
-    result["stages"] = [_stage(name, None, "not_launched") for name in stage_names]
+    result["stages"] = [
+        _stage(name, None, "not_requested" if name == "report" and not args.html else "not_launched")
+        for name in stage_names
+    ]
     for flag, value in (
         ("--env", args.env),
         ("--runs-parent", args.runs_parent),
@@ -1330,17 +1349,23 @@ def _status_human(result: dict) -> None:
             if result.get("run_location") is not None
             else "selected run identity was not established; no accepted run or child location is shown."
         )
-        inspection = result["status"] == "findings" or any(
-            state is None or state in {"missing", "unestablished"} or str(state).startswith("unassessable")
-            for state in (
-                observed.get("inventory_scope"),
-                *(observed.get("canonical_subdirs") or {}).values(),
-                *(observed.get("child_evidence") or {}).values(),
-                *(
-                    unit.get(key)
-                    for unit in observed.get("units", [])
-                    for key in ("generated_working_copy", "handover")
-                ),
+        # Assessment runs do not need the migration directories. Use the owner's evidence verdict.
+        inspection = (
+            (result["status"] != "ok" or result["delegated_exit_code"] != 0)
+            if assessing
+            else result["status"] == "findings"
+            or any(
+                state is None or state in {"missing", "unestablished"} or str(state).startswith("unassessable")
+                for state in (
+                    observed.get("inventory_scope"),
+                    *(observed.get("canonical_subdirs") or {}).values(),
+                    *(observed.get("child_evidence") or {}).values(),
+                    *(
+                        unit.get(key)
+                        for unit in observed.get("units", [])
+                        for key in ("generated_working_copy", "handover")
+                    ),
+                )
             )
         )
         need = (
@@ -1354,7 +1379,8 @@ def _status_human(result: dict) -> None:
             )
             if inspection
             else (
-                "review the HTML assessment and choose scope; this does not establish migration readiness."
+                "review this run in the Migration Cockpit canvas (t2p-run-overview) and choose scope; "
+                "this does not establish migration readiness."
                 if assessing
                 else "this diagnostic establishes no required operator/lifecycle decision."
             )
@@ -1440,6 +1466,17 @@ def refresh(args: argparse.Namespace, result: dict) -> int:
         command.append("--no-save")
     if args.verbose or args.json:
         command.append("--verbose")
+    code = subprocess.run(command, check=False).returncode
+    result["delegated_exit_code"] = code
+    result["status"] = "ok" if code == 0 else "cannot_establish" if code == 3 else "error"
+    return code
+
+
+def screenshot(args: argparse.Namespace, result: dict) -> int:
+    """Delegate to the one-step open, capture and close; its live output is the progress, its exit code the verdict."""
+    result["authority"] = "open_desktop.py --screenshot"
+    pbip, out = (str(path.expanduser().resolve()) for path in (args.path, args.out))
+    command = [sys.executable, "-B", str(ROOT / REFRESH_OWNER), pbip, "--screenshot", out]
     code = subprocess.run(command, check=False).returncode
     result["delegated_exit_code"] = code
     result["status"] = "ok" if code == 0 else "cannot_establish" if code == 3 else "error"
@@ -1627,9 +1664,11 @@ def _delegate(args: argparse.Namespace, result: dict, *, json_mode: bool) -> int
         code = desktop(args, result)
     elif args.command == "check":
         code = check(args, result)
-    elif args.command in {"start", "assess", "refresh"}:
+    elif args.command in {"start", "assess", "refresh", "screenshot"}:
         # Live progress is local, not part of the stdout JSON stream.
         owner = refresh if args.command == "refresh" else start
+        if args.command == "screenshot":
+            owner = screenshot
         if json_mode:
             with _native_to_stderr():
                 code = owner(args, result)
@@ -1649,7 +1688,8 @@ def main(argv: list[str] | None = None, *, installed: bool = False) -> int:
     json_mode = "--json" in argv
     command = (
         argv[0]
-        if argv and argv[0] in {"doctor", "start", "assess", "status", "units", "refresh", "desktop", "check"}
+        if argv
+        and argv[0] in {"doctor", "start", "assess", "status", "units", "refresh", "screenshot", "desktop", "check"}
         else None
     )
     result = envelope(command)
@@ -1698,7 +1738,7 @@ def main(argv: list[str] | None = None, *, installed: bool = False) -> int:
         _units_human(result)
     elif command == "check":
         _check_human(result)
-    elif command in {"refresh", "desktop"} and result["delegated_exit_code"] is not None:
+    elif command in {"refresh", "screenshot", "desktop"} and result["delegated_exit_code"] is not None:
         pass  # the owner CLI already printed its progress and verdict
     elif command == "doctor":
         if installed:

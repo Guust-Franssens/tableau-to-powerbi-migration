@@ -23,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = REPO_ROOT / ".github" / "skills"
@@ -171,7 +172,8 @@ def test_every_skill_that_ships_code_also_ships_the_tests_that_travel_with_it() 
 @pytest.mark.parametrize("skill", SKILL_FILES, ids=lambda p: p.parent.name)
 def test_every_skill_declares_the_frontmatter_that_makes_it_loadable(skill: Path) -> None:
     """`description` is what the model matches on to auto-select a skill, so a skill without one is
-    dead weight that only ever runs when named explicitly."""
+    dead weight that only ever runs when named explicitly. Copilot CLI refuses to load a skill whose
+    description exceeds 1024 characters."""
     text = skill.read_text(encoding="utf-8")
     assert text.startswith("---\n"), f"{skill} has no YAML frontmatter"
     front = text.split("---\n", 2)[1]
@@ -179,6 +181,8 @@ def test_every_skill_declares_the_frontmatter_that_makes_it_loadable(skill: Path
     assert re.search(r"^description:\s*\S", front, re.MULTILINE), f"{skill} frontmatter has no description"
     declared = re.search(r"^name:\s*(\S+)", front, re.MULTILINE).group(1)
     assert declared == skill.parent.name, f"{skill}: name '{declared}' != folder '{skill.parent.name}'"
+    description = yaml.safe_load(front)["description"]
+    assert len(description) <= 1024, f"{skill}: description is {len(description)} chars; Copilot CLI loads at most 1024"
 
 
 @pytest.mark.parametrize("skill", SKILL_FILES, ids=lambda p: p.parent.name)
@@ -649,7 +653,7 @@ def test_host_refresh_contract_is_uia_with_operator_safeguards() -> None:
         ),
         (
             CAPABILITY_WIRING,
-            "| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` is reached through `t2p refresh`. |",
+            "| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` and `--screenshot` are reached through `t2p refresh` and `t2p screenshot`. |",
             "",
             test_host_refresh_contract_is_uia_with_operator_safeguards,
             "wiring lost open_desktop row",

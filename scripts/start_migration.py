@@ -5,11 +5,12 @@ usage:   python -B scripts/start_migration.py --file PATH [--runs-parent PATH]
          python -B scripts/start_migration.py [--project NAME|LUID] [--workbook NAME|LUID]
                                                [--env PATH] [--runs-parent PATH]
                                                [--storage-decision PATH] [--session-id UUID]
-         python -B scripts/start_migration.py --assess-only [--env PATH] [--runs-parent PATH]
+         python -B scripts/start_migration.py --assess-only [--html] [--env PATH] [--runs-parent PATH]
                                                [--session-id UUID]
 
 Live starts capture images. Add --require-numeric-comparison only for an explicit comparison
 request. Local starts list missing visible pages. Conversion never establishes fidelity.
+With --assess-only, exit 0 means assessment only, not migration readiness.
 """
 
 from __future__ import annotations
@@ -67,7 +68,6 @@ FRONT_DOOR_ARTIFACTS = (
     "bundle/pbip/reference.json",
 )
 FRONT_DOOR_HINT = "Fix: use `--runs-parent <short path>` for a new run; never bypass the output guard."
-ASSESSMENT_ARTIFACTS = ("assessment/admin_insights.json", "assessment/assessment-report.html")
 DEFAULT_SITE_NOTE = (
     "NOTE: TABLEAU_SITE is empty, so the Default site of a Tableau Server is used. On Tableau Cloud or any "
     "named site set TABLEAU_SITE in {env_file} to the site contentUrl (the segment after /site/ in the "
@@ -112,8 +112,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-numeric-comparison", action="store_true", help="request comparison; also export CSV on live starts"
     )
     parser.add_argument(
-        "--assess-only", action="store_true", help="assess a site and write offline HTML; do not migrate"
+        "--assess-only", action="store_true", help="assess a site for Migration Cockpit; do not migrate"
     )
+    parser.add_argument("--html", action="store_true", help="also export offline HTML (requires --assess-only)")
     return parser
 
 
@@ -803,8 +804,9 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
         if report is not None and report.is_file():
             print(f"REPORT {report}", flush=True)
         print(f"Admin Insights: {admin_insights} ({admin_insights_reason})", flush=True)
+        print("Open this run in the Migration Cockpit canvas (t2p-run-overview).", flush=True)
         if overall == 0:
-            print("1. Review the report and choose scope; this is not migration readiness.", flush=True)
+            print("1. Review the assessment and choose scope; this is not migration readiness.", flush=True)
             print(
                 "2. `t2p start --project <name>` creates a NEW run, repeats the survey and reads a "
                 "catalogue-only assessment until future bundle support.",
@@ -868,7 +870,9 @@ def main(
     parser = build_parser()
     args = parser.parse_args(argv)
     assessing = args.assess_only
-    stage_total = 4 if assessing else 5
+    if args.html and not assessing:
+        parser.error("--html requires --assess-only")
+    stage_total = (4 if args.html else 3) if assessing else 5
     if assessing and (
         args.project is not None
         or args.workbook is not None
@@ -961,10 +965,15 @@ def main(
         return 0 if code in (0, 1) else 1
     env_path = args.env.expanduser().resolve()
     candidate = work_dirs.runs_root(parent) / "000-front-door-preflight"
+    artifacts = FRONT_DOOR_ARTIFACTS
+    if assessing:
+        artifacts += ("assessment/admin_insights.json",)
+    if args.html:
+        artifacts += ("assessment/assessment-report.html",)
     if harvest.refuse_unignored_output(
         candidate,
         None,
-        artifacts=FRONT_DOOR_ARTIFACTS + ASSESSMENT_ARTIFACTS if assessing else FRONT_DOOR_ARTIFACTS,
+        artifacts=artifacts,
         hint=FRONT_DOOR_HINT,
     ):
         emit({"event": "output_guard", "state": "blocked"})
@@ -999,6 +1008,7 @@ def main(
     }
     if assessing:
         metadata["intent"] = "assessment"
+        metadata["assessment_html"] = args.html
     try:
         run = work_dirs.allocate_run(display, repo_root=parent, extra_manifest=metadata)
     except (OSError, ValueError, RuntimeError) as exc:
@@ -1033,7 +1043,7 @@ def main(
             fidelity,
             code=code,
             assessing=True,
-            report=assessment / "assessment-report.html",
+            report=assessment / "assessment-report.html" if args.html else None,
             reason=reason,
             admin_insights=assessment_observation["admin_insights"],
             admin_insights_reason=assessment_observation["admin_insights_reason"],
@@ -1120,7 +1130,7 @@ def main(
 
             import assessment_report  # pylint: disable=import-outside-toplevel
 
-            state = assessment_report.evidence_state(assessment)
+            state = assessment_report.evidence_state(assessment, html_requested=False)
             assessment_observation.update(
                 admin_insights=state["admin_insights"],
                 admin_insights_reason=state["admin_insights_reason"],
@@ -1154,46 +1164,52 @@ def main(
                 ]
                 result = run_child("admin_insights", 3, collector_command, child_env, collector_path)
                 collector_code = result.code if result.code is not None else 1
-                finish(
-                    result,
-                    3,
-                    "OK" if collector_code == 0 else "CANNOT_ESTABLISH" if collector_code == 3 else "FAILED",
-                )
+                state = assessment_report.evidence_state(assessment, html_requested=False)
+                if collector_code not in {0, 3}:
+                    finish(result, 3, "FAILED")
+                elif collector_code == 3 or state["admin_insights"] not in {"available", "unavailable"}:
+                    finish(result, 3, "CANNOT_ESTABLISH")
+                else:
+                    finish(result, 3, "OK")
 
-            report_path = assessment / "assessment-report.html"
-            report_command = [
-                *common_python,
-                str(REPO_ROOT / "scripts" / "assessment_report.py"),
-                "--run",
-                str(assessment),
-            ]
-            result = run_child("report", 4, report_command, child_env, report_path)
-            if result.code != 0:
-                finish(result, 4, "FAILED")
-                return finalize_assessment(1, "report_publication_failed")
+            if args.html:
+                report_path = assessment / "assessment-report.html"
+                report_command = [
+                    *common_python,
+                    str(REPO_ROOT / "scripts" / "assessment_report.py"),
+                    "--run",
+                    str(assessment),
+                ]
+                result = run_child("report", 4, report_command, child_env, report_path)
+                if result.code != 0:
+                    finish(result, 4, "FAILED")
+                    return finalize_assessment(1, "report_publication_failed")
             try:
-                published_state = assessment_report.evidence_state(assessment)
+                final_state = assessment_report.evidence_state(assessment) if args.html else state
                 assessment_observation.update(
-                    admin_insights=published_state["admin_insights"],
-                    admin_insights_reason=published_state["admin_insights_reason"],
+                    admin_insights=final_state["admin_insights"],
+                    admin_insights_reason=final_state["admin_insights_reason"],
                 )
-                if published_state["report"] != "current":
-                    finish(result, 4, "CANNOT_ESTABLISH", "report_not_current")
-                    return finalize_assessment(3, "report_not_current")
-                finish(result, 4, "OK")
+                if args.html:
+                    if final_state["report"] != "current":
+                        finish(result, 4, "CANNOT_ESTABLISH", "report_not_current")
+                        return finalize_assessment(3, "report_not_current")
+                    finish(result, 4, "OK")
             except (BrokenPipeError, OSError, RuntimeError):
                 return 1
-            if degraded_primary:
+            if final_state["assessment"] not in {"established", "degraded_primary"}:
+                return finalize_assessment(1, final_state["assessment_reason"])
+            if degraded_primary or final_state["assessment"] == "degraded_primary":
                 return finalize_assessment(3, "degraded_primary")
             if collector_code == 3:
-                if published_state["admin_insights"] != "cannot_establish":
+                if final_state["admin_insights"] != "cannot_establish":
                     return finalize_assessment(3, "admin_insights_unrecognized")
-                return finalize_assessment(3, published_state["admin_insights_reason"])
+                return finalize_assessment(3, final_state["admin_insights_reason"])
             if collector_code != 0:
                 return finalize_assessment(1, "collector_no_result")
-            if published_state["admin_insights"] not in {"available", "unavailable"}:
+            if final_state["admin_insights"] not in {"available", "unavailable"}:
                 return finalize_assessment(1, "collector_no_result")
-            if incomplete_lineage:
+            if incomplete_lineage or final_state["assessment_reason"] == "lineage_incomplete":
                 return finalize_assessment(3, "lineage_incomplete")
             return finalize_assessment(0, "none")
 

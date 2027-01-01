@@ -20,8 +20,9 @@ How it works
   Other blocking dialogs stop with DIALOG_NEEDS_HUMAN and automatic Copy details when available.
 - Progress: `REFRESH_STATUS` lines stream on field changes and about every 10 seconds while waiting, read
   from a separate ADOMD connection that stays readable while Desktop's refresh popup is up. Progress
-  never decides the result. `REFRESH_SUMMARY` precedes the data verdict; on a refusal it follows the
-  refusal line.
+  never decides the result. A dialog held open with no engine `Process` job for 2 minutes while
+  refreshing adds one `REFRESH_ATTENTION` line for a human; the refresh keeps waiting. `REFRESH_SUMMARY`
+  precedes the data verdict; on a refusal it follows the refusal line.
 - `--save-only` (after an MCP Calculate of MCP-made DAX edits): the canaries on what is loaded now,
   then Desktop's guarded Save, then the model check against the freshly written TMDL. Zero-row
   canaries or a binding refusal stop before Save. It never refreshes and earns `REFRESH: SAVE_OK`,
@@ -198,6 +199,9 @@ PERSIST_LOCK_TIMEOUT_SECONDS = 120.0
 REFRESH_ABSOLUTE_TIMEOUT_SECONDS = 3600.0
 REFRESH_CREDENTIAL_POLL_SECONDS = POLL_INTERVAL_SECONDS
 REFRESH_HEARTBEAT_SECONDS = 10.0
+# Desktop's own refresh popup is modal for most of a healthy load, so an open dialog alone is no reason
+# to involve a human. One that stays open this long with no engine `Process` job is announced, never acted on.
+DIALOG_ATTENTION_SECONDS = 120.0
 # After a UI Refresh completes or a UI Save returns, Desktop's own popup can linger briefly. The UI
 # route waits at most this long (inside the operation deadline) for READY before judging what is left.
 UI_SETTLE_SECONDS = 60.0
@@ -429,18 +433,9 @@ def _ui_bridge_command() -> list[str]:
     return [str(Path(launcher).resolve())]
 
 
-def _ui_bridge_status(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
-    command: list[str], pid: int | None, deadline: float
-) -> dict:
-    """One contained status RPC under the caller's deadline: exact PID, or (pid None) every instance at once."""
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError
-    # Without --pid the bridge waits the whole --wait-seconds when nothing is open, so a listing never waits.
-    target = ["--wait-seconds", "0"] if pid is None else ["--pid", str(pid), "--wait-seconds", str(remaining)]
-    arguments = [*command, "status", *target]
-    environment = None
-    if os.name == "nt" and Path(command[0]).suffix.lower() in {".cmd", ".bat"}:
+def _launcher_arguments(arguments: list[str]) -> tuple[str | list[str], dict[str, str] | None]:
+    """Pass literal CLI arguments through a Windows batch launcher or directly to the executable."""
+    if os.name == "nt" and Path(arguments[0]).suffix.lower() in {".cmd", ".bat"}:
         if any(any(character in argument for character in '"\r\n\x00') for argument in arguments):
             raise DesktopActionError("invalid batch launcher argument")
         # Expand values once, inside quotes, with delayed expansion disabled. Passing the values
@@ -450,9 +445,23 @@ def _ui_bridge_status(  # pylint: disable=too-many-statements,too-many-locals,to
         environment.update(zip(names, arguments))
         batch = '"' + " ".join(f'"%{name}%"' for name in names) + '"'
         # cmd.exe does not implement the backslash-quote escaping used for argv lists.
-        arguments = (
+        command = (
             subprocess.list2cmdline([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/v:off", "/s", "/c"]) + " " + batch
         )
+        return command, environment
+    return arguments, None
+
+
+def _ui_bridge_status(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
+    command: list[str], pid: int | None, deadline: float
+) -> dict:
+    """One contained status RPC under the caller's deadline: exact PID, or (pid None) every instance at once."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    # Without --pid the bridge waits the whole --wait-seconds when nothing is open, so a listing never waits.
+    target = ["--wait-seconds", "0"] if pid is None else ["--pid", str(pid), "--wait-seconds", str(remaining)]
+    arguments, environment = _launcher_arguments([*command, "status", *target])
     job = _BridgeStatusJob() if os.name == "nt" else None
     child = None
     pipe_settled = False
@@ -1183,6 +1192,8 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
     """Always-on `REFRESH_STATUS` lines for every phase; progress never decides anything.
 
     A failed read prints `?` and reconnects on the next poll, so no value is ever carried forward.
+    While refreshing, consecutive reads of a dialog with `process_jobs=0` for DIALOG_ATTENTION_SECONDS
+    add one `REFRESH_ATTENTION` line; any other read restarts that count.
     """
 
     def __init__(self, context: UIRefreshContext, phase: str = "invoke") -> None:
@@ -1193,6 +1204,8 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
         self._connection = None
         self._printed: tuple[str, str, str] | None = None
         self._due = 0.0
+        self._quiet_since: float | None = None
+        self._announced = False
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = False
@@ -1268,15 +1281,29 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
         jobs, dialog = self._jobs(), _dialog_field(self._context)
         with self._lock:
             now = _progress_clock()
-            shown = (self._phase, jobs, dialog)
-            if self._muted or (shown == self._printed and now < self._due):
+            if self._muted:
                 return
-            print(
-                f"REFRESH_STATUS elapsed={now - self._started:.0f}s phase={shown[0]} "
-                f"process_jobs={jobs} dialog={dialog}",
-                flush=True,
-            )
-            self._printed, self._due = shown, now + REFRESH_HEARTBEAT_SECONDS
+            quiet = self._phase == "refreshing" and jobs == "0" and dialog not in ("none", "?")
+            if not quiet:
+                self._quiet_since = None
+            elif self._quiet_since is None:
+                self._quiet_since, self._announced = now, False
+            shown = (self._phase, jobs, dialog)
+            if shown != self._printed or now >= self._due:
+                print(
+                    f"REFRESH_STATUS elapsed={now - self._started:.0f}s phase={shown[0]} "
+                    f"process_jobs={jobs} dialog={dialog}",
+                    flush=True,
+                )
+                self._printed, self._due = shown, now + REFRESH_HEARTBEAT_SECONDS
+            if quiet and not self._announced and now - self._quiet_since >= DIALOG_ATTENTION_SECONDS:
+                print(
+                    f"REFRESH_ATTENTION elapsed={now - self._started:.0f}s dialog={dialog} "
+                    f"open={now - self._quiet_since:.0f}s process_jobs=0: ask a human to check Desktop; "
+                    "the refresh keeps waiting",
+                    flush=True,
+                )
+                self._announced = True
 
 
 def _ui_stop(exc: Exception, stage: str | None, other: str, code: int) -> int:

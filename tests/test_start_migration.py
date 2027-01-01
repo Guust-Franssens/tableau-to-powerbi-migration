@@ -347,7 +347,7 @@ class _Pipeline:
         harvest_outcome: str = "theirs_only",
         primary_degradation: bool = False,
         missing_survey_luid: bool = False,
-        collector_outcome: str = "unavailable",
+        collector_outcome: str | None = "unavailable",
         empty_project_luid: bool = False,
         env_values: dict[str, str] | None = None,
         inconsistent_assessment: bool = False,
@@ -487,6 +487,8 @@ class _Pipeline:
                 (output / "assessment.json").write_text(json.dumps(document), encoding="utf-8")
         elif name == "admin_insights_collector.py" and self.exit_codes.get(name, 0) in {0, 3}:
             outcome = self.collector_outcome
+            if outcome is None:
+                return
             reason = {"unavailable": "datasource_not_found", "cannot_establish": "transport_failure"}.get(outcome)
             result = {
                 "schema": "admin-insights-aggregate/1",
@@ -523,10 +525,73 @@ def _assessment_run(pipeline: _Pipeline) -> Path:
     return next(path for path in (pipeline.root / "_runs").iterdir() if not path.name.startswith("."))
 
 
-def test_assess_only_runs_four_children_and_publishes_current_html(monkeypatch, tmp_path, capsys):
+def test_assess_only_defaults_to_workspace_without_html(monkeypatch, tmp_path, capsys):
+    """The normal run validates the collector but does not try to export or advertise HTML."""
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys, collector_outcome="available")
 
     assert frontdoor.main(["--assess-only"]) == 0
+
+    run = _assessment_run(pipeline)
+    manifest = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    assert manifest["intent"] == "assessment" and manifest["assessment_html"] is False
+    assert [_script_name(command) for command in pipeline.commands] == [
+        "run_engine_survey.py",
+        "assess_estate.py",
+        "admin_insights_collector.py",
+    ]
+    assert not (run / "assessment" / "assessment-report.html").exists()
+    guarded = pipeline.guard_calls[0][2]["artifacts"]
+    assert "assessment/admin_insights.json" in guarded and "assessment/assessment-report.html" not in guarded
+    out, _err = _captured(capsys, pipeline)
+    assert "[3/3] admin_insights - OK" in out and "Admin Insights: available" in out
+    assert "Migration Cockpit canvas (t2p-run-overview)" in out and "REPORT " not in out
+
+
+def test_html_requires_assess_only_before_allocation(monkeypatch, tmp_path, capsys):
+    """An export request cannot silently launch a migration."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
+    with pytest.raises(SystemExit) as exc:
+        frontdoor.main(["--html"])
+    assert exc.value.code == 2
+    assert "--html requires --assess-only" in capsys.readouterr().err
+    assert not pipeline.guard_calls and not pipeline.commands
+
+
+@pytest.mark.parametrize("collector_exit, outcome", [(3, "cannot_establish"), (1, "available"), (0, "invalid")])
+def test_assess_only_without_html_still_requires_collector_evidence(
+    monkeypatch, tmp_path, capsys, collector_exit, outcome
+):
+    """Neither uncertain, missing nor invalid evidence permits a successful assessment."""
+    pipeline = _Pipeline(
+        monkeypatch,
+        tmp_path,
+        capsys,
+        collector_outcome=outcome,
+        exit_codes={"admin_insights_collector.py": collector_exit},
+    )
+    assert frontdoor.main(["--assess-only"]) == (3 if collector_exit == 3 else 1)
+    assert _script_name(pipeline.commands[-1]) == "admin_insights_collector.py"
+    out, _err = _captured(capsys, pipeline)
+    assert "ASSESSMENT COMPLETE" not in out
+    if collector_exit == 3:
+        assert "ASSESSMENT INCOMPLETE (transport_failure)" in out
+
+
+@pytest.mark.parametrize("publisher_exit, expected", [(1, 1), (0, 3)])
+def test_requested_html_requires_success_and_current_report(monkeypatch, tmp_path, capsys, publisher_exit, expected):
+    """A failed exporter or a zero exit without output never earns success."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
+    monkeypatch.setattr(assessment_report, "main", lambda _argv: publisher_exit)
+    assert frontdoor.main(["--assess-only", "--html"]) == expected
+    out, _err = _captured(capsys, pipeline)
+    assert ("report_publication_failed" if publisher_exit else "report_not_current") in out
+
+
+def test_assess_only_runs_four_children_and_publishes_current_html(monkeypatch, tmp_path, capsys):
+    """Explicit HTML export adds the renderer after evidence collection."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys, collector_outcome="available")
+
+    assert frontdoor.main(["--assess-only", "--html"]) == 0
 
     run = _assessment_run(pipeline)
     assert [Path(command[3]).name for command in pipeline.commands] == [
@@ -538,13 +603,15 @@ def test_assess_only_runs_four_children_and_publishes_current_html(monkeypatch, 
     assert not any(
         "harvest_estate_assets.py" in command or "capture_tableau_oracle.py" in command for command in pipeline.commands
     )
-    assert json.loads((run / "run.json").read_text(encoding="utf-8"))["intent"] == "assessment"
+    manifest = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    assert manifest["intent"] == "assessment" and manifest["assessment_html"] is True
     assert (run / "assessment" / "assessment-report.html").is_file()
     status, code = run_status.build_status(run)
     assert code == 0
     assert status["assessment"]["assessment"] == "established"
     assert status["assessment"]["admin_insights"] == "available"
     out, _err = _captured(capsys, pipeline)
+    assert "[4/4] report - OK" in out and f"REPORT {run / 'assessment' / 'assessment-report.html'}" in out
     assert "ASSESSMENT COMPLETE (not migration readiness)" in out
     assert "t2p start --project <name>" in out
     assert "NEXT STEPS" in out
@@ -554,7 +621,7 @@ def test_assess_only_runs_four_children_and_publishes_current_html(monkeypatch, 
 
 def test_assess_only_guard_is_extended_without_changing_start_guard(monkeypatch, tmp_path, capsys):
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
-    assert frontdoor.main(["--assess-only"]) == 0
+    assert frontdoor.main(["--assess-only", "--html"]) == 0
     assessment_artifacts = pipeline.guard_calls[0][2]["artifacts"]
     assert assessment_artifacts[-2:] == (
         "assessment/admin_insights.json",
@@ -565,6 +632,7 @@ def test_assess_only_guard_is_extended_without_changing_start_guard(monkeypatch,
     start_root.mkdir()
     start = _Pipeline(monkeypatch, start_root, capsys)
     assert frontdoor.main([]) == 0
+    assert "assessment_html" not in json.loads((_assessment_run(start) / "run.json").read_text(encoding="utf-8"))
     start_artifacts = start.guard_calls[0][2]["artifacts"]
     assert "assessment/admin_insights.json" not in start_artifacts
     assert "assessment/assessment-report.html" not in start_artifacts
@@ -600,7 +668,7 @@ def test_assess_only_collector_outcomes_share_report_and_status(
         monkeypatch, tmp_path, capsys, collector_outcome=outcome, exit_codes={"admin_insights_collector.py": exit_code}
     )
 
-    assert frontdoor.main(["--assess-only"]) == exit_code
+    assert frontdoor.main(["--assess-only", "--html"]) == exit_code
 
     run = _assessment_run(pipeline)
     status, status_code = run_status.build_status(run)
@@ -617,7 +685,7 @@ def test_assess_only_collector_outcomes_share_report_and_status(
 def test_assess_only_collector_crash_renders_not_collected_and_status_missing(monkeypatch, tmp_path, capsys):
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys, exit_codes={"admin_insights_collector.py": 1})
 
-    assert frontdoor.main(["--assess-only"]) == 1
+    assert frontdoor.main(["--assess-only", "--html"]) == 1
 
     run = _assessment_run(pipeline)
     report = (run / "assessment" / "assessment-report.html").read_text(encoding="utf-8")
@@ -637,7 +705,7 @@ def test_assess_only_primary_degradation_skips_collector_and_renders_incomplete(
         exit_codes={"assess_estate.py": 3},
     )
 
-    assert frontdoor.main(["--assess-only"]) == 3
+    assert frontdoor.main(["--assess-only", "--html"]) == 3
 
     run = _assessment_run(pipeline)
     assert [Path(command[3]).name for command in pipeline.commands] == [
@@ -703,7 +771,7 @@ def test_assess_only_inconsistent_assessment_evidence_stops_before_collector_and
 
 def test_assess_only_allows_empty_project_luid_and_start_still_rejects_it(monkeypatch, tmp_path, capsys):
     assessment = _Pipeline(monkeypatch, tmp_path, capsys, empty_project_luid=True)
-    assert frontdoor.main(["--assess-only"]) == 0
+    assert frontdoor.main(["--assess-only", "--html"]) == 0
     assert (_assessment_run(assessment) / "assessment" / "assessment-report.html").is_file()
 
     migration_root = tmp_path / "migration"
@@ -774,7 +842,7 @@ def test_assess_only_stage_four_parent_reporting_failure_keeps_current_status(mo
 
     monkeypatch.setattr(frontdoor, "_finish_stage", fail_report_output)
 
-    assert frontdoor.main(["--assess-only"]) == 1
+    assert frontdoor.main(["--assess-only", "--html"]) == 1
 
     run = _assessment_run(pipeline)
     assert (run / "assessment" / "assessment-report.html").is_file()

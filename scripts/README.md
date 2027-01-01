@@ -55,14 +55,20 @@ Live starts use `--images-only --reference-best`. Only for explicit numeric comp
 Neither start packages or deploys. The [dispatcher](../AGENTS.md) carries the paths and unit ID
 to `@tableau-migrator`; packaging generates the brief.
 
-The explicit assessment-only pre-step is `t2p assess [--env PATH] [--runs-parent PATH] [--session-id UUID]`
-or, for experts, `python -B scripts\start_migration.py --assess-only`. It allocates one site-wide
-assessment run, surveys and assesses the site, attempts Admin Insights aggregates, and writes one
-offline HTML report. It stops before harvest, reference capture, packaging or conversion; it is not
+The explicit assessment-only pre-step is `t2p assess [--html] [--env PATH] [--runs-parent PATH] [--session-id UUID]`
+or, for experts, `python -B scripts\start_migration.py --assess-only [--html]`. It allocates one site-wide
+assessment run, surveys and assesses the site, and attempts Admin Insights aggregates. Open the printed
+run folder in the **Migration Cockpit** canvas (`t2p-run-overview`) to review the evidence.
+It stops before harvest, reference capture, packaging or conversion; it is not
 migration readiness. `t2p start --project <name>` creates a new run and repeats the survey with a catalogue-only assessment.
 
+Add `--html` to also write `assessment\assessment-report.html` for offline use. New assessment runs
+record `assessment_html` in `run.json`. When false (default), the report stage and status show
+`not_requested`; the survey, assessment and Admin Insights checks still apply. When true, or when
+the field is absent in older assessment runs, status requires a current report.
+
 If survey exit 1 is due only to ambiguous published datasource names, `t2p assess` still writes
-the inventory report, marks lineage incomplete and exits 3. Do not use it for migration order.
+the inventory, marks lineage incomplete and exits 3. Do not use it for migration order.
 Failed reads, missing sources and inconsistent survey evidence still block assessment. `t2p start --project`
 continues to stop on any nonzero survey exit.
 
@@ -91,7 +97,7 @@ Do not ask the human to generate the note.
 | `parse_tableau.py` | The deterministic parser: `.twb`/`.twbx`/`.tds`/`.tdsx` → `migration-spec.json`, validated against `docs/migration-spec.schema.json`. The contract every downstream agent reads. It flags prompt-injection-shaped untrusted workbook text in `limitations_encountered`; content is disclosed, never silently rewritten. | Once per workbook, before any agent work |
 | `prompt_injection.py` | Scans untrusted Tableau-derived contract text for high-precision prompt-injection shapes and returns high-severity disclosure limitations. Detection is deliberately not sanitisation, preserving customer source evidence. | Called by `parse_tableau.py` |
 | `admin_insights_collector.py` | Internal assessment-only child that requests one aggregate for the uniquely identified top-level Admin Insights `TS Events` datasource. It persists only allowlisted aggregate fields; the VDS endpoints and shapes remain assumed and are not live-qualified. | `start_migration.py --assess-only` |
-| `assessment_report.py` | Internal assessment-only reader/renderer: validates the producer's fixed survey, JSON and read-only SQLite evidence, then atomically writes a deterministic, self-contained offline HTML report. It does not call Tableau or certify migration readiness. | `start_migration.py --assess-only`, `run_status.py` |
+| `assessment_report.py` | Internal assessment-only reader/renderer: validates the producer's fixed survey, JSON and read-only SQLite evidence. With `--html` the front door also invokes it to atomically write a deterministic, self-contained offline report. It does not call Tableau or certify migration readiness. | `start_migration.py --assess-only`, `run_status.py` |
 | `build_migration_feedback.py` | Offline, hash-pinned private evidence builder for the repo-local `migration-feedback` skill. Validates recorded identity, canonical fresh-output receipts and controls; emits a strict public-safe `issue-payload.json`, never publishes or reruns anything. No default output outside a selected run. [Input/output contract](#migration-feedback-phase-1). | Internal implementation helper for the feedback skill, not a second diagnostics exporter |
 | `preflight_source_credentials.py` | Read-only classification of live/local/review sources with no network in `--spec` mode. Classification is not connectivity proof; follow `live-source-reachability` for static checks and `t2p refresh <pbip> --canaries` on the shipped artifact. The separate `--model` service datasource/refresh check remains available and needs Fabric authentication. | `parse_tableau.py`, at parse time |
 | `tableau_inventory.py` | Shared bounded REST page walk and numeric pagination checks. Assessment reports partial rows with an error; capture requires complete listings; provenance retains its own first-page evidence and strict size checks. | `assess_estate.py`, `capture_tableau_oracle.py`, `stamp_tableau_provenance.py` |
@@ -187,9 +193,9 @@ writes **one** private `<run>/deliverables/<unit>/comparison.html` outside the p
 It contains report data. Respect screenshot-retention restrictions. Never commit, upload or serve it.
 This is a convenience, not a gate, approval or substitute for the final check.
 
-**Draft (validator):** use the existing successful, with-data `powerbi-report-author preview`
-`--host desktop --screenshot <dir> --all-pages` pass for this exact report. Save the CLI's intact
-JSON stdout as UTF-8 (no BOM) `preview.json` beside its PNGs in the private validation directory.
+**Draft (validator):** use the existing successful, with-data `t2p screenshot <pbip> --out <dir>`
+pass for this exact report; it writes the preview CLI's intact JSON stdout as `preview.json` beside its
+PNGs in the private validation directory.
 After reviewing the screenshots, before cleanup, use a private `review.json` there with
 the review's `pages` and `findings` (same fields as the judgement below). For example:
 
@@ -1141,6 +1147,10 @@ Select the actual existing local run; there is no latest-run search or allocatio
 of the read-only entrypoint**, not an optional optimization: without Python's startup flag, imports
 may create `.pyc` files outside the selected run before script-level controls can take effect.
 
+The [Migration Cockpit](../.github/extensions/t2p-run-overview/README.md) adds `--workspace` to
+`--json` for private planning fields or recorded review summaries on associated packages. Keep
+this output local. A stored review is not a fresh sign-off, even when artifact bytes still match.
+
 The reader rejects UNC/device/network spellings lexically before filesystem access, checks local
 ancestors and entries without following reparse points (including Windows junctions), and never
 reads below a rejected boundary. It reuses `work_dirs.check_run_location` and
@@ -1288,7 +1298,7 @@ personas already use. Deleting them would make every persona *longer* — see
 |---|---|
 | `refresh_pbip_model.py` | `.github/skills/pbip-model-refresh/`: Desktop UI refresh plus guarded Save to `.pbi/cache.abf` |
 | `probe_desktop_query.py` | `.github/skills/pbip-model-refresh/` — one-row DAX probe against Desktop's local AS |
-| `open_desktop.py` | `.github/skills/pbip-model-refresh/`: open a `.pbip` in the installed Desktop and print its PID; `--refresh` also refreshes, Saves and closes it (`t2p refresh`); `--observe PID|PATH` takes one read-only look at a running Desktop (`t2p desktop observe`); `--collect PID|PATH` copies its open dialog's details (`t2p desktop collect`); a PATH is the `.pbip`, or its folder, that Desktop has open |
+| `open_desktop.py` | `.github/skills/pbip-model-refresh/`: open a `.pbip` in the installed Desktop and print its PID; `--refresh` also refreshes, Saves and closes it (`t2p refresh`); `--screenshot DIR` captures every page and closes it (`t2p screenshot`); `--observe PID|PATH` takes one read-only look at a running Desktop (`t2p desktop observe`); `--collect PID|PATH` copies its open dialog's details (`t2p desktop collect`); a PATH is the `.pbip`, or its folder, that Desktop has open |
 | `set_ai_instructions.py` | `.github/skills/powerbi-ai-readiness/` — stamp `CustomInstructions`, force `qnaEnabled` |
 | `check_ai_readiness.py` | `.github/skills/powerbi-ai-readiness/` — audit description coverage + enumerated domains |
 
@@ -1396,6 +1406,7 @@ t2p start --file <one.twb|one.twbx> [--require-numeric-comparison] [--runs-paren
 t2p status --run <absolute-local-run> [--json]
 t2p units {list | show <id> | find [--name <text>] [--luid <luid>]} [--runs-parent <path>] [--json]
 t2p refresh <pbip-or-folder> [--canaries <table> ...] [--no-save] [--verbose] [--json]
+t2p screenshot <pbip-or-folder> --out <private-dir> [--json]
 t2p check <explicit-package-path> [--scope model] [--json]
 t2p desktop observe {--pid <pid> [--process-start <token>] | <pbip-or-folder>} [--json]
 t2p desktop collect {--pid <pid> --process-start <token> | <pbip-or-folder>} --out <private-file>
@@ -1551,6 +1562,25 @@ refuses a dirty one. `--no-save` discards the data on close. JSON adds `authorit
 with the child's output on stderr. No run is allocated and no path gate applies. The
 [refresh skill](../.github/skills/pbip-model-refresh/SKILL.md#one-step-open-refresh-save-close-863) owns
 the procedure.
+
+`screenshot` (Refs #969) renders ONE `.pbip`, or a folder holding exactly one, in one step. `--out`
+must name a new or empty private folder. A nonempty folder is refused before launch (exit 2); never
+clear prior evidence to retry. For validation, reuse the workflow's temporary folder but give each
+capture or retry its own empty subfolder. Finish review and any comparison before cleaning up only
+the verified temporary folder, never retained output.
+
+It runs `open_desktop.py --screenshot`: open the model in a NEW Desktop (refused when any running
+Desktop has or may have it open, or the listing fails), wait 20 seconds after bridge readiness (readiness is not paint:
+without the wait a live run captured the first page blank), recheck that the same process is the only
+Desktop holding the file, run
+`powerbi-report-author preview <pbip> --host desktop --screenshot <out> --all-pages` against it, write
+that command's JSON to `<out>/preview.json` beside the PNGs, then close that PID as `refresh` does, also
+after Ctrl+C. Only a held modal requires a human, regardless of the result. Nothing is saved, and that
+Desktop's unsaved-changes flag or banners are ignored. Exit 0 every page captured (not proof every page
+painted: look at each PNG), 1 capture failed or partial, 2 refused, not ready, not finished or not
+closed, 3 a dialog left open for a human. Desktop startup and the wait are paid
+on every call. After model edits Desktop opens without data until the model is refreshed; a render
+without data is not evidence.
 
 Launch, refresh and save-only failures automatically collect Desktop's Copy details text when a
 supported dialog is open. The shared collector prints the full details on stderr, prefixed

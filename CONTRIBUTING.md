@@ -5,6 +5,18 @@ Microsoft Fabric Power BI using GitHub Copilot CLI custom agents plus a determin
 Contributions that make migrations more faithful, more honest about their limitations, or easier to
 reproduce are very welcome.
 
+## Platform scope
+
+Keep orchestration in GitHub Copilot and build the interactive experience in
+[Migration Cockpit](.github/extensions/t2p-run-overview/README.md). Reuse the same CLI
+commands and evidence readers rather than adding another orchestration layer.
+Ports to other agent frameworks belong in independently maintained forks.
+
+Describe assessment requests in terms of the decision someone needs to make.
+For example, an advisor needs to identify which workbooks share a data source before
+choosing a pilot. That capability belongs in the Cockpit; it doesn't need a second
+implementation in the standalone HTML export.
+
 Please read [`SECURITY.md`](SECURITY.md) first — the single most important rule is **never commit
 customer data** (source workbooks, extracted data, or reference screenshots are all git-ignored for
 this reason).

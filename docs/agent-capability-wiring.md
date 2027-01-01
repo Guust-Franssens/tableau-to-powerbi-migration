@@ -89,7 +89,7 @@ appear only where the tier is not obvious. `scripts/README.md` remains the advan
 | `scripts/make_showcase.py` | `advanced` | |
 | `scripts/make_visual_review.py` | `advanced` | Optional private visual handoff, never a gate. |
 | `scripts/migration_cost_report.py` | `advanced` | |
-| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` is reached through `t2p refresh`. |
+| `scripts/open_desktop.py` | `advanced` | Skill shim; `--refresh` and `--screenshot` are reached through `t2p refresh` and `t2p screenshot`. |
 | `scripts/parse_tableau.py` | `advanced` | |
 | `scripts/preflight_source_credentials.py` | `advanced` | |
 | `scripts/probe_desktop_query.py` | `advanced` | Skill shim. |
@@ -117,7 +117,7 @@ appear only where the tier is not obvious. `scripts/README.md` remains the advan
 | `scripts/verify_bindings.py` | `advanced` | |
 | `scripts/work_dirs.py` | `advanced` | |
 | `scripts/admin_insights_collector.py` | `internal` | Invoked only as the third child of the assessment-only front door. |
-| `scripts/assessment_report.py` | `internal` | Invoked only as the fourth child of the assessment-only front door. |
+| `scripts/assessment_report.py` | `internal` | Shared assessment evidence reader. The assessment-only front door launches it as a fourth child only for `--html` export. |
 | `scripts/bundle_corpus.py` | `internal` | |
 | `scripts/connection_target.py` | `internal` | |
 | `scripts/copilot_home.py` | `internal` | Shared path-only library for toolkit consumers. |

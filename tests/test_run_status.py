@@ -259,6 +259,27 @@ def test_assessable_mixed_inventory_and_real_cli_are_read_only(tmp_path: Path) -
     assert payload["next_action"]["affected_units"] == ["Book", "PbipOnly", "Recovered", "SharedData"]
 
 
+def test_workspace_only_reads_reviews_for_uniquely_associated_packages(tmp_path: Path, monkeypatch) -> None:
+    import iteration_receipt  # pylint: disable=import-outside-toplevel
+
+    run = _run(tmp_path)
+    _report(run)
+    _package(run / "packages" / "Book")
+    _package(run / "packages" / "Recovered", "Recovered")
+    seen = []
+
+    def review(package: Path) -> dict:
+        seen.append(package)
+        return {"state": "pending"}
+
+    monkeypatch.setattr(iteration_receipt, "recorded_review", review)
+    assert "reviews" not in rs.build_status(run)[0]
+    result, _ = rs.build_status(run, workspace=True)
+    assert seen == [run / "packages" / "Book"]
+    assert result["reviews"] == {"packages/Book": {"state": "pending"}}
+    assert result["units"][0]["current_certification"] == "NOT_CHECKED"
+
+
 def test_assessment_intent_reports_not_requested_and_unavailable_disclosure(tmp_path: Path) -> None:
     run = _assessment_run(tmp_path, outcome="unavailable")
 
@@ -308,6 +329,614 @@ def test_assessment_cannot_establish_missing_collector_and_degradation_findings(
     assert [row["reason"] for row in status["findings"]] == ["assessment_degraded_primary"]
 
 
+@pytest.mark.parametrize("requested,expected", [(False, 0), (True, 1), ("false", 1)])
+def test_assessment_export_is_optional_only_when_explicitly_disabled(tmp_path: Path, requested, expected) -> None:
+    run = _assessment_run(tmp_path)
+    manifest = run / "run.json"
+    _write_json(manifest, {**json.loads(manifest.read_text(encoding="utf-8")), "assessment_html": requested})
+    (run / "assessment" / "assessment-report.html").unlink()
+    before = _hash_tree(run)
+    status, code = rs.build_status(run, workspace=True)
+    assert code == expected
+    assert status["assessment"]["report"] == ("missing" if expected else "not_requested")
+    assert status["planning"]["workbooks"][0]["luid"] == "workbook-1"
+    assert status["planning"]["sparse"] and status["planning"]["events"] is None
+    assert "planning" not in rs.build_status(run)[0]
+    assert _hash_tree(run) == before
+    (run / "assessment" / "estate.db").unlink()
+    status, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in status
+
+
+@pytest.mark.parametrize(
+    "filename,mutation",
+    [
+        ("assessment.json", {"iam_hard_cases": [None]}),
+        ("admin_insights.json", {"outcome": []}),
+        ("admin_insights.json", {"reason": {}}),
+    ],
+)
+def test_workspace_refuses_invalid_planning_data(tmp_path: Path, filename: str, mutation: dict) -> None:
+    run = _assessment_run(tmp_path)
+    path = run / "assessment" / filename
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), **mutation})
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
+
+
+def _record_scope(run: Path, scope: object, **metadata: Any) -> None:
+    path = run / "run.json"
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "scope": scope, **metadata})
+
+
+def test_workspace_site_context_is_private_and_scoped_to_the_admitted_run(tmp_path: Path) -> None:
+    run = _assessment_run(tmp_path)
+    _record_scope(
+        run,
+        {"kind": "site", "site": "Team-01", "server": "https://BI.example:443/", "display": "Team-01"},
+        assessment_scope="site",
+        front_door={"env": "private.env"},
+        attribution={"driver": "operator", "user": "private-user"},
+    )
+    before = _hash_tree(run)
+    result = _invoke(run, "--json", "--workspace")
+    assert result.returncode == 0, result.stderr
+    context = json.loads(result.stdout)["site_context"]
+    key = context["site_key"]
+    assert isinstance(key, str) and key
+    assert context == {"site": "Team-01", "site_key": key, "assessment_scope": "site"}
+    assert not any(value in result.stdout.lower() for value in ("bi.example", "private.env", "private-user"))
+    for args in ((), ("--json",)):
+        ordinary = _invoke(run, *args)
+        assert ordinary.returncode == 0
+        assert not any(value in ordinary.stdout for value in ('"site_context":', "Team-01", key, '"project_tree":'))
+    assert _hash_tree(run) == before
+    moved = run.rename(run.with_name("002-other"))
+    status, code = rs.build_status(moved, workspace=True)
+    assert code == 1 and "site_context" not in status
+
+
+def test_workspace_catalogue_uses_origin_and_exact_site_not_selection_or_display(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+    _report(run)
+
+    def context(server: str, site: str) -> dict:
+        _record_scope(
+            run,
+            {
+                "kind": "workbook",
+                "site": site,
+                "server": server,
+                "display": "Book",
+                "selection": {"project": None, "workbook": "Book"},
+            },
+            assessment_scope="catalogue",
+        )
+        result, code = rs.build_status(run, workspace=True)
+        assert code == 0 and "planning" not in result
+        return result["site_context"]
+
+    origin = "https://bi.example"
+    expected = context(origin, "Team")
+    assert expected["site"] == "Team" and expected["assessment_scope"] == "catalogue"
+    assert expected == context("HTTPS://BI.EXAMPLE:443/", "Team")
+    assessment = _assessment_run(tmp_path / "other")
+    _record_scope(assessment, {"site": "Team", "server": origin, "kind": "site"}, assessment_scope="site")
+    assert rs.build_status(assessment, workspace=True)[0]["site_context"]["site_key"] == expected["site_key"]
+    default = context(origin, "")
+    assert default["site"] == "Default"
+    keys = [
+        expected["site_key"],
+        default["site_key"],
+        context(origin, "Default")["site_key"],
+        context(origin, "team")["site_key"],
+        context(origin, "Renamed")["site_key"],
+        context("https://other.example", "Team")["site_key"],
+        context("https://bi.example:8443", "Team")["site_key"],
+        context("http://bi.example", "Team")["site_key"],
+    ]
+    assert all(keys) and len(set(keys)) == len(keys)
+
+
+@pytest.mark.parametrize(
+    "scope,display",
+    [
+        (None, None),
+        ({"server": "https://bi.example", "display": "Named"}, None),
+        ({"site": "Team"}, "Team"),
+        ({"site": {"name": "private"}}, None),
+        ({"site": "who@example.org", "server": "https://bi.example"}, None),
+        ({"site": "private.env", "server": "https://bi.example"}, None),
+        ({"site": "ghp_synthetic", "server": "https://bi.example"}, None),
+        ({"site": "folder\\private", "server": "https://bi.example"}, None),
+        ({"site": "Team\n", "server": "https://bi.example"}, None),
+        ({"site": "Team", "server": "https://user:private@bi.example"}, "Team"),
+        ({"site": "Team", "server": "https://bi.example/?token=private"}, "Team"),
+        ({"site": "Team", "server": "https://bi.example/path"}, "Team"),
+        ({"site": "Team", "server": "https://bi.example:65536"}, "Team"),
+        ({"site": "Team", "server": ["https://bi.example"]}, "Team"),
+    ],
+)
+def test_workspace_never_infers_site_identity_from_partial_or_unsafe_scope(
+    tmp_path: Path, scope: object, display: str | None
+) -> None:
+    run = _run(tmp_path)
+    _report(run)
+    _record_scope(run, scope)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0
+    assert result["site_context"] == {"site": display, "site_key": None, "assessment_scope": "unknown"}
+
+
+def test_workspace_historical_assessment_keeps_validated_plan_without_guessing_site(tmp_path: Path) -> None:
+    run = _assessment_run(tmp_path)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0 and result["planning"]["workbooks"]
+    assert result["site_context"] == {"site": None, "site_key": None, "assessment_scope": "unknown"}
+    assert result["planning"]["projects"] == 0 and result["planning"]["project_tree"] == []
+
+
+@pytest.mark.parametrize(
+    "scope,mode",
+    [
+        ({"kind": "site"}, "catalogue"),
+        ({"kind": "site"}, []),
+        ({"kind": "workbook"}, "site"),
+        ({"kind": "site", "selection": {"project": "Finance"}}, "site"),
+    ],
+)
+def test_workspace_conflicting_assessment_scope_withholds_planning(tmp_path: Path, scope: dict, mode: object) -> None:
+    run = _assessment_run(tmp_path)
+    _record_scope(run, scope, assessment_scope=mode)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["site_context"]["assessment_scope"] == "unknown"
+    assert result["findings"][0]["reason"] == "invalid_assessment_scope"
+
+
+def _planning_run(tmp_path: Path, *, ambiguous: bool = False) -> Path:
+    run = _assessment_run(tmp_path)
+    manifest = run / "run.json"
+    _write_json(manifest, {**json.loads(manifest.read_text(encoding="utf-8")), "assessment_html": False})
+    root = run / "assessment"
+    survey = json.loads((root / "estate_survey.json").read_text(encoding="utf-8"))
+    dependencies = [{"datasource_name": "Shared", "luid": "ds-1", "status": "resolved"}]
+    if ambiguous:
+        dependencies.append(
+            {"datasource_name": "Shared", "luid": "", "status": "ambiguous", "candidates": [{"luid": "ds-2"}]}
+        )
+    survey["workbooks"][0]["published_dependencies"] = dependencies
+    _write_json(root / "estate_survey.json", survey)
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    assessment["workbooks"][0].update(
+        project="Finance",
+        project_luid="p1",
+        complexity_understated=1,
+        sheets=1,
+        subscriptions=0,
+        alerts=0,
+        custom_views=2,
+    )
+    _, assessment["dependencies"] = assess_estate._parse_dependencies(survey)
+    _write_json(root / "assessment.json", assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute(
+            "UPDATE workbook SET project='Finance', project_luid='p1', complexity_understated=1, "
+            "sheets=1, subscriptions=0, alerts=0, custom_views=2"
+        )
+        connection.execute("INSERT INTO project (luid, name, content_permissions) VALUES ('p1', 'Finance', 'Locked')")
+        connection.executemany("INSERT INTO datasource (luid, name) VALUES (?, 'Shared')", [("ds-1",), ("ds-2",)])
+        connection.executemany(
+            "INSERT INTO dependency VALUES "
+            "(:workbook_name, :workbook_luid, :datasource_name, :datasource_luid, :source)",
+            assessment["dependencies"],
+        )
+    return run
+
+
+def test_workspace_keeps_nested_duplicate_and_unmatched_project_links(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.executemany(
+            "INSERT INTO project (luid, name, parent_luid) VALUES (?, ?, ?)",
+            [("p2", "Finance", "p1"), ("p3", "Sales", "p2"), ("p4", "Detached", "absent"), ("p5", "Loop", "p5")],
+        )
+        connection.execute("UPDATE datasource SET project='Finance', project_luid='p2' WHERE luid='ds-1'")
+        connection.execute("UPDATE datasource SET project='Finance', project_luid='absent' WHERE luid='ds-2'")
+        connection.execute("INSERT INTO datasource (luid, name, project) VALUES ('ds-3', 'Shared', 'Finance')")
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0
+    plan = result["planning"]
+    assert plan["projects"] == 5
+    assert plan["project_tree"] == [
+        {"luid": "p1", "name": "Finance", "parent_luid": None},
+        {"luid": "p2", "name": "Finance", "parent_luid": "p1"},
+        {"luid": "p3", "name": "Sales", "parent_luid": "p2"},
+        {"luid": "p4", "name": "Detached", "parent_luid": "absent"},
+        {"luid": "p5", "name": "Loop", "parent_luid": "p5"},
+    ]
+    assert plan["workbooks"][0]["project_luid"] == "p1"
+    assert {row["luid"]: row["project_luid"] for row in plan["datasources"]} == {
+        "ds-1": "p2",
+        "ds-2": "absent",
+        "ds-3": None,
+    }
+
+
+def test_workspace_withholds_private_project_labels_without_losing_links(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    labels = (
+        "analyst@example.invalid",
+        "bi.example",
+        "https://host",
+        "token=synthetic",
+        "C:\\private.env",
+        "bi-internal:8443",
+        "[2001:db8::12]:8443",
+        "analyst%40example%2Einvalid",
+        "Bearer synthetic",
+    )
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.executemany(
+            "INSERT INTO project (luid, name, parent_luid) VALUES (?, ?, 'p1')",
+            [(f"q{i}", label) for i, label in enumerate(labels)],
+        )
+    status, code = rs.build_status(run, workspace=True)
+    assert code == 0
+    assert status["planning"]["project_tree"][1:] == [
+        {"luid": f"q{i}", "name": None, "parent_luid": "p1"} for i in range(len(labels))
+    ]
+    assert not any(label in json.dumps(status) for label in labels)
+
+
+def test_workspace_withholds_the_same_project_label_across_all_references(tmp_path: Path) -> None:
+    root = _planning_run(tmp_path, ambiguous=True) / "assessment"
+    label = "analyst@example.invalid"
+    assessment = json.loads((root / "assessment.json").read_bytes())
+    assessment["workbooks"][0]["project"] = label
+    _write_json(root / "assessment.json", assessment)
+    survey = json.loads((root / "estate_survey.json").read_bytes())
+    survey["workbooks"][0]["published_dependencies"][1]["candidates"][0]["project"] = label
+    _write_json(root / "estate_survey.json", survey)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE project SET name=?", (label,))
+        connection.execute("UPDATE workbook SET project=?", (label,))
+    result, code = rs.build_status(root.parent, workspace=True)
+    assert code == 1 and result["assessment"]["assessment_reason"] == "lineage_incomplete"
+    assert label not in json.dumps(result)
+    plan = result["planning"]
+    assert plan["project_tree"] == [{"luid": "p1", "name": None, "parent_luid": None}]
+    assert plan["locked_projects"] == [None]
+    assert plan["workbooks"][0]["project"] is None and plan["workbooks"][0]["project_luid"] == "p1"
+    assert plan["ambiguous_references"][0]["candidates"] == [{"luid": "ds-2", "project": None}]
+
+
+def test_workspace_project_and_site_identity_are_independent_of_process_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _planning_run(tmp_path)
+    _record_scope(run, {"server": "https://bi.example", "site": "Team-1234"}, assessment_scope="site")
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.execute("INSERT INTO project (luid, name) VALUES ('project-1234', 'Group 1234 & Partners')")
+    expected, code = rs.build_status(run, workspace=True)
+    assert code == 0 and expected["site_context"]["site_key"]
+    assert expected["planning"]["project_tree"][-1]["name"] == "Group 1234 & Partners"
+    monkeypatch.setenv("UNRELATED_PASSWORD", "1234")
+    assert rs.build_status(run, workspace=True) == (expected, 0)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "UPDATE datasource SET project_luid=x'ff'",
+        "UPDATE project SET parent_luid=x'ff'",
+        "UPDATE datasource SET project_luid='https://bi.example'",
+        "UPDATE workbook SET project_luid='https://bi.example'",
+        "UPDATE project SET parent_luid='analyst@example.invalid'",
+        "UPDATE project SET luid='private.env'",
+    ],
+)
+def test_workspace_link_validation_does_not_change_ordinary_status(tmp_path: Path, mutation: str) -> None:
+    run = _planning_run(tmp_path)
+    # Historical JSON can omit the link, so only SQLite can establish it.
+    path = run / "assessment" / "assessment.json"
+    assessment = json.loads(path.read_bytes())
+    assessment["workbooks"][0].pop("project_luid")
+    _write_json(path, assessment)
+    before, code = rs.build_status(run)
+    assert code == 0
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.execute(mutation)
+    assert rs.build_status(run) == (before, 0)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
+
+
+def test_empty_omissions_do_not_disqualify_a_full_assessment(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    path = run / "assessment" / "assessment.json"
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "omitted": []})
+    assert rs.build_status(run)[1] == 0
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0 and result["planning"]["project_tree"]
+
+
+@pytest.mark.parametrize("marker", [{"coverage": "catalogue"}, {"omitted": ["usage", "iam"]}])
+def test_workspace_catalogue_evidence_cannot_supply_planning_even_with_scores(tmp_path: Path, marker: dict) -> None:
+    run = _planning_run(tmp_path)
+    path = run / "assessment" / "assessment.json"
+    _write_json(path, {**json.loads(path.read_text(encoding="utf-8")), **marker})
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "UPDATE workbook SET name='Other'",
+        "UPDATE workbook SET project='Other'",
+        "UPDATE workbook SET project_luid='p2'",
+        "UPDATE workbook SET complexity_understated=0",
+        "UPDATE workbook SET sheets=2",
+        "UPDATE workbook SET subscriptions=1",
+        "UPDATE workbook SET project=x'ff'",
+        "UPDATE workbook SET lods=-1",
+        "UPDATE datasource SET name=x'ff'",
+        "UPDATE project SET name=x'ff'",
+        "UPDATE assessment_run SET assessed_at=x'ff'",
+        "UPDATE dependency SET datasource_luid='ds-2' WHERE datasource_luid='ds-1'",
+        "UPDATE dependency SET source='sqlproxy/ambiguous' WHERE datasource_luid='ds-1'",
+        "UPDATE dependency SET source='embedded' WHERE datasource_luid='ds-1'",
+        "UPDATE datasource SET luid='ds-3' WHERE luid='ds-1'",
+        "DELETE FROM dependency WHERE datasource_luid=''",
+    ],
+)
+def test_workspace_rejects_corrupt_planning_projection(tmp_path: Path, mutation: str) -> None:
+    run = _planning_run(tmp_path, ambiguous=True)
+    with sqlite3.connect(run / "assessment" / "estate.db") as connection:
+        connection.execute(mutation)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+    assert result["assessment"]["assessment"] == "unrecognized"
+    json.dumps(result, allow_nan=False)
+
+
+def test_workspace_checks_survey_project_when_older_assessment_omits_it(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    root = run / "assessment"
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    survey = json.loads((root / "estate_survey.json").read_text(encoding="utf-8"))
+    for field in ("project", "project_luid"):
+        survey["workbooks"][0][field] = assessment["workbooks"][0].pop(field)
+    _write_json(root / "assessment.json", assessment)
+    _write_json(root / "estate_survey.json", survey)
+    assert rs.build_status(run, workspace=True)[1] == 0
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE workbook SET project_luid='p2'")
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+
+
+@pytest.mark.parametrize("declaration", ["absent", "legacy", "addressed"])
+def test_workspace_keeps_same_name_lineage_candidates_out_of_confirmed_edges(tmp_path: Path, declaration: str) -> None:
+    run = _planning_run(tmp_path, ambiguous=True)
+    path = run / "assessment" / "estate_survey.json"
+    survey = json.loads(path.read_text(encoding="utf-8"))
+    reference = survey["workbooks"][0]["published_dependencies"][1]
+    reference["candidates"] = [
+        {"luid": "ds-2", "project": "A", "owner": "not for display"},
+        {"luid": "ds-3", "project": "A"},
+        {"luid": "ds-3", "project": "A"},
+    ]
+    if declaration != "absent":
+        row = {"workbook": "Book", **reference, "candidates": [{"luid": "ds-3"}, {"luid": "ds-2"}]}
+        if declaration == "addressed":
+            row.update(parent_workbook_luid="workbook-1", dependency_ordinal=1)
+        survey["unresolved_dependencies"] = [row]
+        survey["summary"]["unresolved_dependencies"] = 1
+    _write_json(path, survey)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and result["assessment"]["assessment_reason"] == "lineage_incomplete"
+    assert [finding["reason"] for finding in result["findings"]] == ["lineage_incomplete"]
+    assert assessment_report.main(["--run", str(path.parent)]) == 0
+    assert "INCOMPLETE lineage" in (path.parent / "assessment-report.html").read_text(encoding="utf-8")
+    plan = result["planning"]
+    assert plan["ambiguous_references"] == [
+        {
+            "workbook": "workbook-1",
+            "name": "Shared",
+            "candidates": [{"luid": "ds-2", "project": "A"}, {"luid": "ds-3", "project": "A"}],
+        }
+    ]
+    assert plan["unresolved"] == 1
+    assert [source["consumers"] for source in plan["datasources"]] == [["workbook-1"], []]
+    if declaration != "absent":
+        row["candidates"][0]["luid"] = "ds-4"
+        _write_json(path, survey)
+        result, code = rs.build_status(run, workspace=True)
+        assert code == 1 and "planning" not in result
+        assert result["assessment"]["assessment_reason"] == "survey_unrecognized"
+
+
+@pytest.mark.parametrize("mutation", ["extra", "missing", "status", "summary", "declared"])
+def test_workspace_reconciles_survey_ambiguity_with_recorded_rows(tmp_path: Path, mutation: str) -> None:
+    run = _planning_run(tmp_path, ambiguous=True)
+    path = run / "assessment" / "estate_survey.json"
+    survey = json.loads(path.read_bytes())
+    deps = survey["workbooks"][0]["published_dependencies"]
+    if mutation == "extra":
+        deps.append(deps[1])
+    elif mutation == "missing":
+        deps.pop()
+    elif mutation == "status":
+        deps[1]["status"] = "not_found"
+    elif mutation == "summary":
+        survey["summary"]["unresolved_dependencies"] = 0
+    else:
+        survey["unresolved_dependencies"] = []
+    _write_json(path, survey)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+
+
+def test_workspace_checks_candidates_even_with_an_unrelated_legacy_workbook(tmp_path: Path) -> None:
+    from test_assessment_report import _write_full  # pylint: disable=import-outside-toplevel
+
+    root = _write_full(tmp_path / "assessment")
+    path = root / "estate_survey.json"
+    survey = json.loads(path.read_bytes())
+    del survey["workbooks"][-1]["published_dependencies"]
+    reference = {"datasource_name": "Shared", "status": "ambiguous", "candidates": [{"luid": "ds-2"}]}
+    survey["workbooks"][0]["published_dependencies"].append(reference)
+    survey["unresolved_dependencies"] = [{"workbook": "Book A", **reference}]
+    _write_json(path, survey)
+    assert assessment_report.evidence_state(root, workspace=True)["planning"]["unresolved"] == 1
+    survey["unresolved_dependencies"][0]["candidates"] = [{"luid": "ds-3"}]
+    _write_json(path, survey)
+    state = assessment_report.evidence_state(root, workspace=True)
+    assert "planning" not in state and state["assessment_reason"] == "survey_unrecognized"
+
+
+@pytest.mark.parametrize("gap", ["none", "summary", "endpoint"])
+def test_workspace_legacy_lineage_without_per_book_dependencies(tmp_path: Path, gap: str) -> None:
+    run = _assessment_run(tmp_path)
+    root = run / "assessment"
+    path = root / "estate_survey.json"
+    survey = json.loads(path.read_bytes())
+    survey["summary"]["unresolved_dependencies"] = int(gap == "summary")
+    _write_json(path, survey)
+    if gap == "endpoint":
+        with sqlite3.connect(root / "estate.db") as connection:
+            connection.execute("INSERT INTO dependency VALUES ('Book', 'workbook-1', 'Missing', 'ds-1', 'survey')")
+    assert assessment_report.main(["--run", str(root)]) == 0
+    result, code = rs.build_status(run, workspace=True)
+    assert code == int(gap != "none")
+    assert result["assessment"]["assessment_reason"] == (None if gap == "none" else "lineage_incomplete")
+    assert ("INCOMPLETE lineage" in (root / "assessment-report.html").read_text(encoding="utf-8")) == (gap != "none")
+    if gap == "endpoint":
+        assert result["planning"]["unresolved"] == 1
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_workspace_keeps_legacy_survey_edges_and_counts_unstored_ambiguity(tmp_path: Path, ambiguous: bool) -> None:
+    run = _planning_run(tmp_path, ambiguous=ambiguous)
+    root = run / "assessment"
+    path = root / "assessment.json"
+    assessment = json.loads(path.read_bytes())
+    del assessment["dependencies"]
+    _write_json(path, assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE dependency SET source='survey' WHERE datasource_luid='ds-1'")
+        connection.execute("DELETE FROM dependency WHERE datasource_luid=''")
+        connection.execute("INSERT INTO dependency VALUES ('Book', 'workbook-1', 'Local', '', 'embedded')")
+    result, code = rs.build_status(run, workspace=True)
+    assert code == int(ambiguous)
+    assert result["assessment"]["assessment_reason"] == ("lineage_incomplete" if ambiguous else None)
+    plan = result["planning"]
+    assert [source["consumers"] for source in plan["datasources"]] == [["workbook-1"], []]
+    assert plan["embedded"] == 1 and plan["unresolved"] == int(ambiguous)
+
+
+@pytest.mark.parametrize("failed,views", [(False, 0), (True, 0), (True, 1)])
+def test_workspace_distinguishes_failed_views_from_measured_zero(tmp_path: Path, failed: bool, views: int) -> None:
+    root = _planning_run(tmp_path) / "assessment"
+    assessment = json.loads((root / "assessment.json").read_bytes())
+    share = float(views)
+    assessment["workbooks"][0].update(views_lifetime=views, view_count=views, cumulative_share=share)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute(
+            "UPDATE workbook SET views_lifetime=?, view_count=?, cumulative_share=?", (views, views, share)
+        )
+        if failed:
+            for record in (assessment, assessment["summary"]):
+                record.update(degraded=True, degraded_primary=True)
+            assessment["listing_errors"] = [{"listing": "views", "severity": "primary", "status": 503}]
+            connection.execute("UPDATE assessment_run SET degraded=1, degraded_primary=1, listing_errors=1")
+            connection.execute("INSERT INTO listing_error (listing, severity, status) VALUES ('views', 'primary', 503)")
+    _write_json(root / "assessment.json", assessment)
+    result, code = rs.build_status(root.parent, workspace=True)
+    assert code == int(failed)
+    plan = result["planning"]
+    book = plan["workbooks"][0]
+    assert book["views_lifetime"] == (None if failed else 0)
+    assert book["rank"] == (None if failed else 1)
+    assert book["cumulative_share"] == (None if failed else 0.0)
+    assert plan["published_views"] == (None if failed else 0)
+    assert plan["sparse"] is (None if failed else True)
+    assert plan["coverage"] == {"80": None, "99": None}
+    assert assessment_report.main(["--run", str(root)]) == 0
+
+
+def test_degraded_datasource_listing_retains_unresolved_inventory(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path, ambiguous=True)
+    root = run / "assessment"
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    for record in (assessment, assessment["summary"]):
+        record.update(degraded=True, degraded_primary=True)
+    assessment["listing_errors"] = [{"listing": "datasources", "severity": "primary", "status": 503}]
+    _write_json(root / "assessment.json", assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE assessment_run SET degraded=1, degraded_primary=1, listing_errors=1")
+        connection.execute(
+            "INSERT INTO listing_error (listing, severity, status) VALUES ('datasources', 'primary', 503)"
+        )
+        connection.execute("DELETE FROM datasource WHERE luid='ds-1'")
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and result["assessment"]["assessment"] == "degraded_primary"
+    assert result["planning"]["unresolved"] == 2
+    assert result["planning"]["datasources"][0]["consumers"] == []
+
+
+@pytest.mark.parametrize("filename", ["estate_survey.json", "assessment.json"])
+def test_workspace_compares_each_recorded_edge_by_luid(tmp_path: Path, filename: str) -> None:
+    run = _planning_run(tmp_path, ambiguous=True)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and result["assessment"]["assessment_reason"] == "lineage_incomplete"
+    assert result["planning"]["unresolved"] == 1
+    assert [row["consumers"] for row in result["planning"]["datasources"]] == [["workbook-1"], []]
+    path = run / "assessment" / filename
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if filename == "estate_survey.json":
+        data["workbooks"][0]["published_dependencies"][0]["luid"] = "ds-2"
+    else:
+        data["dependencies"][0]["datasource_luid"] = "ds-2"
+    _write_json(path, data)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+
+
+@pytest.mark.parametrize("listing,score", [("structure", 1), ("subscriptions", 0), ("alerts", 1)])
+def test_secondary_listing_limits_planning_not_inventory(tmp_path: Path, listing: str, score: int) -> None:
+    run = _planning_run(tmp_path)
+    root = run / "assessment"
+    assessment = json.loads((root / "assessment.json").read_text(encoding="utf-8"))
+    assessment["degraded"] = assessment["summary"]["degraded"] = True
+    assessment["listing_errors"] = [{"listing": listing, "severity": "secondary", "status": 503}]
+    assessment["workbooks"][0].update(complexity=score, sheets=score)
+    _write_json(root / "assessment.json", assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE assessment_run SET degraded=1, listing_errors=1")
+        connection.execute(
+            "INSERT INTO listing_error (listing, severity, status) VALUES (?, 'secondary', 503)", (listing,)
+        )
+        connection.execute("UPDATE workbook SET complexity=?, sheets=?", (score, score))
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 0 and result["assessment"]["assessment"] == "established"
+    plan = result["planning"]
+    assert plan["tiers_provisional"] and plan["degraded_secondary"]
+    book = plan["workbooks"][0]
+    assert book["complexity"] == book["sheets"] == (1 if listing == "alerts" else None)
+    assert book["subscriptions"] == (None if listing == "subscriptions" else 0)
+    assert book["alerts"] == (None if listing == "alerts" else 0)
+    assert book["custom_views"] == 2
+    assert assessment_report.main(["--run", str(root)]) == 0
+    html = (root / "assessment-report.html").read_text(encoding="utf-8")
+    assert ("<td>unknown</td>" in html) == (book["complexity"] is None)
+
+
 @pytest.mark.parametrize("report_state", ["missing", "stale"])
 def test_assessment_report_missing_or_stale_is_unassessable(tmp_path: Path, report_state: str) -> None:
     run = _assessment_run(tmp_path, name=f"001-{report_state}")
@@ -317,7 +946,7 @@ def test_assessment_report_missing_or_stale_is_unassessable(tmp_path: Path, repo
     else:
         assessment_path = run / "assessment" / "assessment.json"
         assessment = json.loads(assessment_path.read_text(encoding="utf-8"))
-        assessment["workbooks"][0]["name"] = "changed"
+        assessment["iam_hard_cases"] = [{"case": "explicit_deny"}]
         _write_json(assessment_path, assessment)
 
     status, code = rs.build_status(run)
