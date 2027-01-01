@@ -15,7 +15,6 @@ function showUsage(usage) {
     const available = partial || usage?.status === "complete";
     const credits = byId("credits");
     credits.toggleAttribute("data-empty", !available);
-    byId("credits-label").textContent = partial ? "AI credits · partial" : "Session AI credits";
     byId("usage-details").hidden = !available || partial;
     byId("breakdown").replaceChildren();
     byId("value").textContent = "";
@@ -25,7 +24,7 @@ function showUsage(usage) {
     }
     credits.textContent = amount(usage.credits);
     if (partial) {
-        byId("value").textContent = "Session subtotal only. Some charges are missing.";
+        byId("value").textContent = "Partial session subtotal. Some charges are missing.";
         return;
     }
     const {usdPerCredit, usdPerEuro, rateDate, usd, eur} = usage.estimate;

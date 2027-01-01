@@ -30,7 +30,9 @@ panel reads the SDK's cumulative `session.rpc.usage.getMetrics()` when opened an
 10 seconds, replacing the previous total. It never adds agent totals to that number or estimates
 credit use from tokens. The expandable role totals appear only when they reconcile exactly
 before display rounding. Unrecognized roles are combined; no custom names or IDs are displayed.
-Partial accounting shows a subtotal only. Missing or unavailable billing is not zero.
+Partial accounting shows a subtotal only. Missing or unavailable billing is not zero. If a
+read takes longer than five seconds, the panel shows **Not reported** and waits for the
+outstanding request to settle before polling again. Agent activity continues independently.
 
 The euro figure is **list value, not an invoice**. It uses [GitHub's $0.01 per credit](https://docs.github.com/en/billing/concepts/product-billing/github-copilot-billing)
 and a fixed [ECB reference rate on 31 December 2026](https://data.ecb.europa.eu/data/datasets/EXR/EXR.D.USD.EUR.SP00.A)

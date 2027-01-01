@@ -39,6 +39,9 @@ test("session pricing uses the aggregate once; private invocation labels never r
         {role: "Other agents", credits: 10},
     ]);
     assert.doesNotMatch(JSON.stringify(view), /private/);
+    metrics.agentMetrics.main.modelMetrics = {private: {aiCreditsStatus: "partial"}};
+    assert.deepEqual(sessionUsage(metrics).breakdown, []);
+    delete metrics.agentMetrics.main.modelMetrics;
     metrics.agentMetrics.main.totalNanoAiu--;
     assert.deepEqual(sessionUsage(metrics).breakdown, []);
     assert.equal(sessionUsage(metrics).credits, view.credits);
