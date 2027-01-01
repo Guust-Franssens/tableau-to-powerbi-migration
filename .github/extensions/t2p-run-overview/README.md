@@ -1,6 +1,6 @@
 # Migration Cockpit: Tableau → Power BI
 
-Start a full-site assessment, plan a migration, prepare selected workbooks locally or inspect a migration. Opening the canvas never starts a scan or changes an existing run.
+Start a full-site assessment, plan a migration, prepare selected workbooks or one standalone semantic model locally, or inspect a migration. Opening the canvas never starts a scan or changes an existing run.
 
 ![Recorded stages, next step and evidence for a selected workbook](docs/preview-narrow.png)
 
@@ -75,7 +75,13 @@ Selections are saved privately in this checkout under `_runs/.atlas-plan-*.json`
 
 Under **Add to plan**, the **+** button shows how many eligible workbooks and published data sources in the project and its subprojects aren’t already selected. A source-only project adds model plans, not workbooks outside the project. In Projects or Lineage, choose **Add model** for one source. **Add linked workbooks** is a separate action for its confirmed consumers.
 
-The plan lists each confirmed source once. A dependency alone does not request a model. Expand a planned source and use **Prepare model with Copilot** to copy a model-only request. The selected reports are context, not permission to start them. Review the verified model before handing off individual reports; shared delivery still requires explicit provider binding and a current readiness check of the whole group. Multiple or unresolved providers require review. **Prepare** runs only selected workbooks; it does not build standalone models or automatically package shared delivery. Preparing or copying a request does not dispatch an agent.
+The plan lists each confirmed source once. A dependency alone does not request a model. Choose **Add model**, then **Prepare model** on that source in a local site assessment. Migration Cockpit checks the selected source against Tableau before and after a fresh download, converts it, and packages it without capturing workbook views. One model runs at a time. **Start model fresh** keeps earlier runs. If the source changed, reassess the site first.
+
+![Synthetic plan with one standalone model, no selected workbooks and separate actions to prepare the model or add its linked workbook](docs/preview-model.png)
+
+After a measured Windows path overrun, **Start model fresh** uses the shorter runs folder. It does not repeat the download until you choose it.
+
+**Ready for Copilot** records a successful standalone model check, not verified data access or permission to bind reports. Expand the source to open its saved run or copy the model-only request. The selected reports are context, not permission to start them. Shared delivery still requires explicit provider binding and a current readiness check of the whole group. Workbook preparation does not build standalone models. Preparing or copying a request does not dispatch an agent.
 
 **Prepare N workbooks** starts the listed pending work immediately. Selection alone never contacts Tableau. Multiple workbooks share one `start_migration.py` run, with one `--workbook-id` per exact Tableau ID. Migration Cockpit checks the tools, surveys dependencies and reads the catalogue once. It downloads shared sources once, captures up to four views concurrently in one Tableau session and converts the selection together. A single workbook still uses the standalone workflow. Preparation shares the checkout lock with assessment and connection changes. You can browse other tabs or close the panel. Reopen the same assessment for the saved status.
 

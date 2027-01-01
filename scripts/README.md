@@ -58,7 +58,14 @@ attempts, not successes; stage exits and artifacts remain authoritative.
 After a batch conversion failure, Migration Cockpit uses `batch_recovery.py` internally
 to verify the saved inputs and build narrower groups in fresh runs without replacing the original.
 
-Live starts use `--images-only --reference-best`. Only for explicit numeric comparison, pass
+For one standalone model, choose **Add model** then **Prepare model** in Migration Cockpit.
+The conversion step uses `python -B scripts\start_migration.py --datasource-id <UUID> --from-assessment <run>`.
+Use an established site assessment and the same connection. This checks the published source revision
+before and after a fresh download, then converts just that source. Missing or changed identity stops
+the run. No workbook survey, view capture, report binding or deployment is requested. Exit 0 means
+conversion only, not a handoff or approval to share the model.
+
+Live workbook starts use `--images-only --reference-best`. Only for explicit numeric comparison, pass
 `--require-numeric-comparison` at live start **and** packaging. Live capture then uses
 `--images --reference-best` to add CSV. Warn that required comparison cannot earn COMPLETE.
 Neither start packages or deploys. The [dispatcher](../AGENTS.md) carries the paths and unit ID

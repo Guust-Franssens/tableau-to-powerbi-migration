@@ -268,10 +268,11 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
     recorded error so the caller can degrade one data point instead of losing the whole run.
     """
 
-    def __init__(self, env: dict[str, str], policy: HttpPolicy | None = None) -> None:
+    def __init__(self, env: dict[str, str], policy: HttpPolicy | None = None, *, verify_site: bool = False) -> None:
         self.base = env["TABLEAU_SERVER_URL"].rstrip("/")
         self.version = env.get("TABLEAU_REST_API_VERSION", "3.21")
         self.site = env["TABLEAU_SITE"]
+        self.verify_site = verify_site
         self._pat = (env["TABLEAU_PAT_NAME"], pat_secret(env))
         self.policy = policy or HttpPolicy()
         self.token: str | None = None
@@ -329,7 +330,18 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
             text = self._scrub(payload)
             kind = classify(status, text)
             if status == 200:
-                creds = json.loads(payload)["credentials"]
+                creds = json.loads(payload, object_pairs_hook=inventory_object if self.verify_site else None)[
+                    "credentials"
+                ]
+                if self.verify_site:
+                    identity = creds["site"]
+                    if (
+                        identity.get("contentUrl") != self.site
+                        or not isinstance(identity.get("id"), str)
+                        or not identity["id"].strip()
+                        or self.site_id not in (None, identity["id"])
+                    ):
+                        raise ValueError("Authenticated site does not match the requested site")
                 self.token, self.site_id = creds["token"], creds["site"]["id"]
                 return
             if kind != "transient" or attempt == self.policy.max_attempts:
@@ -481,7 +493,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
             )
             time.sleep(delay)
 
-    def get(self, path: str) -> dict[str, Any] | None:
+    def get(self, path: str, *, inventory: bool = False) -> dict[str, Any] | None:
         """GET a metadata endpoint, recovering from mid-run session loss.
 
         Returns ``None`` on a permission or not-found failure rather than raising: one 403 on one
@@ -489,7 +501,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
         covers a failure that never produced a status at all - a timeout, a reset connection - which
         used to bypass this ladder entirely and take the process down.
         """
-        return self._request_json("GET", path)[0]
+        return self._request_json("GET", path, inventory=inventory)[0]
 
     def get_checked(self, path: str) -> tuple[dict[str, Any] | None, dict | None]:
         """GET -> ``(payload, error)``, for callers that must tell a REFUSAL from a lost connection.

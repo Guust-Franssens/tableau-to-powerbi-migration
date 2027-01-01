@@ -6,6 +6,7 @@ usage:   python scripts/run_estate.py --input <folder-of-.twb/.twbx/.tds/.tdsx> 
                                       [--approved-dax <file.json>] [--storage-decision <file.json>] [--dry-run]
                                       [--scope-survey <estate_survey.json>] [--tableau-live-lookup]
                                       [--accept-bundle-rewrite] [--accept-engine-version-change]
+         python scripts/run_estate.py --datasource-id <UUID> --input <run>/assets --output <run>/bundle
          python scripts/run_estate.py --slice-only --output <existing-bundle-dir>
 
 The engine is NOT a parameter you normally pass. It resolves to the installed
@@ -149,6 +150,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import lzma
 import math
 import multiprocessing
 import os
@@ -162,13 +164,18 @@ import threading
 import time
 import uuid
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, NamedTuple
 
+from lxml import etree
+
+from check_empty_model import CATEGORY_FILE_OK, _MODE, _partition_blocks, classify_partition, model_parameters
 from check_empty_model import REPORT_NAME as EMPTY_MODEL_REPORT
 from check_empty_model import STATUS_EMPTY_MODELS
+from check_empty_model import STATUS_OK as MODELS_OK
 from check_empty_model import render as render_empty_model
 from check_empty_model import scan as scan_for_empty_models
 from check_blank_placeholders import REPORT_NAME as BLANK_PLACEHOLDER_REPORT
@@ -195,6 +202,7 @@ from engine_source import EngineNotFoundError, NonCanonicalEngineError, engine_p
 from manifest_scope import redact_host_paths
 from migration_bundle import ENGINE_RECEIPT, sha256_file, write_engine_receipt
 from object_identity import harvest_luid
+from tableau_view_types import is_luid
 import engine_input_staging
 import generated_edit_declarations as declarations
 import unit_ids
@@ -1317,6 +1325,200 @@ def _scope_engine_match(physical: ScopeFile, assets: list, reports: list) -> tup
         "report_index": index,
         "source_id": source_id,
     }, None
+
+
+class ProviderInput(NamedTuple):
+    """A commissioned datasource, selected by the engine and pinned before conversion."""
+
+    luid: str
+    path: Path
+    physical: ScopeFile
+    record: dict[str, Any]
+    run_digest: str
+    sweep_digest: str
+    companion: ScopeFile | None
+
+
+def _provider_document(path: Path) -> bytes:
+    """A TDSX must contain exactly one datasource document, not a workbook or a choice of sources."""
+    with zipfile.ZipFile(path) as archive:
+        docs = [item for item in archive.infolist() if Path(item.filename).suffix.lower() in _ENGINE_SOURCE_SUFFIXES]
+        if len(docs) != 1 or not docs[0].filename.lower().endswith(".tds"):
+            raise ValueError("ambiguous datasource archive")
+        return archive.read(docs[0])
+
+
+def _provider_companion(path: Path) -> ScopeFile | None:
+    others = set(path.parent.iterdir()) - {path}
+    if not others:
+        return None
+    twin = path.with_suffix(".tdsx")
+    if path.suffix.lower() != ".tds" or others != {twin} or _scope_engine_input_path_issue(twin, path.parent):
+        raise ValueError("unexpected additional input")
+    companion = _scope_file(str(twin), path.parent)
+    if companion is None:
+        raise ValueError("unreadable datasource companion")
+    return companion
+
+
+def _provider_assets(path: Path) -> ScopeFile | None:
+    """The fetcher may retain both the archive and its extracted UTF-8 document."""
+    companion = _provider_companion(path)
+    raw = path.read_bytes() if path.suffix.lower() == ".tds" else _provider_document(path)
+    root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
+    if root.tag != "datasource" or root.getroottree().docinfo.doctype or root.find("connection") is None:
+        raise ValueError("expected a standalone datasource")
+    if companion:
+        inner = _provider_document(path.with_suffix(".tdsx")).decode("utf-8-sig")
+        if raw.decode("utf-8-sig") not in (inner, inner.replace("\n", os.linesep)):
+            raise ValueError("archive and extracted datasource disagree")
+    return companion
+
+
+def _guard_provider_run(run: Path) -> None:
+    # The harvester CLI reconfigures both streams at import time.
+    with contextlib.redirect_stdout(None), contextlib.redirect_stderr(None):
+        from harvest_estate_assets import refuse_unignored_output  # pylint: disable=import-outside-toplevel
+
+    artifacts = (
+        ".",  # The allocated directory exists; ignoring selected extensions cannot protect the whole bundle.
+        "run.json",
+        "parse-sweep.json",
+        "bundle/report.json",
+        "bundle/input_manifest.json",
+        f"bundle/{SOURCE_PROVENANCE_REPORT}",
+        "bundle/pbip/reference.json",
+        *(f"assets/{item.name}" for item in (run / "assets").iterdir()),
+    )
+    if refuse_unignored_output(run, None, artifacts=artifacts, hint="Use a private allocated run."):
+        raise ValueError("provider run is not proven private")
+
+
+def _provider_run(assets: Path, bundle: Path, luid: str) -> ScopeDocument:
+    run = bundle.parent.resolve(strict=True)
+    if (
+        bundle.name != "bundle"
+        or bundle.resolve() != run / "bundle"
+        or assets != bundle.parent / "assets"
+        or assets.resolve(strict=True) != run / "assets"
+    ):
+        raise ValueError("expected run assets and bundle")
+    manifest = _scope_document(run / "run.json")
+    if work_dirs.check_run_location(manifest.value, run).state != work_dirs.RUN_LOCATION_INTACT:
+        raise ValueError("run identity not established")
+    scope = manifest.value.get("scope")
+    if (
+        not isinstance(scope, dict)
+        or scope.get("kind") != "datasource"
+        or scope.get("selection") != {"datasource_id": luid}
+        or not _scope_text(scope.get("server"))
+        or not (scope.get("site") == "" or _scope_text(scope.get("site")))
+    ):
+        raise ValueError("datasource scope mismatch")
+    return manifest
+
+
+def _single_row(rows: object) -> dict | None:
+    if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict):
+        return rows[0]
+    return None
+
+
+def provider_input(assets: Path, bundle: Path, datasource_id: str, engine: Path) -> ProviderInput:
+    """Pin a commissioned datasource before conversion. Refuse unverified inputs with ValueError."""
+    if not _scope_text(datasource_id) or not is_luid(datasource_id):
+        raise ValueError("expected one canonical datasource UUID")
+    try:
+        manifest = _provider_run(assets, bundle, datasource_id)
+        assets = assets.resolve(strict=True)
+        sweep = _scope_document(assets.parent / "parse-sweep.json")
+        row = _single_row(sweep.value)
+        if not row or row.get("kind") != "datasource" or row.get("luid") != datasource_id:
+            raise ValueError("expected exactly one matching harvest row")
+        selected = _scope_engine_input(row, assets)
+        if selected.file is None or selected.file.kind != "datasource":
+            raise ValueError("unproven engine input")
+        path = Path(row["engine_input"]["path"])
+        if path.parent != assets or harvest_luid(path.stem) != datasource_id:
+            raise ValueError("harvest filename mismatch")
+        companion = _provider_assets(path)
+        _guard_provider_run(bundle.parent)
+        record = _single_row(_engine_unit_records(engine, assets))
+        if not record or record["kind"] != "datasource" or Path(record["asset_path"]) != path:
+            raise ValueError("engine selection mismatch")
+    except (
+        OSError,
+        RuntimeError,
+        UnicodeError,
+        etree.XMLSyntaxError,
+        zipfile.BadZipFile,
+        zlib.error,
+        lzma.LZMAError,
+    ) as exc:
+        raise ValueError("unreadable datasource evidence") from exc
+    return ProviderInput(datasource_id, path, selected.file, record, manifest.sha256, sweep.sha256, companion)
+
+
+def _provider_evidence_current(provider: ProviderInput, bundle: Path) -> bool:
+    assets = provider.path.parent
+    try:
+        return (
+            bundle.resolve() == assets.parent / "bundle"
+            and _scope_document(assets.parent / "run.json").sha256 == provider.run_digest
+            and _scope_document(assets.parent / "parse-sweep.json").sha256 == provider.sweep_digest
+            and not _scope_engine_input_path_issue(provider.path, assets)
+            and _provider_companion(provider.path) == provider.companion
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _provider_project_matches(bundle: Path, unit: str, row: dict) -> bool:
+    project = Path("pbip") / unit / f"{unit}.pbip"
+    model = bundle / project.parent / f"{unit}.SemanticModel"
+    native = _scope_document(bundle / project).value
+    return (
+        row.get("status") == "migrated"
+        and row.get("pbip_folder") == project.as_posix()
+        and isinstance(native, dict)
+        and native.get("artifacts") == [{"report": {"path": f"{unit}.Report"}}]
+        and engine_input_staging.bound_model(bundle, unit) == model.resolve()
+        and all((model / part).is_file() for part in ("definition.pbism", "definition/model.tmdl"))
+    )
+
+
+def provider_output_issue(provider: ProviderInput, bundle: Path, report: dict) -> str | None:
+    """Require one migrated model for the pinned bytes, including the engine's actual PBIP binding."""
+    if not _provider_evidence_current(provider, bundle):
+        return "datasource-evidence-changed"
+    manifest = _scope_document(bundle / "input_manifest.json").value
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("source_kind") != "LocalFilesSource"
+        or not isinstance(report, dict)
+    ):
+        return "datasource-inventory-mismatch"
+    asset = _single_row(manifest.get("assets"))
+    row = _single_row(report.get("datasources"))
+    if (
+        not asset
+        or not row
+        or not isinstance(report.get("input_manifest"), dict)
+        or report["input_manifest"].get("assets") != manifest["assets"]
+        or report.get("workbooks") != []
+    ):
+        return "datasource-inventory-mismatch"
+    if (
+        asset.get("staged_input_path") != str(provider.path)
+        or row.get("source_id") != str(provider.path)
+        or asset.get("name") != provider.record["name"]
+        or row.get("name") != provider.record["name"]
+    ):
+        return "datasource-selection-mismatch"
+    if not _provider_project_matches(bundle, provider.record["legacy_folder"], row):
+        return "datasource-model-not-established"
+    _, issue = _scope_engine_match(provider.physical, *_scope_observations(manifest, report, provider.path.parent))
+    return issue
 
 
 def write_scope_bridge(bundle: Path, report: dict, inputs: ScopeInputs, engine_input_root: Path | None = None) -> None:
@@ -2772,6 +2974,27 @@ def stamp_inputs(
         )
         outcome = ProvenanceOutcome(result, 0, None, None, None, None, False)
 
+    return _publish_provenance(out_dir, result, outcome.completed, outcome.total)
+
+
+def _stamp_provider(
+    provider: ProviderInput, bundle: Path, issue: str | None, timeout_sec: float
+) -> ProvenanceStampResult:
+    """Stamp local bytes only. No workbook, server lookup, or claim about a remote revision."""
+    emit_provenance_phase_start(timeout_sec)
+    if issue:
+        result = prov.phase_result([], "failed", [prov.phase_error(issue, prov.OP_FINGERPRINT)])
+    else:
+        record = {
+            "input": {"file": provider.path.name, "sha256": provider.physical.sha256},
+            "origin": {"match": "packaged_bytes", "datasource_luid": provider.luid},
+        }
+        result = prov.phase_result([record], "local_only")
+    return _publish_provenance(bundle, prov.normalize_result(result), result["input_count"], 1)
+
+
+def _publish_provenance(out_dir: Path, result: dict, completed: int, total: int | None) -> ProvenanceStampResult:
+    """Publish normalized evidence once and use the same verdict for both input kinds."""
     try:
         published = write_source_provenance(out_dir, result)
     except Exception:  # pylint: disable=broad-exception-caught
@@ -2804,8 +3027,8 @@ def stamp_inputs(
     emit_provenance_progress(
         "phase-finish",
         PROVENANCE_PHASE_OPERATION,
-        outcome.completed,
-        outcome.total,
+        completed,
+        total,
         status=stamped.status,
     )
     return stamped
@@ -2834,6 +3057,18 @@ def read_report(out: Path) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"no report.json at {path} - did the engine run?")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _conversion_report(args: argparse.Namespace) -> dict | None:
+    """Check both original provider documents before baseline upserts can erase duplicate keys."""
+    if not getattr(args, "datasource_id", None):
+        return read_report(args.output)
+    report = _scope_document(args.output / "report.json").value
+    manifest = _scope_document(args.output / "input_manifest.json").value
+    if not isinstance(report, dict) or not isinstance(manifest, dict):
+        print("ESTATE: ENGINE_FAILED - unreadable datasource report or input manifest", file=sys.stderr)
+        return None
+    return report
 
 
 def print_summary(report: dict, out_dir: Path, slices: list[Path], timings: Path, dod_detail: str) -> None:
@@ -3767,6 +4002,12 @@ def build_parser() -> argparse.ArgumentParser:
         "the engine migrates datasources before workbooks and feeds the result through ds_catalog",
     )
     parser.add_argument("--output", type=Path, required=True, help="bundle output folder")
+    parser.add_argument(
+        "--datasource-id",
+        action="append",
+        metavar="UUID",
+        help="convert one commissioned published datasource from an allocated run's assets, local evidence only",
+    )
     parser.add_argument("--tableau-live-lookup", dest="live_lookup", action="store_true", help=prov.LIVE_ACCESS)
     parser.add_argument(
         "--engine",
@@ -3940,7 +4181,7 @@ def run_engine_phase(
 
 
 def _unit_id_selection(
-    args: argparse.Namespace, engine: Path | None
+    args: argparse.Namespace, engine: Path | None, provider: ProviderInput | None = None
 ) -> tuple[int, Path | None, list[dict[str, Any]] | None, list[dict[str, Any]] | None]:
     """Decide the unit layout once, then run the provisional path gate: ``(exit code, run dir, entries, records)``.
 
@@ -3950,7 +4191,14 @@ def _unit_id_selection(
     """
     layout, reason, run_dir, entries = _unit_layout(args)
     records = None
-    if layout == "workbook-ids" and run_dir is not None and entries is not None:
+    if provider and layout != "refuse":
+        layout, reason = (
+            ("refuse", "expected a dedicated datasource run")
+            if run_dir is None or entries
+            else ("legacy", "commissioned_datasource")
+        )
+        records = [provider.record]
+    elif layout == "workbook-ids" and run_dir is not None and entries is not None:
         records = _engine_unit_records(engine, args.input)
         if reason == "local_file":
             if not records or len(records) != 1 or records[0]["kind"] != "workbook":
@@ -3974,13 +4222,13 @@ def _unit_id_selection(
             args.input,
             args.output,
             engine,
-            _provisional_unit_names(run_dir, entries, records),
+            [provider.record["legacy_folder"]] if provider else _provisional_unit_names(run_dir, entries, records),
             _datasource_units(records),
         )
         print(path_detail)
         if not path_ok:
             return EXIT_PATH_CEILING, run_dir, entries, None
-    return EXIT_OK, run_dir, entries, records
+    return EXIT_OK, run_dir, entries, None if provider else records
 
 
 def stage_engine_input(
@@ -4091,7 +4339,9 @@ def produce_and_gate_output(
             # written - the engine's own verdict keeps precedence.
             return None, code
 
-    report = read_report(args.output)
+    report = _conversion_report(args)
+    if report is None:
+        return None, EXIT_ENGINE_FAILED
     if not args.slice_only:
         if scope_inputs is not None:
             write_scope_bridge(args.output, report, scope_inputs, engine_input)
@@ -4148,7 +4398,25 @@ class GateResults(NamedTuple):
     empty_models: dict
 
 
-def final_verdict(gates: GateResults, out_dir: Path) -> int:  # pylint: disable=too-many-return-statements
+def _provider_has_source(model: Path) -> bool:
+    """Require a recognized connector, not just a storage mode or an inline table."""
+    try:
+        params = model_parameters(model)
+        for table in (model / "definition" / "tables").glob("*.tmdl"):
+            for block in _partition_blocks(table.read_text(encoding="utf-8-sig", errors="replace")):
+                # Only for this evidence check: mode alone short-circuits classification as live.
+                block["body"] = _MODE.sub("", block["body"])
+                category = classify_partition(block, model, params)["category"]
+                if category in (CATEGORY_FILE_OK, "remote_import", "dynamic_path"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def final_verdict(  # pylint: disable=too-many-return-statements
+    gates: GateResults, out_dir: Path, provider: ProviderInput | None = None
+) -> int:
     """The verdict the engine's own exit code cannot give us.
 
     Precedence is collision > definition of done > invalid PBIR > empty model. All four refuse the
@@ -4207,11 +4475,57 @@ def final_verdict(gates: GateResults, out_dir: Path) -> int:  # pylint: disable=
             f"  Details: {out_dir / PBIR_VALID_REPORT}"
         )
         return EXIT_VALIDATION_UNAVAILABLE
+    if provider:
+        unit = provider.record["legacy_folder"]
+        target = f"pbip/{unit}/{unit}.SemanticModel"
+        if (
+            gates.empty_models["status"] != MODELS_OK
+            or not any(model["model_path"] == target for model in gates.empty_models["models"])
+            or not _provider_has_source(out_dir / target)
+        ):
+            print("ESTATE: VALIDATION_UNAVAILABLE - provider model has no source partition", file=sys.stderr)
+            return EXIT_VALIDATION_UNAVAILABLE
     print(
         "\nESTATE: READY - definition of done is not failed, no approval collisions, "
         "no invalid reports, no report-referenced BLANK() placeholders, no empty models."
     )
     return EXIT_OK
+
+
+def _usage_error(args: argparse.Namespace) -> str | None:
+    # Before the engine, the path gate, the worker and the publisher: a budget that is not a duration
+    # cannot bound anything, and refusing it here costs the operator a re-run rather than a migration.
+    # The diagnostic is fixed text - it echoes neither the value nor anything else the user supplied.
+    if not valid_provenance_timeout(args.provenance_timeout_sec):
+        return "--provenance-timeout-sec must be a finite number greater than zero"
+
+    if not args.input and (not args.slice_only or args.live_lookup):
+        return "--input is required unless --slice-only is given without --tableau-live-lookup"
+
+    if args.datasource_id:
+        if len(args.datasource_id) != 1 or not _scope_text(args.datasource_id[0]) or not is_luid(args.datasource_id[0]):
+            return "--datasource-id requires exactly one canonical UUID"
+        if args.live_lookup or args.slice_only or args.scope_survey:
+            return "--datasource-id requires a local, datasource-only conversion"
+    return validate_storage_decision(args.storage_decision, args.slice_only)
+
+
+def _resolve_intake(args: argparse.Namespace) -> tuple[Path | None, ProviderInput | None, int]:
+    if error := _usage_error(args):
+        print(f"ERROR: {error}", file=sys.stderr)
+        return None, None, EXIT_USAGE
+
+    prov.announce_lookup(args.live_lookup)
+    engine, engine_code = resolve_run_engine(args)
+    if engine_code != EXIT_OK or not args.datasource_id:
+        return engine, None, engine_code
+    try:
+        provider = provider_input(args.input, args.output, args.datasource_id[0], engine)
+    except ValueError as exc:
+        print(f"ESTATE: cannot establish commissioned datasource input: {exc}", file=sys.stderr)
+        return None, None, EXIT_USAGE
+    args.input = provider.path.parent
+    return engine, provider, EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-locals,too-many-return-statements
@@ -4223,27 +4537,10 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     phases: list[dict] = []
 
-    # Before the engine, the path gate, the worker and the publisher: a budget that is not a duration
-    # cannot bound anything, and refusing it here costs the operator a re-run rather than a migration.
-    # The diagnostic is fixed text - it echoes neither the value nor anything else the user supplied.
-    if not valid_provenance_timeout(args.provenance_timeout_sec):
-        print("ERROR: --provenance-timeout-sec must be a finite number greater than zero", file=sys.stderr)
-        return EXIT_USAGE
-
-    if not args.input and (not args.slice_only or args.live_lookup):
-        print("ERROR: --input is required unless --slice-only is given without --tableau-live-lookup", file=sys.stderr)
-        return EXIT_USAGE
-
-    if storage_error := validate_storage_decision(args.storage_decision, args.slice_only):
-        print(f"ERROR: {storage_error}", file=sys.stderr)
-        return EXIT_USAGE
-
-    prov.announce_lookup(args.live_lookup)
-    engine, engine_code = resolve_run_engine(args)
+    engine, provider, engine_code = _resolve_intake(args)
     if engine_code != EXIT_OK:
         return engine_code
-
-    unit_code, run_dir, index_entries, records = _unit_id_selection(args, engine)
+    unit_code, run_dir, index_entries, records = _unit_id_selection(args, engine, provider)
     if unit_code != EXIT_OK:
         return unit_code
 
@@ -4269,6 +4566,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     report, code = produce_and_gate_output(args, engine, phases, staged)
     if code != EXIT_OK:
         return code
+    provider_issue = provider_output_issue(provider, args.output, report) if provider else None
 
     # --- phase 1b: stamp where the inputs came from -------------------------------------------
     # The engine records the LOCAL half in input_manifest.json (name, size, sha256, staged path)
@@ -4278,7 +4576,11 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     # against "Superstore" do not reproduce against a different build and the reader cannot tell.
     if args.input:
         started = time.monotonic()
-        stamped = stamp_inputs(args.input, args.output, args.provenance_timeout_sec, live_lookup=args.live_lookup)
+        stamped = (
+            _stamp_provider(provider, args.output, provider_issue, args.provenance_timeout_sec)
+            if provider
+            else stamp_inputs(args.input, args.output, args.provenance_timeout_sec, live_lookup=args.live_lookup)
+        )
         phases.append(
             {
                 "phase": "provenance",
@@ -4334,7 +4636,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     print("\n" + render_blank_placeholders(gates.blank_placeholders))
     print("\n" + render_pbir_valid(gates.pbir_valid))
 
-    return final_verdict(gates, args.output)
+    return final_verdict(gates, args.output, provider)
 
 
 if __name__ == "__main__":

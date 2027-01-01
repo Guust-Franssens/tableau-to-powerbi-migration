@@ -1039,6 +1039,8 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     def text(value: Any) -> str | None:
         return value if isinstance(value, str) and value else None
 
+    if kind == "datasource" or "datasource_id" in selection:
+        return withheld("requires_source_assessment")
     batch = selection.get("workbook_ids", [])
     if scope.get("kind") == "workbook_batch" or "workbook_ids" in selection:
         if (
@@ -1387,6 +1389,18 @@ def _assessment_scope(manifest: dict[str, Any], scope: dict[str, Any]) -> str | 
     mode = manifest.get("assessment_scope")
     kind = scope.get("kind")
     selection = scope.get("selection", {})
+    if isinstance(selection, dict) and (kind == "datasource" or "datasource_id" in selection):
+        import start_migration  # pylint: disable=import-outside-toplevel
+
+        if (
+            kind == "datasource"
+            and set(selection) == {"datasource_id"}
+            and start_migration.valid_workbook_ids([selection["datasource_id"]])
+            and mode == "catalogue"
+            and "intent" not in manifest
+        ):
+            return "catalogue"
+        return "unknown"
     if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook", "workbook_batch"):
         return "unknown"
     if kind == "workbook_batch" or "workbook_ids" in selection:
