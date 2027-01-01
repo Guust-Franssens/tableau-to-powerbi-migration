@@ -195,40 +195,36 @@ run (decoded `<Sheet name="Detail" …>`). At least one emitted visible page (vi
 conflicting capture, or any other blocker gets no exception. Ordinary scans and
 `--require-validation-grade` remain unchanged. Fresh binding and the full cohort still have to pass.
 
-The redacted page `warning` also appears in human output. The unit retains `FINDINGS` and the
-worksheet remains `blind`, unscored and in the denominator (for example, **1/2**, not 2/2).
+The redacted page `warning` also appears in human output. At entry the unit retains `FINDINGS` and
+the worksheet remains `blind`, unscored and in the denominator (for example, **1/2**, not 2/2).
+`check_unit.py` reuses the same predicate at completion. Without an admitted Tableau render the
+worksheet owes no receipt grade or `pass`; with no admitted visual reference, and none refused for this
+page, it also leaves the oracle-coverage denominator, and the check output still lists it with the same warning.
+A `mismatch` judgement on it still blocks.
 Carry the warning into the handoff as a limitation: neither the worksheet nor the tooltip
 interaction is verified. Package `START_READY` does not certify fidelity or completion.
 
 ### Resuming package review
 
-**First package dispatch requires current `START_READY` and process exit 0.** A later integrity
-refusal still stands. To resume, the operator must know the original check returned both before
-authoring for this same run, exact package roots, provider/consumer cohort, unit, v3 brief and
-original seal. Never infer admission from run status, redacted JSON, a stored flag or a new
-receipt. Unknown or different admission is a human stop.
+**First package dispatch requires current `START_READY` and process exit 0.** This section applies
+**only** to `package_file_digest_mismatch` and/or `package_file_undeclared` from intentional `fabric/`
+edits or retained repair evidence, when the operator knows the original check returned both for this
+same run, package roots, provider/consumer cohort, unit, v3 brief and seal. Never infer admission
+from run status, redacted JSON, a stored flag or a new receipt. Do not rerun the engine or entry
+check, reseal, or move or delete evidence.
 
-This guidance applies **only** to `package_file_digest_mismatch` and/or `package_file_undeclared`
-from intentional `fabric/` edits or retained repair evidence. Privately reconcile **every** path
-and hash across the cohort against the preserved original seal, not just the possibly truncated
-tamper listing. Check the owner's before/after hashes and replay records. Confirm protected inputs
-(brief, source, data, references and other non-working files) are unchanged. **Stop for a human**
-on any missing or unreadable file, damaged or changed manifest, unexplained change, altered
-protected input or other failure. Do not rerun the engine, reseal or delete evidence.
+**Stop for a human** on unknown or different admission; any change to a protected input (brief,
+source, data, references, spec, oracle) or other path outside `fabric/` and retained repair evidence,
+checked across the whole cohort, not just the possibly truncated tamper listing; a missing or
+unreadable file; a damaged or changed manifest; a change its owner cannot explain; a dirty Desktop
+session (preserve it; do not reload, save or discard); or any other integrity refusal.
 
-Preserve any dirty Desktop session and stop for a human; do not reload, save or discard it.
-Disk hashes do not establish live state. Once reconciled and all human stops resolved, record
-the human's inspection approval and scope privately **outside the package**, tied to the original
-admission and the exact current paths and hashes. Any further change voids that review; no tool
-verifies intent or the note.
-
-Hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
-inspection, not a new entry check. Inspection neither grants `START_READY` nor establishes
-receipt acceptance, numeric parity, `COMPLETE` or promotion. Completion checks the set of working
-files, not why they changed: a new receipt or clean namespace does not show a human reconciled the
-edits. Keep **new** replay and repair evidence in the private run outside the package from the
-outset; any extra file in the package fails the exact namespace check. Never move or delete
-existing in-package evidence, or reseal, just to pass. DAX and refresh rules are unchanged.
+Otherwise hand the same work back to `@tableau-migrator` for independent `@pbi-migration-validator`
+inspection. It is read-only, so it needs no prior approval, and grants none of `START_READY`, receipt
+acceptance, numeric parity, `COMPLETE` or promotion; `COMPLETE` checks which working files changed,
+not why. Keep **new** replay and repair evidence in the private run outside the package; other than
+Desktop's Save files and `definition/` adds or removes, any extra file fails the exact namespace check.
+The `--approval-record` at `COMPLETE`, DAX and refresh rules are unchanged.
 
 ---
 
@@ -267,30 +263,18 @@ are a genuine low-fidelity evidence route, so it rejects placeholders without re
 | `embedded_thumbnail` | `layout_grade` | worksheet — Tableau `<thumbnail>` blocks are per-worksheet renders |
 | `public_playwright` | `layout_grade`, `text_readable` | dashboard — driven from the spec's dashboard list |
 | `oracle_capture` | `layout_grade`, `text_readable` | PR #422's `view_type`; absent or `unknown` ⇒ cannot establish |
-| `manual` | `layout_grade`, `text_readable`, **`validation_grade`** | whatever the manifest's `view_type` declares; unknown if it declares none |
+| `manual` | `layout_grade`, `text_readable`; `validation_grade` assertion standalone only | whatever the manifest's `view_type` declares; unknown if it declares none |
 | `server_rest` | *nothing* (not wired) | — |
 | anything else | *nothing* | — |
 
-⚠️ **`manual` is the only route to validation grade**, via `capture_tableau_reference.py
---manual-validation-grade`, which logs a warning naming what it did **not** verify. That route was
-also *unwalkable* until round 2: `collect_manual` globs `tableau-*.png` and names each record from the
-file stem, so every name carried a `tableau-` prefix and matched nothing. The prefix is stripped now,
-so a file dropped as `tableau-<object>.png` resolves. The ceiling note in the output names each
-provider's ceiling and this route, rather than merely saying validation grade is rare.
-The manual flag is an attributable human assertion, not independent proof of the depicted workbook,
-object, revision or filter state. Likewise, `source_workbook_sha256` binds the separately declared
+[File starts](start-with-one-workbook.md) can exit 0 before screenshots arrive. With `--bundle`,
+capture matches `<page>.png` or `tableau-<page>.png` against visible pages. A unique match can
+support layout/text review, not final sign-off. `source_workbook_sha256` binds the declared
 source file at manifest creation, not the screenshot's contents.
 
-⚠️ **Grade does NOT widen scope, and the route stayed unwalkable for a second reason until #519.**
-Round 3 removed the grade⇒kind promotion (`reference_evidence.MANUAL_KIND_HINT`), so a `manual` record
-satisfies a page only when the manifest entry *declares* `view_type`. Nothing wrote one: measured
-2026-09-04, a correctly named, sha256-attributed, `--manual-validation-grade` screenshot still came
-back `UNVERIFIABLE - name only; scope unknown cannot satisfy a dashboard page`, and the hint asking
-for `view_type` named a field no flag could produce. `capture_tableau_reference.py` now DERIVES it
-from `migration-spec.json` — the name join is `object_identity.normalize`'s (whitespace-collapsed,
-casefolded, **never slugified**), a name claimed by two kinds is dropped rather than guessed, and
-`--manual-object-type` explicitly declares **kind only**. It cannot repair an unrepresentable,
-different or ambiguous object name; unsupported identity remains a gap, not a successful join.
+**Grade does not widen scope.** A manual record must declare `view_type`. The name join uses
+`object_identity.normalize` (whitespace-collapsed, casefolded, never slugified). Ambiguous names
+remain gaps. `--manual-object-type` declares kind only, not identity.
 
 ### The page mapping must be readable
 
@@ -419,10 +403,9 @@ statement of which pages exist, and a disagreement means the join cannot be trus
 
 ## Grade ceiling — stated, not implied
 
-`validation_grade` is today reachable **only** via `capture_tableau_reference.py
---manual-validation-grade`; even a `reference/` capture records `"state": {}` with a live TODO to pin
-parameter defaults, and an oracle capture is default-view-state with no `?vf_` filter pinning. So in
-practice nearly everything is layout/text grade.
+`--manual-validation-grade` is a standalone human assertion, incompatible with `--bundle` and
+not accepted by manual package admission. It cannot verify image identity, revision or state.
+Oracle images capture the default state without `?vf_` filter pinning.
 
 The ceiling note prints unless **every** evidenced page is validation-grade — one good capture must not
 silence the warning for the rest (round-1 finding 7). `--require-validation-grade` opts into treating
@@ -621,7 +604,7 @@ not choose delivery. Owned integration of published sources is unsupported (#857
 
 `numeric_obligation` defaults to `none` at construction. Always disclose `numbers_not_compared`
 when numbers were not compared with Tableau. Only an explicit request warrants
-`--require-numeric-comparison` (`required`); warn that COMPLETE is then unsupported.
+`--require-numeric-comparison` (`required`) at live start and packaging; warn that COMPLETE is then unsupported.
 Unknown keys or values, wrong types, duplicate keys or boundaries, empty, prose, identity-only
 and v1/v2 briefs refuse. Preserve working edits, repackage affected units including providers and
 certify afresh: existing receipts pin the old bytes. Never edit the brief or reuse old receipts.

@@ -1,53 +1,11 @@
 """
-purpose: fail loudly when a migration produces a PBIR report that is STRUCTURALLY INVALID -
-         a required visual role left unbound, which the engine's own definition of done grades
-         as a PASS.
+purpose: check shipping reports with Microsoft's PBIR validator, not the engine's own grade.
 usage:   python scripts/check_pbir_valid.py <bundle-or-report-dir> [...]
                                             [--json <file>] [--quiet] [--warn-only]
 
-Why this exists
----------------
-The engine can emit a report that `powerbi-report-author validate` rejects, and grade it
-`definition_of_done: warn` / `0 error` / `Viz=built`. Measured 2026-08-18 on engine 2.151.0, a
-cold run of one datasource + one downstream workbook off a live Tableau site:
-
-    v-RegionalSharea1c2c884 | clusteredColumnChart | roles: ['Category']        <-- no Y role
-    v-RevenuebyRegio864a62f6| clusteredColumnChart | roles: ['Category', 'Y']
-    v-RevenueTrend1626f5ae  | lineChart            | roles: ['Category', 'Y']
-
-    $ powerbi-report-author validate <...>.Report --format text
-    ERROR [PBIR_ROLE_REQUIRED_MISSING] x1
-    1 error(s), 0 warning(s); result=failed            exit 1
-
-    engine verdict on the same bytes: ESTATE: READY, definition_of_done: warn, 0 error, Viz=built
-
-The cause is a Tableau calc that fell back to a stub: the engine dropped the projection instead of
-binding it, and that projection was the sole occupant of a REQUIRED role. Filed upstream as #220
-(the defect) and #221 (why the engine's own gate cannot see it - `pbir_lint.py` has no required-role
-rule, and the real `validate` pre-gate in `fidelity_oracle.py` is default-off AND explicitly
-"never changes the structural aggregate" when enabled).
-
-Why here and not in the engine
-------------------------------
-It belongs in both, which is why #221 is filed. But this repo is the critic tier, and the
-`run_estate.py` ladder already exists for exactly this shape: "the exit code the engine cannot give
-you". `check_empty_model.py` is the sibling that catches a model which opens but loads no rows; this
-catches a report which does not validate at all. Until #221 lands upstream, this is the only thing
-between a stubbed calc and a customer-facing report that will not open correctly.
-
-The check is DELEGATED, not reimplemented
------------------------------------------
-This module shells out to the first-party `powerbi-report-author validate`. It deliberately does not
-parse PBIR itself: the authoritative role-requirement catalog lives in that CLI, is versioned with
-it, and reimplementing it here would drift. What this module adds is that the CLI actually RUNS, on
-every report that ships, and that its verdict BINDS.
-
-Two measured traps this module encodes
---------------------------------------
-1. **`--format json` is a false negative.** Piping it to a JSON parser returns an empty `errorCount`
-   even on a failing report. Text output plus the exit code is the reliable read, so that is what
-   this module uses. The exit code is honest: 1 = failed, 0 = passed.
-2. **The path is POSITIONAL.** `validate --path <p>` fails with `INVALID_USAGE`.
+`powerbi-report-author validate <report> --format json` owns the structural rules. Its counts
+and result live under `data`, not at the top level. Diagnostics group occurrences by code.
+Return codes and totals for review, never the CLI's private messages or file locations.
 
 Scope: `pbip/` only
 -------------------
@@ -77,6 +35,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import package_filesystem as filesystem
 from bundle_corpus import shipping_reports
 
 REPORT_NAME = "pbir-validity-check.json"
@@ -95,13 +54,7 @@ SCHEMA_GAP_DETAIL = (
 )
 _RANK = {"OK": 0, "ERROR": 1, "INVALID": 2}
 
-_HEADER_RE = re.compile(r"^(ERROR|WARN(?:ING)?)[ \t]+\[([^\]\r\n]*)\]", re.MULTILINE)
-_LOOSE_RE = re.compile(r"^(?:ERROR|WARN(?:ING)?)\b", re.MULTILINE)
 _CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-_SUMMARY_RE = re.compile(
-    r"^(\d{1,6}) error\(s\), (\d{1,6}) warning\(s\); result=(succeeded|succeededWithWarnings|failed)[ \t]*$",
-    re.MULTILINE,
-)
 
 
 def find_cli(explicit: str | None = None) -> str | None:
@@ -125,13 +78,24 @@ def find_reports(root: Path) -> list[Path]:
     return shipping_reports(root)
 
 
-def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
-    """Run the first-party validator over ONE report folder.
+def _diagnostics(data: dict) -> tuple[dict[str, int], dict[str, int]]:
+    """Read counts by code. Microsoft omits diagnostics for a clean report."""
+    groups = data.get("diagnostics", {})
+    if not isinstance(groups, dict):
+        raise ValueError("invalid diagnostics")
+    by_level: dict[str, dict[str, int]] = {"error": {}, "warning": {}}
+    for code, group in groups.items():
+        if not _CODE_RE.fullmatch(code) or not isinstance(group, dict):
+            raise ValueError("invalid diagnostic group")
+        items = group["items"]
+        if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
+            raise ValueError("invalid diagnostic items")
+        by_level[group["severity"]][code] = len(items)
+    return by_level["error"], by_level["warning"]
 
-    The exit code is the verdict; the text is parsed only to name what failed. Any execution
-    problem (timeout, crash) is reported as `error` rather than raised, so one bad report cannot
-    abort the sweep over the rest.
-    """
+
+def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
+    """Keep report defects distinct from a CLI failure or incomplete schema coverage."""
 
     def unestablished(reason: str, **extra) -> dict:
         # `reason` is fixed wording plus validator codes: raw validator text can carry URLs or paths.
@@ -139,7 +103,7 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
 
     try:
         proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            [cli, "validate", str(report), "--format", "text"],
+            [cli, "validate", str(report), "--format", "json"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -149,52 +113,45 @@ def validate_one(report: Path, cli: str, timeout: int = TIMEOUT_SEC) -> dict:
     except (subprocess.TimeoutExpired, OSError, UnicodeDecodeError) as exc:
         return unestablished(f"could not run or read validator ({type(exc).__name__})")
 
-    out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    summaries = _SUMMARY_RE.findall(out)
-    counts = summaries[0] if len(summaries) == 1 else None  # several summaries are ambiguous
-    # Only the code in an unindented header names a diagnostic; prose lines below it are never read.
-    # An unrecognisable code still marks a header; its text is never reflected.
-    headers = [(level, code if _CODE_RE.fullmatch(code) else "UNRECOGNISED") for level, code in _HEADER_RE.findall(out)]
-    defects = sorted({code for level, code in headers if level == "ERROR"})
-    gap = any(code == SCHEMA_UNREACHABLE for _level, code in headers)
-    # One decision for both paths: warnings are accounted for only when the summary count equals the
-    # warnings whose code was actually read.
-    # Every unindented ERROR/WARN line must have parsed as a header with a readable code.
-    unaccounted = (
-        not counts
-        or len(_LOOSE_RE.findall(out)) != len(headers)
-        or int(counts[1]) != len([c for lv, c in headers if lv != "ERROR"])
-        or any(c == "UNRECOGNISED" for _lv, c in headers)
-    )
+    try:
+        envelope = filesystem.parse_manifest_text(proc.stdout)
+        data = envelope["data"]
+        if "error" in envelope or not isinstance(data, dict):
+            raise ValueError("not a validation result")
+        errors, warnings = data["errorCount"], data["warningCount"]
+        if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (errors, warnings)):
+            raise ValueError("invalid validator counts")
+        defects, notices = _diagnostics(data)
+    except (filesystem._ManifestError, KeyError, TypeError, ValueError):  # pylint: disable=protected-access
+        return unestablished("validator produced no usable JSON result", exit_code=proc.returncode)
 
-    if proc.returncode != 0 and (defects or (counts and counts[0] != "0")):
-        # A real defect outranks a coverage gap, and the gap is disclosed beside it. Counts are never invented.
-        reason = "validator reported " + (", ".join(defects) or f"{counts[0]} error(s)")
-        entry = {"report": str(report), "status": "invalid", "exit_code": proc.returncode, "codes": defects}
-        if counts:
-            entry.update(errors=int(counts[0]), warnings=int(counts[1]))
+    gap = SCHEMA_UNREACHABLE in notices or SCHEMA_UNREACHABLE in defects
+    entry = {
+        "report": str(report),
+        "exit_code": proc.returncode,
+        "errors": errors,
+        "warnings": warnings,
+        "codes": sorted(defects),
+        "warning_codes": sorted(notices),
+    }
+    if proc.returncode == 1 and data.get("result") == "failed" and errors:
+        reason = "validator reported " + (", ".join(sorted(defects)) or f"{errors} error(s)")
         if gap:
             reason += f"; {SCHEMA_GAP_DETAIL}"
-        elif unaccounted:
+        elif warnings != sum(notices.values()):
             reason += "; warning coverage not established"
-        return {**entry, "schema_unreachable": gap, "reason": reason}
-    # Without a summary line (empty, garbage or a crashed CLI) this gate has no opinion on a pass.
-    if not counts:
-        return unestablished("validator produced no usable output", exit_code=proc.returncode)
-    # A warning the output does not identify cannot be shown to be unrelated to the schema gap.
-    if any(
-        [
-            gap,
-            unaccounted,
-            defects,
-            proc.returncode != 0,
-            counts[0] != "0",
-            counts[2] != ("succeededWithWarnings" if counts[1] != "0" else "succeeded"),
-        ]
+        return {**entry, "status": "invalid", "schema_unreachable": gap, "reason": reason}
+    if gap:
+        return unestablished(SCHEMA_GAP_DETAIL, exit_code=proc.returncode, schema_unreachable=True)
+    if (
+        proc.returncode
+        or errors
+        or defects
+        or warnings != sum(notices.values())
+        or data.get("result") != ("succeededWithWarnings" if warnings else "succeeded")
     ):
-        reason = SCHEMA_GAP_DETAIL if gap else "validator exit status and diagnostics disagree"
-        return unestablished(reason, exit_code=proc.returncode, schema_unreachable=gap)
-    return {"report": str(report), "status": "valid", "exit_code": 0, "codes": [], "errors": 0}
+        return unestablished("validator exit status and diagnostics disagree", exit_code=proc.returncode)
+    return {**entry, "status": "valid"}
 
 
 def scan(root: Path, cli_path: str | None = None, report_free: bool = False) -> dict:
@@ -230,6 +187,16 @@ def scan(root: Path, cli_path: str | None = None, report_free: bool = False) -> 
     }
 
 
+def warning_note(report: dict) -> str:
+    """Keep passing warnings visible in both the estate and the per-unit check."""
+    findings = report.get("findings", [])
+    warnings = sum(f.get("warnings", 0) for f in findings)
+    if not warnings:
+        return ""
+    codes = sorted({code for f in findings for code in f.get("warning_codes", [])})
+    return f" {warnings} non-blocking warning(s): {', '.join(codes)}."
+
+
 def render(report: dict) -> str:
     """Human-readable verdict, in the shape `render_empty_model` uses."""
     status = report.get("status")
@@ -237,7 +204,8 @@ def render(report: dict) -> str:
         return f"PBIR VALIDITY CHECK: SKIPPED - {report.get('reason', 'validator unavailable')}"
     scanned = report.get("reports_scanned", 0)
     if status == "OK":
-        return f"PBIR VALIDITY CHECK: OK - {scanned} report(s) pass first-party structural validation."
+        result = f"PBIR VALIDITY CHECK: OK - {scanned} report(s) pass first-party structural validation."
+        return result + warning_note(report)
     if status == "ERROR":
         lines = [
             f"PBIR VALIDITY CHECK: ERROR - the validator could not form an opinion on "

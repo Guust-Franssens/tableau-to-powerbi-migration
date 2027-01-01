@@ -1,7 +1,6 @@
 """
-purpose: capture Tableau's OWN computed values per view (the numeric oracle) plus a durable
-         view-identity manifest keyed by view LUID, from a live Tableau Cloud/Server site.
-usage:   python scripts/capture_tableau_oracle.py --out _oracle [--workbook "Superstore"] [--images] [--svg]
+purpose: capture Tableau view data and/or renders keyed by view LUID from a live Tableau Cloud/Server site.
+usage:   python scripts/capture_tableau_oracle.py --out _oracle [--images | --images-only] [--reference-best]
 
 Why this exists
 ---------------
@@ -171,6 +170,7 @@ from tableau_env import (  # noqa: E402  # pylint: disable=wrong-import-position
 # acyclic; it takes the session duck-typed for its two counters and the redactor.
 from tableau_oracle_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     DEFAULT_REST_API_VERSION,
+    FLAG_DATA_NOT_REQUESTED,
     LEG_TO_KIND,
     NOT_ATTEMPTED,
     RECOVERY_ELIGIBLE_STATUSES,
@@ -988,7 +988,7 @@ def capture_recovery_view(  # pylint: disable=too-many-arguments,too-many-positi
     api_overrides: dict[str, str] | None = None,
     max_age: int = DEFAULT_MAX_AGE_MINUTES,
 ) -> dict[str, Any]:
-    """Capture only the failed legs selected from grouped recovery evidence."""
+    """Capture only the legs selected for a visual-only run or grouped recovery."""
     max_age = validate_max_age(max_age)
     view_luid = view["id"]
     record = _base_view_record(view, max_age)
@@ -1120,7 +1120,7 @@ def _capture_renders(
     "not requested" and nothing else -- before this, absent meant that OR "never attempted", and a
     view with no establishable image was indistinguishable from a data-only capture.
     """
-    # A render-only recovery has no newly attempted data leg; it must not invent one.
+    # Without a data attempt, renders get the normal retry policy, not salvage.
     data_status = (record.get("data") or {}).get("status", "ok")
     if not wants:
         return
@@ -1463,16 +1463,16 @@ class _CaptureContext:
     wants: frozenset[str]
     api_overrides: dict[str, str]
     max_age: int
-    recovery_legs: dict[str, frozenset[str]] | None = None
+    selected_legs: dict[str, frozenset[str]] | None = None
 
     def capture(self, view: dict[str, Any]) -> dict[str, Any]:
         """Capture one view without changing capture_view's per-leg ordering or semantics."""
-        if self.recovery_legs is not None:
+        if self.selected_legs is not None:
             return capture_recovery_view(
                 self.session,
                 view,
                 self.out_dir,
-                self.recovery_legs[view["id"]],
+                self.selected_legs[view["id"]],
                 self.api_overrides,
                 max_age=self.max_age,
             )
@@ -1556,12 +1556,12 @@ def _capture_selected_views(  # pylint: disable=too-many-arguments,too-many-loca
     api_overrides: dict[str, str],
     max_age: int,
     workers: int,
-    recovery_legs: dict[str, frozenset[str]] | None = None,
+    selected_legs: dict[str, frozenset[str]] | None = None,
 ) -> Generator[dict[str, Any], None, None]:
     """Yield completion-order progress; callers sort final records if selected-order output matters."""
     if not MIN_WORKERS <= workers <= MAX_WORKERS:
         raise ValueError(f"workers must be from {MIN_WORKERS} through {MAX_WORKERS}, got {workers}")
-    context = _CaptureContext(session, out_dir, wants, api_overrides, max_age, recovery_legs)
+    context = _CaptureContext(session, out_dir, wants, api_overrides, max_age, selected_legs)
     if not views:
         return
     if workers == 1:
@@ -1646,7 +1646,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="exact published workbook LUID filter (repeatable; never matched as a caption)",
     )
-    parser.add_argument("--images", action="store_true", help="also capture /image?resolution=high per view")
+    images = parser.add_mutually_exclusive_group()
+    images.add_argument("--images", action="store_true", help="also capture /image?resolution=high per view")
+    images.add_argument(
+        "--images-only",
+        action="store_true",
+        help="capture high-resolution PNGs and any other requested renders without exporting view data (CSV)",
+    )
     parser.add_argument(
         "--svg",
         action="store_true",
@@ -2040,6 +2046,7 @@ def main(
             conflicts.append("--limit")
         for flag, active in (
             ("--images", args.images),
+            ("--images-only", args.images_only),
             ("--svg", args.svg),
             ("--pdf", args.pdf),
             ("--reference-best", args.reference_best),
@@ -2105,13 +2112,13 @@ def main(
             wants = plan.wants
             api_overrides = plan.api_overrides
             max_age = plan.max_age
-            recovery_legs = plan.legs
+            selected_legs = plan.legs
             recovery_metadata = plan.metadata
         else:
             views, workbook_names = select_views(session, args.workbook, args.limit, args.workbook_id)
             ordinary_max_age = validate_max_age(args.max_age)
             max_age = ordinary_max_age
-            recovery_legs = None
+            selected_legs = None
         _ensure_unique_output_identities(views)
         out_dir: Path = args.out
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -2141,6 +2148,10 @@ def main(
                         session, env, views, max_age=ordinary_max_age
                     )
                 capability.apply_selected_tier(capability_report, ordinary_wants, ordinary_overrides, env)
+            if args.images_only:
+                ordinary_wants.add("png")
+                legs = frozenset(_LEG_OF[kind] for kind in ordinary_wants)
+                selected_legs = {view["id"]: legs for view in views}
             wants, api_overrides = ordinary_wants, ordinary_overrides
 
         started = time.perf_counter()
@@ -2171,20 +2182,22 @@ def main(
             api_overrides=api_overrides,
             max_age=max_age,
             workers=args.workers,
-            recovery_legs=recovery_legs,
+            selected_legs=selected_legs,
         )
         selected_order = {view["id"]: index for index, view in enumerate(views)}
         try:
             for index, record in enumerate(records, len(named_records) + 1):
                 record["workbook_name"] = workbook_names.get(record["workbook_luid"])
+                if args.images_only:
+                    record["flags"] = [FLAG_DATA_NOT_REQUESTED]
                 named_records.append(record)
                 if on_progress:
                     on_progress(index, len(views))
-                if recovery_legs is None:
+                if selected_legs is None:
                     log_progress(index, len(views), record, session.redact_text)
                 else:
                     log_progress(
-                        index, len(views), record, session.redact_text, selected_legs=recovery_legs[record["view_luid"]]
+                        index, len(views), record, session.redact_text, selected_legs=selected_legs[record["view_luid"]]
                     )
         finally:
             records.close()

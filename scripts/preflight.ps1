@@ -21,14 +21,15 @@
   absent.
 
 .PARAMETER Update
-  Session-start only. Upgrades the npm bridge CLIs, but ONLY when they are below the correctness
+  Session-start only. Syncs this checkout's .venv with uv (bootstraps missing uv with user pip)
+  and verifies the installed t2p launcher. Upgrades npm bridge CLIs ONLY below the correctness
   FLOOR (see $cliFloor) -- a floor check, not a blind `@latest`. Being above the floor is fine and is
   left alone; being above the recorded known-good matrix raises a WARN instead, because that is when
   the version-specific Gotchas in .github/agents/ need re-verification.
 
   TIMING RULE (the `when` is what makes this safe):
     - Session start, nothing in flight -> `-Update` is safe. The floor is a correctness floor.
-    - Migration start (orchestrator step 0) -> plain preflight, NEVER `-Update`.
+    - Migration start (dispatcher) -> plain preflight, NEVER `-Update`.
     - Mid-migration -> never. Swapping the validator under a half-built report is worse than a
       slightly old CLI.
 
@@ -131,6 +132,68 @@ function Add-Cli([string]$Cmd, [string]$Tier, [string]$Hint, [string]$DoctorId =
         -DoctorId $DoctorId -DoctorReason 'command_missing' -DoctorRemedy $DoctorRemedy
 }
 
+function Initialize-ToolkitPython {
+    $ErrorActionPreference = 'Stop'
+    $env:UV_PROJECT_ENVIRONMENT = Join-Path $repoRoot '.venv'
+    $existing = Get-Item -LiteralPath $env:UV_PROJECT_ENVIRONMENT -Force -ErrorAction SilentlyContinue
+    if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The checkout .venv is redirected. Use a local directory in this checkout.'
+    }
+    $bin = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts'
+    $runner = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $prefix = @()
+    if (-not $runner) {
+        # A user pip install need not put Scripts on PATH, even in the next shell.
+        foreach ($name in 'py.exe', 'python.exe') {
+            $runner = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $runner) { continue }
+            $prefix = @()
+            if ($name -eq 'py.exe') { $prefix = @('-3') }
+            & $runner @prefix -I -c 'import sys; sys.exit(sys.version_info < (3,11) or sys.prefix != sys.base_prefix)'
+            if ($LASTEXITCODE -eq 0) { break }
+            $runner = $null
+        }
+        if (-not $runner) { throw 'Install uv or Python 3.11+ with pip outside a virtual environment.' }
+        $prefix += @('-E', '-P')
+        & $runner @prefix -c 'import importlib.util,sys; sys.exit(10 if importlib.util.find_spec(''uv'') is None else 0)'
+        if ($LASTEXITCODE -eq 10) {
+            & $runner @prefix -m pip install --user --no-input uv
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install uv. Check user pip access or install uv separately.' }
+        }
+        elseif ($LASTEXITCODE -ne 0) { throw 'Cannot check for the uv module. Check the system Python installation.' }
+        $prefix += @('-m', 'uv')
+    }
+
+    # uv's local wheel cache need not notice a change to scripts/t2p.py alone.
+    $refresh = @()
+    $facade = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Lib\site-packages\t2p.py'
+    if (-not (Test-Path -LiteralPath (Join-Path $bin 't2p.exe') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $facade -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $facade).Hash -ne (Get-FileHash -LiteralPath (Join-Path $repoRoot 'scripts\t2p.py')).Hash) {
+        $refresh = @('--reinstall-package', 'tableau-to-pbi-migration')
+    }
+    & $runner @prefix sync --project $repoRoot --all-extras --no-extra dev --no-editable --inexact @refresh
+    if ($LASTEXITCODE -ne 0) { throw 'uv sync failed. Upgrade uv if --no-extra is unknown; check package access and .venv file locks.' }
+
+    # --help alone exits before the CLI checks its installed checkout.
+    $probe = 'import os,sys,t2p; root,reason,code=t2p._installed_root(); sys.exit(code or not os.path.samefile(root,sys.argv[1]))'
+    & (Join-Path $bin 'python.exe') -I -B -c $probe $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw 'The installed t2p is not bound to this checkout. Check its .venv.' }
+    & (Join-Path $bin 't2p.exe') start --help > $null
+    if ($LASTEXITCODE -ne 0) { throw 'The local t2p launcher failed. Check its .venv.' }
+    $env:PATH = "$bin;$env:PATH"
+}
+
+if ($DoctorDiagnostics) { $Update = $false }
+if ($Update) {
+    Write-Host 'Preparing the checkout environment and checking .venv\Scripts\t2p.exe ...'
+    try { Initialize-ToolkitPython }
+    catch {
+        Write-Host "TOOLKIT SETUP FAILED: $($_.Exception.Message) Rerun session preflight after repair."
+        exit 1
+    }
+}
+
 # --- Python (the bootstrap-critical one this whole file exists to check without needing Python) ---
 $py = Get-Command python -ErrorAction SilentlyContinue
 if ($py) {
@@ -144,13 +207,13 @@ if ($py) {
         'Install Python 3.11+ (pyproject requires >=3.11); ensure it precedes the Store alias on PATH.' `
         -DoctorId 'python_runtime' -DoctorReason 'runtime_unavailable_or_old' -DoctorRemedy 'install_python'
     foreach ($m in @(
-            @('lxml', 'critical', 'uv sync - the deterministic parser imports lxml.etree.'),
-            @('jsonschema', 'critical', 'uv add jsonschema (validates migration-spec.json against the schema).'),
-            @('tableauhyperapi', 'optional', 'uv sync --extra extract (materializes .hyper extracts to CSV).'),
-            @('playwright', 'optional', 'uv add playwright (harvester + validator screenshots).'),
-            @('PIL', 'optional', 'uv add pillow (showcase gallery composition).'))) {
+            @('lxml', 'critical', 'the deterministic parser'),
+            @('jsonschema', 'critical', 'migration-spec.json validation'),
+            @('tableauhyperapi', 'optional', 'extract materialization'),
+            @('playwright', 'optional', 'screenshots'),
+            @('PIL', 'optional', 'showcase gallery composition'))) {
         & python -c "import $($m[0])" 2>$null
-        Add-Check "python: $($m[0])" $m[1] ($LASTEXITCODE -eq 0) $(if ($LASTEXITCODE -eq 0) { 'importable' } else { 'not importable' }) $m[2] `
+        Add-Check "python: $($m[0])" $m[1] ($LASTEXITCODE -eq 0) $(if ($LASTEXITCODE -eq 0) { 'importable' } else { 'not importable' }) "Use the checkout's .venv for $($m[2]); repair with -Update at session start." `
             -DoctorId "python_$($m[0])" -DoctorReason 'import_failed' -DoctorRemedy 'sync_python_dependencies'
     }
 }
@@ -513,8 +576,8 @@ Add-Cli 'powerbi-desktop' 'critical' 'npm install -g @microsoft/powerbi-desktop-
 #   * Power BI Desktop auto-updated and silently broke the bridge's exe discovery (see below).
 #
 # Deliberately OPT-IN and deliberately ADVISORY:
-#   * it needs the network and costs ~5s (measured), and the orchestrator runs plain preflight on
-#     EVERY invocation - a mandatory network round trip there would be a tax on every migration;
+#   * it needs the network and costs ~5s (measured), and the dispatcher runs plain preflight at
+#     EVERY migration start - a mandatory network round trip there would be a tax on every migration;
 #   * being behind is NOT an error. The timing rule still governs: upgrading mid-migration is worse
 #     than being slightly old. So this never fails the run and never upgrades anything - it tells you
 #     what to look at BETWEEN migrations.
@@ -620,23 +683,76 @@ Add-Check 'Power BI Desktop' 'critical' ([bool]$desktop) `
 $pinVerdict = Get-DesktopPinVerdict -Configured $desktopPathConfigured -Valid $desktopPathValid
 Add-Check 'PBI_DESKTOP_PATH (optional Desktop pin)' $pinVerdict.Tier $pinVerdict.Ok $pinVerdict.Detail $pinVerdict.Hint
 
-# --- Privacy Levels: a MANUAL prerequisite this script cannot verify -------------------------------
-# Opening a model that spans more than one data source raises a modal ("Potential security risk: This
-# file uses multiple data sources...") BEFORE the model loads. Federated datasources are normal in real
-# Tableau workbooks, so most migrations hit it.
-#
-# It is worse for an agent than for a person: it blocks at LOAD, so it stalls before any refresh call
-# and no automation can dismiss it. Measured 2026-08-05, a run sat past 450s on this while
-# refresh_pbip_model.py's own refresh timeout never fired - that timeout covers the refresh, not the
-# open. To a supervising agent it looks like a hang with no error.
-#
-# This is stated rather than checked ON PURPOSE. Desktop ships as an MSIX package and keeps the setting
-# in the package's private settings.dat hive, which needs SeRestorePrivilege to load and is locked while
-# Desktop runs; there is no supported read path. Asserting a check we cannot actually perform would be
-# worse than an honest reminder.
-Add-Check 'Privacy Levels (manual)' 'optional' $true `
-    'VERIFY BY HAND: Options > Global > Privacy > "Always ignore Privacy Level settings"' `
-    'Without it, any MULTI-SOURCE model blocks on a modal at open and an unattended refresh hangs with no error.'
+# --- Desktop options (#950): set and announced, never a blocker ------------------------------------
+# Migrated custom SQL raises a native-query approval dialog, and a multi-source model raises a privacy
+# dialog at OPEN, before any refresh call (measured 2026-08-05: a run sat past 450s on it). Either stops
+# an agent until a human acts. Undocumented; measured on a Store Desktop only, in User.zip's
+# UserInterface/Settings.xml: Options > Global > Security "Require user approval for new native database
+# queries" is DisableNativeDbQueries (unticked l1, ticked l0), and Options > Global > Privacy is
+# GlobalPrivacyLevel (l2 always combine by each source's level, l1 by each file's level, the default,
+# l0 always ignore). Desktop writes both on OK and a running Desktop re-reads them. Only a known value of
+# exactly one entry is rewritten, every other entry (Credentials.bin too) must read back byte-identical
+# before an atomic replace, and anything else leaves that entry alone and warns.
+function Read-ZipEntries([string]$Zip) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        foreach ($e in $archive.Entries) {
+            $buffer = New-Object IO.MemoryStream; $s = $e.Open(); $s.CopyTo($buffer); $s.Dispose()
+            "$($e.FullName)=$([Convert]::ToBase64String($buffer.ToArray()))"
+        }
+    } finally { $archive.Dispose() }
+}
+function Set-DesktopSettings([string]$Zip, [Collections.IDictionary]$Wanted) {
+    # $Wanted maps an entry Type to its known values, target first. Returns Type -> kept, set or $null.
+    $result = [ordered]@{}
+    foreach ($type in $Wanted.Keys) { $result[$type] = $null }
+    $tmp = "$Zip.t2p-tmp"
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $name = 'UserInterface/Settings.xml'
+        $before = @(Read-ZipEntries $Zip)
+        $settings = @($before | Where-Object { $_.StartsWith("$name=") })
+        if ($settings.Count -ne 1) { return $result }
+        $latin1 = [Text.Encoding]::GetEncoding(28591)  # one char per byte: every other byte round-trips
+        $text = $latin1.GetString([Convert]::FromBase64String($settings[0].Substring($name.Length + 1)))
+        $edited = @()
+        foreach ($type in $Wanted.Keys) {
+            $hits = [regex]::Matches($text, "Type=`"$type`" Value=`"([^`"]*)`"")
+            if ($hits.Count -ne 1 -or [regex]::Matches($text, $type).Count -ne 1) { continue }
+            $value = $hits[0].Groups[1].Value
+            if ($value -ceq $Wanted[$type][0]) { $result[$type] = 'kept' }
+            elseif ($Wanted[$type] -ccontains $value) {
+                # The type occurs once, so this replaces exactly its own entry.
+                $text = $text.Replace($hits[0].Value, "Type=`"$type`" Value=`"$($Wanted[$type][0])`"")
+                $edited += $type
+            }
+        }
+        if (-not $edited) { return $result }
+        $new = $latin1.GetBytes($text)
+        Copy-Item -LiteralPath $Zip -Destination $tmp -Force -ErrorAction Stop
+        $archive = [IO.Compression.ZipFile]::Open($tmp, 'Update')
+        try { $s = $archive.GetEntry($name).Open(); $s.SetLength(0); $s.Write($new, 0, $new.Length); $s.Dispose() }
+        finally { $archive.Dispose() }
+        $expected = $before | ForEach-Object { if ($_ -ceq $settings[0]) { "$name=$([Convert]::ToBase64String($new))" } else { $_ } }
+        if ((@(Read-ZipEntries $tmp) -join "`n") -cne ($expected -join "`n")) { return $result }
+        foreach ($wait in 500, 2000, 0) {  # a virus scanner can hold the zip briefly; Replace then fails changing neither file
+            if ((@(Read-ZipEntries $Zip) -join "`n") -cne ($before -join "`n")) { return $result }  # Desktop wrote meanwhile
+            try { [IO.File]::Replace($tmp, $Zip, [NullString]::Value); foreach ($type in $edited) { $result[$type] = 'set' }; return $result }
+            catch { Start-Sleep -Milliseconds $wait }
+        }
+        return $result
+    } catch { return $result } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+}
+if (-not $DoctorDiagnostics) {
+    $desktopOptions = Set-DesktopSettings (Join-Path $HOME 'Microsoft\Power BI Desktop Store App\User.zip') `
+        ([ordered]@{ DisableNativeDbQueries = 'l1', 'l0'; GlobalPrivacyLevel = 'l0', 'l1', 'l2' })
+    foreach ($row in @(
+            @('DisableNativeDbQueries', 'Native-query approval', "Switched off Power BI Desktop's native-query approval prompt so migrated custom SQL does not stop agent refreshes; undo in File > Options and settings > Options > Global > Security.", "Preflight could not confirm or switch off Power BI Desktop's native-query approval; while it is on, migrated custom SQL stops agent refreshes on a dialog. Switch off File > Options and settings > Options > Global > Security > 'Require user approval for new native database queries' once."),
+            @('GlobalPrivacyLevel', 'Privacy levels', "Set Power BI Desktop to always ignore privacy levels, so sources combine without isolation in all your Desktop files; change it back under File > Options and settings > Options > Global > Privacy.", "Preflight could not confirm or set Power BI Desktop to ignore privacy levels; a multi-source model then stops at open on a privacy dialog. Choose File > Options and settings > Options > Global > Privacy > 'Always ignore Privacy Level settings' if combining sources without isolation is acceptable."))) {
+        if ($desktopOptions[$row[0]] -eq 'set') { Add-Check $row[1] 'recommended' $true $row[2] }
+        elseif ($desktopOptions[$row[0]] -ne 'kept') { Add-Check $row[1] 'recommended' $false 'not confirmed' $row[3] }
+    }
+}
 
 # --- .NET SDK (builds tools/tmdl_oracle, the TMDL gate's parser) ---
 # NOTE: this replaced an older check for Microsoft.AnalysisServices.Tabular.dll under
@@ -685,10 +801,10 @@ if ($py) {
     }
 }
 Add-Check 'ADOMD client (bundled with Desktop)' 'critical' $adomdOk $adomdDetail `
-    'For missing pythonnet, run uv sync --all-extras --no-editable and use the toolkit .venv. Otherwise install or repair Power BI Desktop. Then re-run.' `
+    'For missing pythonnet, use the toolkit .venv prepared by session preflight. Otherwise install or repair Power BI Desktop. Then re-run.' `
     -DoctorId 'adomd_client' -DoctorReason $adomdReason -DoctorRemedy 'restore_adomd'
 
-Add-Cli 'uv' 'optional' 'Install uv for env/dependency management (uv venv && uv sync).'
+Add-Cli 'uv' 'optional' 'Session-start -Update can also run uv as a Python module without a PATH entry.'
 Add-Cli 'az' 'optional' 'Azure CLI - only for Fabric REST / token-based operations.'
 
 # --- Fabric token TENANT: a token that mints successfully can still be for the WRONG tenant (#124) --

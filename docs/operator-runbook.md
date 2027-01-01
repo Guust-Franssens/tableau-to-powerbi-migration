@@ -3,9 +3,8 @@
 **Audience:** the engineer sitting at the keyboard during a live migration, who may never have seen
 this repo before. Read it top to bottom once the day before; use it as a lookup table on the day.
 
-**Scope:** an *estate* migration — a whole Tableau site, or a folder of workbooks — from survey
-through to items landing in a Fabric **landing-zone** workspace. A single-workbook migration is the
-same pipeline with steps 1–4 skipped.
+**Scope:** local workbook or folder, live workbook, project or site. Deployment to a Fabric
+**landing-zone** workspace requires separate explicit agreement.
 
 > **This repository is PUBLIC.** Nothing here names a customer, tenant, site, workspace, host or
 > token. Every real value is a placeholder — `<site>`, `<workspace-id>`, `<tenant-id>`, `<bundle>` —
@@ -15,35 +14,33 @@ same pipeline with steps 1–4 skipped.
 
 ## Start here
 
-Install this toolkit in Windows PowerShell ([prerequisites](#11-tooling)):
+Clone the toolkit in Windows PowerShell, then run [session preflight](#11-tooling) from its root:
 
 ```powershell
 git clone https://github.com/Guust-Franssens/tableau-to-powerbi-migration.git
 cd tableau-to-powerbi-migration
-uv venv
-uv sync --all-extras --no-editable
-
-$toolkit = (Get-Location).Path
-$t2p = Join-Path $toolkit '.venv\Scripts\t2p.exe'
-& $t2p doctor
 ```
 
-Resolve doctor blockers before continuing.
+After preflight succeeds, set `$t2p = (Resolve-Path '.\.venv\Scripts\t2p.exe').Path` in each new
+shell. Use `.\.venv\Scripts\python.exe` for Python commands. No global PATH change is needed.
 
-For a local workbook, use the [single-workbook guide](start-with-one-workbook.md).
-For folders, datasources or whole-site expert operations, use the [manual pipeline](#2-the-happy-path).
-For an **approved live project**:
+For **one local workbook**, use `& $t2p start --file '<path-to-workbook>'`. Plain tooling
+preflight still applies, but no Tableau configuration, `--env` or doctor is needed. Exit 0 means
+conversion only. [Continue in the same run](start-with-one-workbook.md) with missing screenshots.
+Folders and datasources use the [manual pipeline](#2-the-happy-path).
+
+For an **approved live project**, resolve doctor blockers before starting:
 
 ```powershell
+& $t2p doctor
 & $t2p start --project '<exact-name-or-LUID>' --session-id '<real-session-UUID>'
 & $t2p status --run '<absolute-run>'
 ```
 
-Use the absolute run printed by `start`; the assessment stage of a scoped start reads the site's workbook, datasource and project
-listings only (no usage, IAM or scoring; run `t2p assess` for the estate assessment), and exit 0 means capture only.
-After successful capture, continue with the [agent handoff](../AGENTS.md#starting-a-migration--the-dispatchers-job):
-package-generated briefs, START_READY / 0 before builders or validators, and independent Tableau sign-off.
-Keep status output private. Doctor checks tooling, not source access or migration readiness.
+Project assessment reads only workbook, datasource and project listings (use `t2p assess` for
+estate assessment). Project exit 0 means capture only. Continue with the [agent handoff](#15-scope-and-handoff).
+Use the absolute run printed by `start`. Read-only `status` reports recorded failures as findings
+even when the run is assessable. Keep output private. Doctor does not prove access or readiness.
 
 [Installation details](../scripts/README.md#narrow-t2ppy-pilot-refs-749--773) ·
 [Doctor troubleshooting](#doctor-fallback).
@@ -125,8 +122,15 @@ call retains `-Update -CheckUpstream`. An ordinary dependency failure uses prefl
 | **migration start** | `preflight.ps1` (plain) | confirm READY without swapping tools mid-flow |
 | **mid-migration** | **never** | swapping the validator under a half-built report is worse than a slightly old one |
 
-Exit codes ✅ verified (the render block at the end of `preflight.ps1` — `$criticalMissing` decides,
-nothing else does; cited by symbol because the line numbers drift on every edit):
+The dispatcher runs `-Update` once per session. Delegates use that checkout's `.venv` without
+repeating setup. The sync excludes the `dev` extra and leaves existing tools installed. If `uv` is not on
+PATH it looks for the Python module using `py -3` or `python` (3.11+ outside a venv). Only when
+missing does it use that interpreter's `-m pip install --user --no-input uv`. If user installs
+are unavailable, install `uv` through your approved package manager and rerun session preflight.
+It checks the regular `t2p` install against this checkout and runs the remaining checks with
+the local Python. Setup failure stops before migration. Plain preflight and doctor never install.
+
+Exit codes:
 
 | exit | meaning |
 |---|---|
@@ -158,7 +162,7 @@ cannot run without it** ✅ verified — `deploy_estate.py` mints its token by s
 
 `adomd_client` loads `Microsoft.PowerBI.AdomdClient.dll` from beside the installed Desktop through
 `pythonnet`. The `desktop` extra installs `pythonnet` only on Windows and is included in
-`uv sync --all-extras --no-editable`. For `pythonnet_missing`, rerun that sync in the toolkit
+`uv sync --all-extras --no-extra dev --no-editable --inexact`. For `pythonnet_missing`, rerun that sync in the toolkit
 checkout and use its `.venv`. For `assembly_missing`, install or repair Desktop; there is no
 separate client download. The check gates **nothing in steps 1 to 6**.
 `PBI_DESKTOP_PATH` is an optional override, not a pin: unset is fine, a
@@ -171,7 +175,7 @@ hard-coded number.
 `scripts/preflight.ps1` is the environment contract: required tools, plugins, MCP servers, Python
 dependencies, Desktop assumptions and version floors, with a repair hint beside each miss. If setup
 guidance is thin, improve its hint through approved contributor work rather than adding a second recipe.
-`-Update` is a **floor check, not blind `@latest`**; at or above the floor it does nothing.
+For npm CLIs, `-Update` is a **floor check, not blind `@latest`**; at or above the floor it does nothing.
 The current CLI floors/known-good matrix are `$cliFloor` / `$cliKnownGood` in `preflight.ps1`;
 the plugin policy is `$pluginPolicy`. These are correctness floors, not suggestions. Historically,
 older report validators green-lit reports missing
@@ -224,8 +228,8 @@ Before removing a second engine copy, confirm it has no uncommitted or unpushed 
 
 #### Updating the Power BI plugin and CLIs (between sessions)
 
-`-Update` repairs **only below-floor npm CLIs**, never the plugin, unreadable versions or prereleases.
-It does not install anything at/equal/above the floor. `sync_installed_skills.py` refreshes this
+For Power BI tooling, `-Update` repairs **only below-floor npm CLIs**, never the plugin, unreadable versions or prereleases.
+It leaves npm CLIs at or above the floor untouched. `sync_installed_skills.py` refreshes this
 repo's reusable bundles, **not** the upstream Power BI plugin.
 
 1. **Prepare, do not install in a running session.** Finish/checkpoint and push work; ensure no
@@ -403,7 +407,7 @@ command and arguments once**, from the verified repository root:
 
 - **Session start** (`AGENTS.md`, `.github/copilot-instructions.md`, this runbook or the session-start
   example in `scripts/README.md`): retain `-Update -CheckUpstream`.
-- **Migration personas** (`tableau-migrator`, `dry-run-operator`), a migration-start call or the
+- **Migration persona** (`dry-run-operator`), a migration-start call or the
   Doctor fallback: return to **plain preflight**, with neither update flag.
 - **Single-workbook setup** (`docs/start-with-one-workbook.md`): retain its `-Update`.
 
@@ -586,8 +590,7 @@ licensed identity suffices ✅ verified from the module's own comment.
 
 **Steps 1–6 never open Desktop** ✅ verified (`run_estate.py`: *"never opens Power BI Desktop"*).
 Prepare Desktop for the per-workbook agent phase and visual verification. Preflight checks
-installation; the privacy and native-query choices below require informed human decisions,
-not mandatory setting changes.
+installation and sets the two Desktop options below, saying so when it changes one.
 
 **a. Desktop and its bundled client: preflight checks both, and nothing needs pinning.** Open a model
 with `python scripts/open_desktop.py <pbip>`. It looks Desktop up live at every launch (a valid
@@ -595,29 +598,16 @@ with `python scripts/open_desktop.py <pbip>`. It looks Desktop up live at every 
 bridge and fits the frame; `--check` starts nothing and prints which exe it would use. Leave
 `PBI_DESKTOP_PATH` unset unless you need a specific install. A Desktop auto-update needs no re-pin.
 
-**b. Privacy isolation is a human choice.** Desktop's **Options → Global → Privacy** includes
-**"Always ignore Privacy Level settings"**. Preflight cannot inspect this setting, and agents must
-not disable it automatically. Keeping isolation on can raise a multi-source security dialog
-*before the model loads*; that is a human stop, not permission to bypass the dialog.
+**b. Privacy levels: preflight sets "Always ignore Privacy Level settings".** Otherwise a
+multi-source model stops on a privacy dialog *before it loads*. The option applies to all your
+Desktop files, and Microsoft warns that ignoring privacy levels
+[could expose sensitive or confidential data](https://learn.microsoft.com/en-us/power-query/privacy-levels);
+change it back under **Options → Global → Privacy**. If preflight cannot set it, it warns. A privacy
+dialog that still appears is a human stop.
 
-Ignoring privacy levels lets Power Query combine sources without isolating them. Refresh executes
-the **real working artifact**, not an isolated probe, so there is no probe-based protection against
-cross-source disclosure. Leave isolation on whenever the sources require it and have a human
-resolve the dialog without weakening that policy.
-
-**c. Native-query approval is a separate human choice.** Tableau custom SQL can produce a
-`Value.NativeQuery(...)` partition. Desktop may ask permission to execute it under the user's
-database credentials. **Options → Global → Security → "Require user approval for new native
-database queries"** controls this safeguard. Disabling it is not a toolkit prerequisite.
-Consider the risk before changing it, particularly on an analyst's laptop.
-
-Approval is keyed to the exact query text and is user- and machine-scoped; changed SQL or another
-recipient can require fresh approval. The prompt is Desktop-specific, not a Service/gateway/XMLA
-refresh prompt. Neither `EnableFolding` nor an alternative `Sql.Database(..., [Query=...])` removes
-the approval requirement. See [Microsoft's native-query guidance](https://learn.microsoft.com/en-us/power-query/native-database-query).
-Any setting change belongs to a human in the Desktop UI, never registry workarounds or automated
-prompt dismissal. Neither privacy isolation nor native-query approval must be disabled to use
-this toolkit; resulting dialogs remain human stops.
+**c. Native-query approval: preflight switches it off,** so migrated custom SQL does not stop agent
+refreshes; if it cannot, it warns and you switch it off once. If the dialog still appears, it is a
+human stop that the agent never clicks.
 
 Concurrent Desktop instances are **fine** — the Bridge addresses one by `--pid` natively. What is
 *not* fine is an unnamed lookup with several running: that is a coin flip, and it is a deliberate
@@ -626,12 +616,12 @@ error, not bad luck. Note your PID when you open one, and close only what you op
 
 ### 1.5 Scope and handoff
 
-The normal front door is `python scripts\start_migration.py` for the named scope; it allocates once
-and prints absolute run/bundle/handover/reference paths. Repo-local `_runs` is the default;
-`--runs-parent` is opt-in. Do not pre-allocate a second run or silently widen scope. Local folders,
-`.twb/.twbx` and `.tds/.tdsx` use the expert/manual routes in §2 or the
-[one-workbook guide](start-with-one-workbook.md). Published `sqlproxy` source calcs live on the server;
-fetch the `.tds/.tdsx` as evidence rather than infer a complete model from a dependent workbook.
+`t2p start` selects `--file` or `--project`, never both. The [underlying script](../scripts/README.md#run-setup)
+also supports live workbook and site scopes. Repo-local `_runs` is the default. On Windows,
+`--file` checks the next run and unit paths before allocation and selects `%USERPROFILE%\t2p\_runs`
+if the default is too deep. Explicit `--runs-parent` is never changed. Use the printed run path.
+Never pre-allocate a second run or widen scope. Published `sqlproxy` calculations
+require the `.tds/.tdsx` definition. Obtain it only within authorized scope; never infer it.
 
 Use the [dispatcher defaults](../AGENTS.md#starting-a-migration--the-dispatchers-job): faithfully
 re-create the requested workbook, project or site locally. No questionnaire. A credential, sign-in
@@ -660,8 +650,10 @@ Unavailable dispatch blocks work; never substitute inline work or fabricate a sp
 
 The migrator prepares; `package_unit.py` generates the [migration brief](../scripts/README.md#current-packaged-numeric-scope-authority-363)
 at `<package>/migration-brief.md`. Pass it with the request in each subsequent delegation.
-Never supply or edit it. Numeric comparison defaults to `none`. Only an explicit request to compare
-numbers warrants `--require-numeric-comparison`; warn up front that COMPLETE is then unavailable.
+Never supply or edit it. Numeric comparison defaults to `none`. Only on explicit request pass
+`--require-numeric-comparison` **both at live start and when packaging**; warn up front that COMPLETE
+is then unavailable. Live starts use `--images-only --reference-best` by default; the flag switches
+to `--images --reference-best` to export CSV too. Export is not comparison.
 Disclose `numbers_not_compared` at closeout when numbers were not compared with Tableau.
 If the checker rejects an outdated package, preserve it. Repackage in a fresh location including
 any providers, repeat entry checks, carry forward reviewed edits and certify again.
@@ -678,15 +670,13 @@ Builders and validator wait for the complete current package-cohort
 The verified contract comes from `refresh_pbip_model.py`; re-read it before quoting a timeout. The
 [refresh skill](../.github/skills/pbip-model-refresh/SKILL.md) owns the procedure.
 
-Desktop UI Automation is the standard refresh route. Agents use the skill's qualified
-`--automatic-source-scope` procedure for Desktop's Refresh and guarded Save; never drop the flag
-or switch routes on refusal. The absolute backstop is **3600 s**, configurable with
+Desktop UI Automation is the standard refresh route. The absolute backstop is **3600 s**, configurable with
 `--refresh-absolute-timeout-seconds`. `REFRESH_STATUS` lines report phase, Process job count and
-dialog title; `REFRESH_SUMMARY` summarizes progress. Only the `REFRESH:` verdict decides.
+dialog title; `REFRESH_ATTENTION` asks a human to check Desktop without stopping the run;
+`REFRESH_SUMMARY` summarizes progress. Only the `REFRESH:` verdict decides.
 
-An operator can run the whole sequence in one command: `t2p refresh <pbip-or-folder>` opens a new
-Desktop, refreshes it, Saves and closes it (a skipped or failed close prints the PID and can leave that Desktop running), and streams the same progress. It passes no
-`--automatic-source-scope`, so agents keep the two-step route
+`t2p refresh <pbip-or-folder>` runs the whole sequence in one command: it opens a new
+Desktop, refreshes it, Saves and closes it (a skipped or failed close prints the PID and can leave that Desktop running), and streams the same progress
 ([refresh skill](../.github/skills/pbip-model-refresh/SKILL.md#one-step-open-refresh-save-close-863)).
 
 While a launch waits, `t2p desktop observe --pid <pid>` (`t2p refresh` prints the PID at once), or
@@ -732,8 +722,9 @@ reference readiness under the [conversion, dispatch and fidelity boundaries](ref
 
 | source | manual capture command | limits |
 |---|---|---|
-| Tableau Public URL or local `.twb/.twbx` | `python scripts/capture_tableau_reference.py migrations/workbooks/<slug> [--public-url <url> --view <view>]` | Per-record provenance/capabilities in `reference/manifest.json`; adopts manual `tableau-*.png`. An existing manifest short-circuits to exit 0: use `--force`, then recheck readiness. |
-| Tableau Server/Cloud | `python scripts/capture_tableau_oracle.py --out <absolute-run>/oracle --images --reference-best [--workbook "<published name>"]` | Live REST image export; default-state imagery is layout/text only, not numeric fidelity proof. |
+| Local workbook | [Same-run screenshot intake](start-with-one-workbook.md#continue-in-the-same-session) | Use the retained source and bundle, without `--force`. |
+| Tableau Public URL | `python scripts/capture_tableau_reference.py migrations/workbooks/<slug> --public-url <url> --view <view>` | Check `reference/manifest.json` and readiness; an existing manifest may be cached. |
+| Tableau Server/Cloud | `python scripts/capture_tableau_oracle.py --out <absolute-run>/oracle --images-only --reference-best [--workbook "<published name>"]` | Default-state imagery is layout/text only. Replace `--images-only` with `--images` for explicitly requested numeric export. |
 
 **Exit 4 is "no views selected"**, a wrong/over-narrow target, **not** "capture is impossible";
 **exit 3** is a total non-credential failure. `--out` is required (omitting it is argparse exit 2).
@@ -747,7 +738,7 @@ Credentials come from ignored `.env` or exported environment (the latter wins), 
 For dashboards, include `--reference-best`: it probes `svg` → `pdf` → `png_high`, recording the
 best answered rung, per-rung verdicts and versions in `render_capability`. Never infer this from a
 version string or Cloud behaviour. Report each reference's provider/capabilities/grade/ceiling in
-private run evidence and `limitations_encountered`; oracle default-state images remain layout/text grade even
+private run evidence; oracle default-state images remain layout/text grade even
 when copied into `reference/`. The ladder raises the ceiling within text grade, never the grade.
 See [reference capture](reference-capture.md). Independent validation compares the shipped tree to
 Tableau with data, including labels/layout/interactions and commissioned values; structural checks
@@ -766,7 +757,6 @@ These are **expert/manual routes**, not a second normal front door:
 |---|---|
 | Server/Cloud site | Survey → assess → lineage → harvest → convert below; providers before consumers only for commissioned shared work. |
 | Folder of `.twb/.twbx` | `python scripts/run_estate.py --input <folder> --output <absolute-run>/bundle`; parsed specs determine local ordering. |
-| One `.twb/.twbx` | `python scripts/parse_tableau.py <file> -o <spec>`, then conversion, references and task-tool dispatch as in the [one-workbook guide](start-with-one-workbook.md). |
 | `.tds/.tdsx` | `parse_tableau.py` accepts it directly; model-first phase, no report. |
 
 | # | command | ~time (38 wb / 55 assets) | produces |
@@ -775,7 +765,7 @@ These are **expert/manual routes**, not a second normal front door:
 | 2 | `python scripts/assess_estate.py --out _assessment --survey _assessment/estate_survey.json` | ⚠️ ~34 s | `report.md`, `assessment.json`, `estate.db` |
 | 3 | `python scripts/tableau_lineage.py --plan --survey _assessment/estate_survey.json` | seconds | model-first order — **survey edges override the Metadata API** |
 | 4 | `python scripts/harvest_estate_assets.py --out _sweep` | ✅ **120 s / 55 assets** | `_sweep/assets/*`, `parse-sweep.md` |
-| 5 | `python scripts/run_estate.py --input _sweep/assets --output _bundle --scope-survey _assessment/estate_survey.json [--storage-decision <file.json>]` | ✅ **81.7 s of recorded phases** (engine 41.3 s, provenance 38.7 s; predates the scope bridge) | `_bundle/` |
+| 5 | `python scripts/run_estate.py --input _sweep/assets --output _bundle --scope-survey _assessment/estate_survey.json --tableau-live-lookup [--storage-decision <file.json>]` | ✅ **81.7 s of recorded phases** (engine 41.3 s, provenance 38.7 s; predates the scope bridge) | `_bundle/` |
 | 6 | `python scripts/deploy_estate.py --bundle _bundle --workspace <workspace-id> --tenant <tenant-id> --estate-db _assessment/estate.db --journal _bundle/deploy-journal.jsonl` | ⚠️ **~25 s per item** — budget 30 min for 75 items | items in the landing zone |
 
 When an operator supplies `--storage-decision`, keep that JSON file outside the destructive bundle
@@ -988,11 +978,15 @@ answer.
 
 #### Site scope snapshot
 
-For a **site run**, pass the exact survey selected in steps 1–2:
+For an **authorized live site run**, pass the exact survey selected in steps 1–2:
 
 ```powershell
-python scripts\run_estate.py --input <run>\assets --output <run>\bundle --scope-survey <run>\assessment\estate_survey.json
+python scripts\run_estate.py --input <run>\assets --output <run>\bundle --scope-survey <run>\assessment\estate_survey.json --tableau-live-lookup
 ```
+
+Direct `run_estate.py` and `stamp_tableau_provenance.py` require `--tableau-live-lookup` for
+Tableau Server provenance. Omit it for local work. Neither `--scope-survey` nor configured
+credentials authorize contact. Keep credentials out of arguments and redacted diagnostics private.
 
 ✅ Producer contract (#469): `run_estate.py:capture_scope_inputs` reads and SHA-256 hashes the
 survey's exact bytes and **only** `<input>/../parse-sweep.json`, once before launching the engine.
@@ -1232,22 +1226,15 @@ was withheld (§2 step 6).
 
 #### Package one folder per unit, before you hand any of it to an agent
 
-The bundle is organised for the **engine**, not for whoever picks up one report. Engine output is
-keyed by sanitized workbook name, oracle renders and numbers by **bare view LUID** in a flat tree
-*outside* the bundle, and the source asset is LUID-prefixed in a third place — four naming schemes
-across two trees. So both gates need `--source`/`--oracle` paths that **cannot be derived from the
-unit path**, and getting one wrong is silent: `check_reference_readiness.py` returns
-`CANNOT_ESTABLISH` (exit 3), which reads as *"this unit is broken"* rather than *"you did not tell
-me where the workbook is"* (issue #446).
-
-This handoff is **after deterministic emission**; conversion output is not agentic dispatch
-readiness. Apply the authoritative [conversion, dispatch, and fidelity boundaries](reference-readiness.md#conversion-dispatch-and-fidelity-boundaries),
-before handing off the constructed package. Construction is only `ASSEMBLED`; final Phase-1
-dispatch requires the current package-only `START_READY` result.
+After conversion, `@tableau-migrator` uses the retained paths and unit ID, not a guessed
+workbook name. The example uses a live run's `--oracle`. For a [local file](start-with-one-workbook.md#continue-in-the-same-session)
+use `--reference` instead. Carry any explicit `--require-numeric-comparison` into packaging.
+Construction is only `ASSEMBLED`; [dispatch](reference-readiness.md#conversion-dispatch-and-fidelity-boundaries)
+requires the current package-only `START_READY` result.
 
 ```powershell
-python scripts\package_unit.py --bundle _bundle --unit <Unit> `
-    --reference migrations\workbooks\<slug>\reference `
+python scripts\package_unit.py --bundle _runs\<NNN>-<slug>\bundle --unit <Unit> `
+    --assets _runs\<NNN>-<slug>\assets --oracle _runs\<NNN>-<slug>\oracle `
     --out _runs\<NNN>-<slug>\packages `
     --json _runs\<NNN>-<slug>\packages\packaging.json
 # If status reports a data-access refusal, resolve it with the source owner before repackaging.
@@ -1293,8 +1280,8 @@ role/readiness refusals; successful construction does not establish its admissib
 This admission path is **fresh-target only**. If `packages\<Unit>` already exists — clean, sealed or
 edited — retain the screenshots outside it rather than selecting a replacement directory and losing
 prior work. `--discard-package-edits` cannot be combined with `--reference`, and a target that appears
-during assembly is not replaced. A cached `capture_tableau_reference.py` no-op does not admit newly
-dropped files: only members already declared by its preserved manifest can enter the package.
+during assembly is not replaced. Only declared images enter the package; refresh the manifest
+with [bundle-aware capture](start-with-one-workbook.md#continue-in-the-same-session) before packaging.
 Construction remains diagnostic; all ordinary binding, role-identity and final package
 `START_READY` obligations still apply.
 
@@ -1328,8 +1315,8 @@ python scripts\check_reference_readiness.py <provider-package> <consumer-package
 The final command emits one privacy-safe JSON result and never performs those mutations for you.
 Only whole-cohort `START_READY / 0` permits dispatch; inspect every ordinal's `failed_stage`/codes
 on exits 1 or 3. Reference `READY` or `NOT_APPLICABLE`, assembly JSON and stored binding success
-are insufficient. `BOUND` remains `UNVALIDATED`. Keep each reference grade/ceiling in
-`limitations_encountered`. Sanitize **before** transfer, bind at the recipient, then rerun the
+are insufficient. `BOUND` remains `UNVALIDATED`. Report each reference grade/ceiling as a
+limitation. Sanitize **before** transfer, bind at the recipient, then rerun the
 final check; moving a bound package invalidates applicable binding. Detailed
 [authority/exit contract](reference-readiness.md#final-package-start_ready-562-622).
 
@@ -1347,7 +1334,9 @@ What to check in the output:
   `pbip/` working copy. On the reference estate that is 5 of 67 — 4 workbooks whose conversion
   produced no report plus 1 datasource — and they are still packaged for their source, reference and
   handover. Deriving the unit list from `pbip/` alone drops them silently.
-- **`handover.md` is the agent's entry point**, one finding per line with a stable prefix, emptied
+- **`handover.md` is the agent's entry point**. WORKLIST groups identical warnings with all
+  affected targets. Check each target against the source and current bindings; the full JSON
+  retains individual rows. FIDELITY can describe the same issue. Inspect emptied
   visuals first:
   `Select-String -Path _runs\<NNN>-<slug>\packages\<Unit>\handover.md -Pattern '^EMPTIED_VISUAL'`
   (this runbook's commands are PowerShell; `grep` is not available there). They render blank on a report
@@ -1358,8 +1347,8 @@ What to check in the output:
   is omitted, never copied in because it was in the same capture. On the reference estate that is 4
   renders belonging to two same-named workbooks the engine disambiguated on disk — real evidence,
   genuinely unattributable, correctly left out.
-- **`oracle/` is layout/text grade only** — default view state, no `?vf_` pinning. Record that ceiling
-  in `limitations_encountered`; a visual PASS signed off on it alone is overstated.
+- **`oracle/` is layout/text grade only** — default view state, no `?vf_` pinning. Report that ceiling
+  as a limitation; a visual PASS signed off on it alone is overstated.
 - **A `.png` and a `.svg` of the same object are different evidence, not duplicates.** The PNG is the
   one leg an agent can *look at*; the SVG is a **greppable data oracle** whose `<text>` elements carry
   the real label and value strings, so exact figures read out with no OCR — measured on this estate's
@@ -1980,6 +1969,11 @@ estate as *ready for review*, never as *validated*.
 `validate` exits 0 when it could not fetch the visual schema at all
 (`PBIR_SCHEMA_UNREACHABLE`), so `check_pbir_valid.py` treats that as **not validated** (exit 2, or 1 if a
 real defect is also present). Bare `preflight.ps1` `doctor` never tests the network.
+An ordinary warning such as `PBIR_SLICER_HEADER_MAY_CLIP` does not require permission to
+continue. The checker reads Microsoft's `data` result from `powerbi-report-author validate
+<report> --format json` and keeps warning totals and codes in `pbir-validity-check.json`.
+The report builder uses the CLI's private `data.diagnostics` locations to inspect the actual
+render, correct visible clipping and recheck the layout. A warning alone does not prove clipping.
 
 ❌ **The engine's own output currently fails `validate`** on this estate (§4.9, issue #108), so a red
 result there is not evidence about *your* migration.

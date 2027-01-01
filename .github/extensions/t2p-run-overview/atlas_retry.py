@@ -109,12 +109,12 @@ def _verified_inputs(old: Path, keys: set[str], dependencies: dict[str, set[str]
     }
 
 
-def _copy_view(source: Path, dest: Path, record: dict, renders: set[str]) -> bool:
-    if oracle.unassessable_reason(record):
+def _copy_view(source: Path, dest: Path, record: dict, renders: set[str], images_only: bool) -> bool:
+    if not images_only and oracle.unassessable_reason(record):
         return False
     stem = capture.artifact_stem(record["view_luid"])
     files = {}
-    for kind in {"data", *renders}:
+    for kind in renders if images_only else {"data", *renders}:
         leg = oracle.KIND_TO_LEG[kind]
         entry = record.get(leg, {})
         relative = f"data/{stem}.csv" if kind == "data" else f"images/{stem}.{kind}"
@@ -169,7 +169,7 @@ class RetryInputs:
             }
         return len(reused)
 
-    def views(self, views: list[dict], out: Path, env: dict) -> tuple[list[dict], dict | None]:
+    def views(self, views: list[dict], out: Path, env: dict, *, images_only: bool) -> tuple[list[dict], dict | None]:
         """Join by view, owner and published revision. Never mix render policies."""
         live = {v["id"]: (v["workbook"]["id"], v.get("updatedAt")) for v in views}
         records = []
@@ -190,7 +190,10 @@ class RetryInputs:
             ):
                 continue
             for row in _matching_views(manifest, keys, live):
-                if _copy_view(source, out, row, set(manifest["requested_renders"])):
+                if _copy_view(source, out, row, set(manifest["requested_renders"]), images_only):
+                    if images_only:
+                        row.pop("data", None)
+                        row["flags"] = [oracle.FLAG_DATA_NOT_REQUESTED]
                     records.append(row)
                     report = {**policy, "probe_performed": False}
         return records, report

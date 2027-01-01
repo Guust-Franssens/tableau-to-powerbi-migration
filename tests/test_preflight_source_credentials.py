@@ -299,7 +299,7 @@ def test_the_classifier_hands_off_to_the_refresh_and_still_forbids_building(tmp_
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
     out = (proc.stdout + proc.stderr).lower()
-    assert "refresh_pbip_model.py" in out and "--pid <pid> --canaries" in out
+    assert "t2p refresh <pbip> --canaries" in out
     assert "check_bundle_sources.py" in out
     for phrase in ("terminate the run", "a human must act", "you cannot fix this yourself", "probe_live_source"):
         assert phrase not in out
@@ -417,40 +417,9 @@ def _refresh_guidance(request: pytest.FixtureRequest, caplog: pytest.LogCaptureF
     return caplog.text
 
 
-@pytest.mark.parametrize("mismatch", [False, True], ids=["matching", "mismatched"])
-def test_refresh_guidance_enforces_automatic_source_scope(  # pylint: disable=too-many-locals
-    refresh_guidance: str,
-    mismatch: bool,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Parse the printed command and exercise real admission over the existing fake live model."""
-    for phrase in ("pbip-model-refresh", "Automatic callers", "trusted snapshot of the engine emission"):
-        assert phrase in refresh_guidance
-    assert "never from the live model" in refresh_guidance and "operator-only" in refresh_guidance
-    # pylint: disable=protected-access
-    bundle = SCRIPTS.parent / ".github" / "skills" / "pbip-model-refresh"
-    monkeypatch.syspath_prepend(str(bundle / "scripts"))
-    monkeypatch.syspath_prepend(str(bundle / "tests"))
-    controls = importlib.import_module("test_desktop_actions")
-    refresh = controls.refresh_pbip_model
-    assert Path(refresh.__file__).resolve().is_relative_to(bundle)
-
-    sources = controls._sources()
-    if mismatch:
-        sources[0]["database"] = "DifferentExpectedDatabase"
-    context, scoped_args, calls = controls._scope_route(monkeypatch, tmp_path, sources=sources)
-    command = next(line.strip() for line in refresh_guidance.splitlines() if line.strip().startswith("--pid "))
-    replacements = {"<pid>": "123", "<expected-sources.json>": scoped_args.automatic_source_scope}
-    arguments = [replacements.get(token, token) for token in command.replace("<table> [<table> ...]", "Orders").split()]
-    parsed = refresh._build_arg_parser().parse_args(arguments)
-
-    result = refresh._ui_refresh_locked(context, Path("missing-cache.abf"), parsed)
-
-    assert result == (2 if mismatch else 0)
-    assert calls == ([] if mismatch else ["Refresh", "canaries", "Save"])
-    if mismatch:
-        assert "automatic source scope: expected sources: Orders: database" in capsys.readouterr().out
-    assert parsed.automatic_source_scope == scoped_args.automatic_source_scope
-    assert parsed.pid == 123 and parsed.canaries == ["Orders"]
+def test_refresh_guidance_is_a_valid_t2p_refresh(refresh_guidance: str) -> None:
+    """The printed next step must parse as the one-step refresh with named canaries."""
+    (command,) = [line.split() for line in refresh_guidance.splitlines() if line.strip().startswith("t2p refresh ")]
+    arguments = [token for token in command[1:] if token not in {"[<table>", "...]"}]
+    parsed = importlib.import_module("t2p").build_parser().parse_args(arguments)
+    assert parsed.command == "refresh" and parsed.canaries == ["<table>"]

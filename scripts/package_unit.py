@@ -25,7 +25,7 @@ This script emits a diagnostic folder both gates accept with NO flags. Entries b
         fabric/<Name>.Report/        <- the engine WORKING COPY (`pbip/`), never the `reports/` baseline
         fabric/<Model>.SemanticModel/
         handover/<Unit>.json         <- the engine's per-workbook slice, verbatim
-        handover.md                  <- flat, one-finding-per-line, emptied visuals FIRST
+        handover.md                  <- flat review queue, grouped warnings, emptied visuals FIRST
         oracle/
             oracle-manifest.json     <- THIS unit's views only, paths rewritten
             dashboard/{images,data}/<Object>.<ext>   <- SINGULAR: the directory is object_identity's
@@ -2022,8 +2022,28 @@ def _field(value: Any) -> str:
     return text.replace("|", "/")
 
 
+def _worklist_lines(workbook: dict[str, Any]) -> list[str]:
+    """Share the explanation, not the verdict: preserve every occurrence and its raw identity."""
+    locations = ("id", "page", "page_display", "visual", "visual_type", "worksheet")
+    groups: dict[str, list[dict]] = {}
+    for item in read_handover.report_items_of(workbook):
+        evidence = {k: v for k, v in item.items() if k not in locations}
+        groups.setdefault(json.dumps(evidence, sort_keys=True), []).append(item)
+
+    lines = []
+    for group in groups.values():
+        item = group[0]
+        targets = [[row.get(k) for k in locations] for row in group]
+        lines.append(
+            f"WORKLIST severity={_field(item.get('severity'))} category={_field(item.get('category'))} "
+            f"count={len(group)} reason={_field(item.get('reason'))} remediation={_field(item.get('remediation'))} "
+            f"targets={json.dumps(targets, ensure_ascii=False, separators=(',', ':'))}"
+        )
+    return lines
+
+
 def handover_lines(workbook: dict[str, Any], pages: dict[str, str]) -> list[str]:
-    """The flat, one-finding-per-line body, EMPTIED VISUALS FIRST.
+    """The flat review queue, EMPTIED VISUALS FIRST.
 
     `read_handover.py` documents why they lead: an emptied visual renders blank on a report that
     validates clean, and nothing else in the toolkit surfaces them - 15 sat unremarked beside a
@@ -2047,13 +2067,7 @@ def handover_lines(workbook: dict[str, Any], pages: dict[str, str]) -> list[str]
             f"formula={_field(request.get('formula'))}"
         )
 
-    for item in read_handover.report_items_of(workbook):
-        lines.append(
-            f"WORKLIST severity={_field(item.get('severity'))} category={_field(item.get('category'))} "
-            f"page={_field(item.get('page_display') or item.get('page'))} visual={_field(item.get('visual'))} "
-            f"worksheet={_field(item.get('worksheet'))} reason={_field(item.get('reason'))} "
-            f"remediation={_field(item.get('remediation'))}"
-        )
+    lines.extend(_worklist_lines(workbook))
 
     for row in workbook.get("visuals_projecting_stub_measures") or []:
         if isinstance(row, dict):
@@ -2079,12 +2093,13 @@ def handover_lines(workbook: dict[str, Any], pages: dict[str, str]) -> list[str]
 
 
 def render_handover(result: dict[str, Any], workbook: dict[str, Any] | None, pages: dict[str, str]) -> str:
-    """The whole `handover.md`: a header an agent can read, then one finding per line."""
+    """The whole `handover.md`: a header followed by greppable review groups."""
     identity = result["workbook_identity"]
     head = [
         f"# handover: {result['unit']}",
         "#",
-        "# One finding per line, `PREFIX key=value ...`. Grep a prefix; do not parse this as prose.",
+        "# WORKLIST groups identical review signals. Check every target; FIDELITY may describe the same issue.",
+        "# Each target: [id, page, page_display, visual, visual_type, worksheet]. See handover JSON for full evidence.",
         "# Prefixes, in the order they appear: EMPTIED_VISUAL (blank on a report that validates "
         "clean - fix first), STUB_MEASURE, WORKLIST, STUB_PROJECTED, PBIP_WARNING, FIDELITY,",
         "#   then the reference inventory: ORACLE_ATTRIBUTION, ORACLE_RENDER, ORACLE_NO_RENDER, "
@@ -2176,15 +2191,15 @@ expected set is every dashboard PLUS every worksheet not placed on one.
 
 | path | what it is |
 |---|---|
-| `handover.md` | every engine finding, one per line, emptied visuals first. **Start here.** |
+| `handover.md` | grouped review queue with every target, emptied visuals first. **Start here.** |
 | `handover/{unit}.json` | the engine's slice for THIS workbook; `python scripts/read_handover.py handover/{unit}.json --viz`. Estate-wide sections are not shipped; absolute host paths are redacted. |
 | `fabric/` | the engine WORKING COPY - **edit here**, and when you work from a package THIS tree is canonical; `<bundle>/pbip/` never promotes over it. Re-running `package_unit.py` into this folder REFUSES (exit 3) rather than discarding what you changed - `--discard-package-edits` overrides. Declared-edit tooling (`declare_generated_edit.py`, `--tamper`) is bundle-only. |
 | `assets/` | the Tableau source this was built from |
 | `data/` | the rows the model imports, shipped with it (#461), reached through a `{package_root}` folder parameter in `expressions.tmdl` - see the binding command above. Absent when nothing was shipped - either the model imports nothing, or a source it names was unavailable when this was packaged, in which case that literal now reads `{unavailable}` rather than a path on the builder's machine and `package-manifest.json`'s `data_sources` says which, one line per source, repeated in `handover.md` as a `PACKAGE_NOTE`. |
 | `migration-spec.json` | the parsed source; the expected page set both gates grade against |
 | `migration-brief.md` | Generated unit, delivery scope and numeric comparison policy. Do not edit it. To change scope, preserve working edits, re-package and certify again. |
-| `data-access.json` | The strict nine-field authority projection, declared as `artifacts.data_access` and hashed in `contents.files`. Blocked/cannot-establish never mean ready; authorized model-only remains **UNVALIDATED**, with a structural-only ceiling. A live source ships as `live_unproven`: dispatchable but **UNVALIDATED** until `check_unit.py`'s `data-evidence` row proves real rows at sign-off. |
-| `migration-spec.schema.json` | the CONTRACT `validate_spec.py` enforces. Read it before appending a `limitations_encountered` entry: exactly `item`/`issue`/`severity`/`stage`, `additionalProperties: false`, so one invented field rejects every entry. |
+| `data-access.json` | The strict nine-field authority projection, declared as `artifacts.data_access` and hashed in `contents.files`. Blocked/cannot-establish never mean ready. A live source ships as `live_unproven`: dispatchable but **UNVALIDATED** until `check_unit.py`'s `data-evidence` row proves real rows at sign-off. |
+| `migration-spec.schema.json` | the contract `migration-spec.json` was validated against. Both are sealed: never edit them, including `limitations_encountered`; report limitations in your handoff instead. |
 | `reference/` | explicitly supplied original Tableau screenshots plus their existing `manifest.json`; only manifest-declared image bytes are copied. The manifest's source/image hashes, provider, kind and capability ceiling are preserved rather than restamped. |
 | `oracle/` | this unit's Tableau reference, split `dashboard/` vs `worksheet/` vs `unknown/` (**singular** - the directory is the object kind, not a plural). `oracle/*/data/*.csv` is the NUMERIC oracle - exact labels and figures, no OCR and no judgement. |
 | `report.json` | **gate input, and readable.** The engine's classification of THIS unit - workbook vs datasource - which is what earns a datasource-only unit `NOT_APPLICABLE` instead of a finding. Scoped to this unit. |
@@ -2194,8 +2209,8 @@ expected set is every dashboard PLUS every worksheet not placed on one.
 
 `oracle/` images are **layout/text grade only**: a capture is taken in the view's default state with
 no `?vf_` filter pinning, so a visual PASS signed off on one alone is overstated, and it is no claim
-of byte-faithfulness - see `ORACLE_ATTRIBUTION ... match=` in `handover.md`, and log the ceiling in
-`limitations_encountered`. The `.png` is the only leg you can LOOK at; the `.svg` carries labels and
+of byte-faithfulness - see `ORACLE_ATTRIBUTION ... match=` in `handover.md`, and report the ceiling
+as a limitation. The `.png` is the only leg you can LOOK at; the `.svg` carries labels and
 values as greppable `<text>` elements, except where labels render as paths - zero text is not zero
 content.
 
@@ -4633,9 +4648,7 @@ def package_contents(root: Path) -> dict[str, str]:
 def package_edits(root: Path) -> tuple[list[str], str | None]:
     """`(paths that differ from what packaging wrote, reason it could not be established)`.
 
-    Whole-package, not just `fabric/`: the package README also tells an agent to append
-    `limitations_encountered` entries to `migration-spec.json`, and losing those silently is the same
-    defect wearing different clothes.
+    Whole-package, not just `fabric/`: an edit to the sealed `migration-spec.json` counts too.
 
     A package with no recorded digest returns a REASON, never an empty change list. "I cannot tell
     whether this was edited" is not "it was not edited" - collapsing the two is how unassessable

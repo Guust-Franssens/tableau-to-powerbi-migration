@@ -65,29 +65,20 @@ proven image identity.
   `layout_grade`, `text_readable`, `state_reproducible`, `revision_bound`, `validation_grade`. The
   validator refuses to sign off visual fidelity against anything lacking `validation_grade`.
 
-⚠️ **A user-dropped screenshot is NOT `validation_grade` by default** — pass
-`--manual-validation-grade` to assert it. Until 2026-08-18 the `manual` provider hardcoded
-`validation_grade`, so any PNG left in `reference/` silently claimed the tier the validator signs off
-on, with nothing verifying resolution, filter-state pinning, or even that the image came from the
-handed-over workbook rather than a newer published revision. It failed **open**: the provider with
-the weakest provenance claimed the strongest guarantee, by default, with no operator action and no
-log line — and it outranked a live Tableau Server REST render, which is honestly graded layout+text
-because `capture_tableau_oracle.py --images` captures the view's **default state** with no `?vf_`
-pinning. Reported from a real estate run; the flag keeps the legitimate case (a human who did capture
-full-resolution, state-pinned renders) while making the claim explicit and attributable.
+- **Bundle screenshots support layout and text only.** `--manual-validation-grade` is a
+  standalone human assertion, incompatible with `--bundle`. It does not independently prove
+  image identity or state. Default-state REST renders also lack filter pinning.
 - **Immutable + hashed.** The producer writes each image + its SHA-256; **neither consumer may
   regenerate, crop, or annotate it** (a builder-curated original silently destroys validator
   independence). Per-worksheet crops, if needed, are produced by the producer, not the builder.
 
 ### The oracle capture is FLAT, and grouping it is a separate step
 
-`scripts/capture_tableau_oracle.py` does **not** write into the bundle above. It writes every view of
-every workbook flat into `_oracle/images/<view>__<luid8>.png` and `_oracle/data/`, with the workbook
-association living only in `oracle-manifest.json` (`workbook_luid` / `workbook_name` per view).
-
-**That is deliberate and is not changing.** A LUID-keyed flat layout survives a workbook or view
-rename; a folder-per-workbook layout is coupled to a name and silently splits a capture in two when
-someone renames the workbook upstream. The flat capture stays the authoritative artifact.
+Live starts call `capture_tableau_oracle.py --images-only --reference-best` by default.
+Only for explicitly requested numeric comparison, pass `--require-numeric-comparison` at start
+and packaging. This selects `--images --reference-best` at capture, adding CSV export, not proof
+of comparison. Required comparison cannot earn COMPLETE. The oracle keeps renders and any data
+outside the bundle, keyed by view LUID; `oracle-manifest.json` records workbook membership.
 
 ⚠️ **Capture a whole batch in ONE invocation — `oracle-manifest.json` is rewritten wholesale per run,
 never appended.** A second invocation into the same `--out` replaces the manifest, so a
@@ -99,7 +90,7 @@ look complete and the index says otherwise.
 so the fix needs no new CLI surface — pass one flag per workbook and capture the set in a single run:
 
 ```
-python scripts/capture_tableau_oracle.py --out _oracle --images \
+python scripts/capture_tableau_oracle.py --out _oracle --images-only --reference-best \
     --workbook "Sales Overview" --workbook "Ops Detail" --workbook "Exec Summary"
 ```
 
@@ -310,7 +301,7 @@ names rather than echoing unchecked values, paths or exception text.
 Recovery reuses the current trusted Tableau configuration for the server destination. The prior
 manifest's server/site, view LUID, workbook LUID and published-view `updated_at` must match current
 metadata before exports; the revision ceiling is only Tableau's published-view metadata, not an
-underlying datasource/extract revision or atomic server-snapshot claim. `--workbook`, `--limit`, `--images`, `--svg`,
+underlying datasource/extract revision or atomic server-snapshot claim. `--workbook`, `--limit`, `--images`, `--images-only`, `--svg`,
 `--pdf`, and `--reference-best` conflict with recovery; existing worker, timeout, attempt and retry
 budget tuning remains available. Consolidation and packaging still consume only ordinary grouped
 evidence; there is no new recovery manifest family.
@@ -351,8 +342,8 @@ reporting it is the honest outcome, and is why the exit code distinguishes "grou
 ⚠️ **An oracle capture is NOT `validation_grade`.** Its images land outside `reference/`, carry no
 `capabilities` manifest, and are taken in the view's **default state only** (no `?vf_` filter
 pinning), so they are **layout- and text-grade only**. Grouping moves the files; it does not upgrade
-the evidence. A visual PASS signed off on oracle imagery alone is overstated — log the ceiling in
-`limitations_encountered`.
+the evidence. A visual PASS signed off on oracle imagery alone is overstated — report the ceiling as
+a limitation.
 
 ## Providers — resolve by *fitness*, not availability
 
@@ -369,24 +360,13 @@ the best provider *for the requested purpose* and records which it used and why.
 | **Public Playwright** | Tableau **Public** only, after capture QA | ⚠️ works (this repo's demos); hardening TODO |
 | **Guided manual export from the exact `.twbx`** (Tableau Desktop/Reader) | Extract-only workbooks with no live Server view — can be *validation-grade* | ❌ specified-only (guided prompts) |
 | **Embedded `.twbx` thumbnail** | Low-resolution rendered evidence for mark shape, layering, axis direction and labels; XML wins any conflict | ⚠️ extractor implemented; found in 17/17 workbooks in one Superstore-family estate, superseding the older "~4% carry thumbnails" figure for this measurement shape; worksheet coverage was still partial (5/10 in one workbook) |
-| **User-supplied screenshots** | Always-available floor; must be *guided* (exact filenames, reset state, viewport) | ✅ implemented — runs FIRST and unconditionally (#519) |
+| **User-supplied screenshots** | Full-page PNGs for missing visible pages | ✅ checked first; [same-run intake](start-with-one-workbook.md#continue-in-the-same-session) |
 
-⚠️ **The manual leg is not ordered by grade, it is ordered by AUTHORSHIP.** Dropping a file into
-`reference/` is an explicit operator act, so no automatic provider may quietly outrank it. It used to
-run last and only when everything else had failed, which meant a workbook carrying embedded
-thumbnails — 17/17 in the estate measured above — made the operator's own screenshots invisible:
-192×192 layout-only records were written while the full-page dashboard PNG sat unread beside them,
-and `--manual-validation-grade` silently did nothing. Thumbnails are now emitted *alongside*, because
-the two are not substitutes (a thumbnail is per-worksheet, a dropped screenshot is usually a
-dashboard page). Every candidate file is also accounted for: adopted, or named in the output with the
-reason (wrong prefix, wrong extension, not a PNG, empty, or below the 64 px legibility floor —
-`MIN_RENDER_EDGE`, shared with the readiness gate so a file adopted here cannot be rejected as
-illegible there). Byte size is no longer a criterion for a hand-supplied file: PNG is lossless, so a
-legible 1440×900 flat-fill dashboard measures ~7 KB and was silently discarded by the old 20 KB floor.
-`--manual-object-type` declares **kind only**; normally the type is derived from
-`migration-spec.json`. It cannot turn a different, ambiguous or unrepresentable filename into the
-source object's identity, and it does not assert a higher grade. First-timer
-route, verified end to end with no server: [`start-with-one-workbook.md`](start-with-one-workbook.md).
+With `--bundle`, match `<page>.png` or `tableau-<page>.png` in `reference/` to a unique visible
+page. Keep originals and ask only about unresolved mappings. Re-run the same capture without
+`--force` after additions. Check rejection reasons, including invalid PNGs or an edge below
+64 px (`MIN_RENDER_EDGE`). Embedded thumbnails appear alongside manual captures, not instead
+of them. `--manual-object-type` declares kind only, not identity or grade.
 
 ### Default = fail **closed**
 
@@ -402,13 +382,9 @@ gap rather than hanging on input or interpreting capture exit 0 as dispatch/sign
 `TABLEAU_SERVER_*` is set but the PAT is dead/expired, **halt with a specific credential error** —
 never silently fall through to public scraping (there is usually no public URL for a Server workbook).
 
-Server capture is requested explicitly with **`--server-rest`**; credentials merely present in the
-default `.env` do not request it and cannot pre-empt an offline thumbnail or manual reference.
-`--env <path>` is the credential-file selector reserved for an explicit Server request (for example,
-an engagement-specific file rather than the repository default); the unwired provider does not open
-it yet. A requested Server capture still halts instead of degrading. `--structural-only` explicitly
-requests no capture and can bypass that acquisition halt; it does not grant data-access/model-only
-authorization, clear a physical credential stop, or supply evidence for visual fidelity/sign-off.
+For Server capture use `capture_tableau_oracle.py --images-only --reference-best`.
+The manual tool refuses `--server-rest` before I/O, even with `--structural-only`.
+Ambient credentials never request Server access.
 
 ## Route survey — what the server can actually give you for a DASHBOARD (issue #403)
 

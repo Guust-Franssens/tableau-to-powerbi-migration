@@ -90,7 +90,7 @@ def _capture_record(root: Path, view: dict) -> dict:
     return record
 
 
-@pytest.mark.parametrize("change", ["none", "modified", "failed", "revision"])
+@pytest.mark.parametrize("change", ["none", "modified", "failed", "revision", "images-only"])
 def test_capture_retry_exports_only_unverified_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -109,6 +109,9 @@ def test_capture_retry_exports_only_unverified_views(
         records[1]["data"] = {"status": "failed"}
     elif change == "revision":
         views[1]["updatedAt"] = "2026-02-01T00:00:00Z"
+    elif change == "images-only":
+        records[1].pop("data")
+        records[1]["flags"] = [atlas_retry.oracle.FLAG_DATA_NOT_REQUESTED]
     manifest = {
         "schema": "tableau-oracle/1",
         "server": captures._main_env()["TABLEAU_SERVER_URL"],
@@ -136,13 +139,23 @@ def test_capture_retry_exports_only_unverified_views(
     output = out / "oracle-manifest.json"
     result = front._retry_capture(
         retry,
-        ["--out", str(out), "--images", "--reference-best", "--workers", "2"],
+        [
+            "--out",
+            str(out),
+            "--images-only" if change == "images-only" else "--images",
+            "--reference-best",
+            "--workers",
+            "2",
+        ],
         output,
         events.append,
         captures._main_env(),
     )
     assert result.code == 0
-    assert exported == ([] if change == "none" else [captures.LUID_2])
+    assert exported == ([] if change in {"none", "images-only"} else [captures.LUID_2])
+    if change == "images-only":
+        assert not (out / "data").exists()
+        assert all("data" not in item for item in json.loads(output.read_bytes())["views"])
     assert [event["count"] for event in events if event["event"] == "reuse"] == [2 - len(exported)]
     assert events[-1]["current"] == 2
     assert [r["view_luid"] for r in front._verify_oracle(output, [captures.WB_1])["views"]] == [v["id"] for v in views]

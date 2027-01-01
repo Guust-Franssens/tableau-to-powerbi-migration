@@ -1,21 +1,26 @@
 """
-purpose: start one supported Tableau site/project/workbook migration through references and bundle.
-usage:   python -B scripts/start_migration.py [--project NAME|LUID] [--workbook NAME|LUID]
+purpose: start one Tableau migration. For --file, exit 0 means conversion only, references pending.
+usage:   python -B scripts/start_migration.py --file PATH [--runs-parent PATH]
+                                               [--storage-decision PATH] [--session-id UUID]
+         python -B scripts/start_migration.py [--project NAME|LUID] [--workbook NAME|LUID]
                                                [--env PATH] [--runs-parent PATH]
                                                [--storage-decision PATH] [--session-id UUID]
          python -B scripts/start_migration.py --workbook-id UUID [--workbook-id UUID ...]
          python -B scripts/start_migration.py --assess-only [--html] [--env PATH] [--runs-parent PATH]
                                                [--session-id UUID]
 
-Exit 0 means assessment only with --assess-only, otherwise bundle and Tableau references captured.
-Neither establishes fidelity, START_READY, COMPLETE or deployability.
+Live starts capture images. Add --require-numeric-comparison only for an explicit comparison
+request. Local starts list missing visible pages. Assessment alone never runs a migration.
+No start establishes fidelity, START_READY, COMPLETE or deployability.
 """
 
 from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
+import lzma
 import os
 import shlex
 import signal
@@ -25,12 +30,17 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Protocol, TypeVar
 
+from lxml import etree
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harvest_estate_assets as harvest  # noqa: E402  # pylint: disable=wrong-import-position
+import stamp_tableau_provenance as provenance  # noqa: E402  # pylint: disable=wrong-import-position
 import work_dirs  # noqa: E402  # pylint: disable=wrong-import-position
 from tableau_env import diagnose_env, engine_child_env, require, resolve_env  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -72,7 +82,7 @@ class RetryInputs(Protocol):
     def seed(self, root: Path, expected: set[tuple[str, str]]) -> int:
         """Stage unchanged downloads for the native harvester."""
 
-    def views(self, views: list[dict], out: Path, env: dict) -> tuple[list[dict], dict | None]:
+    def views(self, views: list[dict], out: Path, env: dict, *, images_only: bool) -> tuple[list[dict], dict | None]:
         """Retain complete captures for current view revisions."""
 
 
@@ -106,10 +116,19 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="UUID",
         help="Exact Tableau workbook LUID; repeat for one selected batch. No name fallback or project expansion.",
     )
-    parser.add_argument("--env", type=Path, default=REPO_ROOT / ".env", help="Tableau environment file")
-    parser.add_argument("--runs-parent", type=Path, help="parent root for _runs (default: toolkit repository)")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--env", type=Path, default=REPO_ROOT / ".env", help="Tableau environment file")
+    source.add_argument(
+        "--file", type=Path, action="append", help="one local .twb/.twbx, without Tableau Server access"
+    )
+    parser.add_argument(
+        "--runs-parent", type=Path, help="pin the parent of _runs; Windows file starts otherwise choose a fitting root"
+    )
     parser.add_argument("--storage-decision", type=Path, help="engine-owned datasource storage policy JSON")
     parser.add_argument("--session-id", help="Copilot session UUID for run-cost attribution")
+    parser.add_argument(
+        "--require-numeric-comparison", action="store_true", help="request comparison; also export CSV on live starts"
+    )
     parser.add_argument(
         "--assess-only", action="store_true", help="assess a site for Migration workspace; do not migrate"
     )
@@ -656,9 +675,12 @@ def _attribution(args: argparse.Namespace, environ: dict[str, str]) -> dict[str,
     return {"driver": "copilot", "session_id": session_id}
 
 
-def _front_door_command(args: argparse.Namespace, env_path: Path, short_root: Path) -> str:
-    command = [sys.executable, "-B", str(SCRIPT), "--env", str(env_path), "--runs-parent", str(short_root)]
-    for luid in getattr(args, "workbook_id", []):
+def _front_door_command(args: argparse.Namespace, env_path: Path | None, short_root: Path) -> str:
+    selector = ["--file", str(args.file)] if args.file else ["--env", str(env_path)]
+    command = [sys.executable, "-B", str(SCRIPT), *selector, "--runs-parent", str(short_root)]
+    if args.require_numeric_comparison:
+        command.append("--require-numeric-comparison")
+    for luid in args.workbook_id:
         command.extend(["--workbook-id", luid])
     for flag, value in (
         ("--project", args.project),
@@ -669,6 +691,142 @@ def _front_door_command(args: argparse.Namespace, env_path: Path, short_root: Pa
         if value:
             command.extend([flag, value])
     return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+
+
+def _verify_file_bundle(bundle: Path, digest: str) -> None:
+    """A local conversion has no survey bridge. Bind it to the supervised fingerprint instead."""
+    report = _read_json(bundle / "report.json", "bundle report")
+    workbooks = report.get("workbooks") if isinstance(report, dict) else None
+    if not isinstance(workbooks, list) or len(workbooks) != 1 or not isinstance(workbooks[0], dict):
+        raise EvidenceError("expected one converted workbook")
+    stamp = _read_json(bundle / "source-provenance.json", "source provenance")
+    if (
+        not provenance.is_success(stamp)
+        or stamp["phase"] != {"status": "local_only", "errors": []}
+        or stamp["input_count"] != 1
+    ):
+        raise EvidenceError("expected one local fingerprint")
+    record = stamp["inputs"][0]
+    local = record.get("input") if isinstance(record, dict) else None
+    if not isinstance(local, dict) or local.get("sha256") != digest or record.get("origin") is not None:
+        raise EvidenceError("local fingerprint does not match the selected file")
+
+
+def _file_runs_parent(source: Path) -> Path | None:
+    """Avoid a doomed Windows run without reserving either a run number or a unit ID."""
+    import run_estate  # pylint: disable=import-outside-toplevel
+    import unit_ids  # pylint: disable=import-outside-toplevel
+
+    def fits(root: Path) -> bool:
+        run = work_dirs.projected_run_dir(root, source.stem)
+        unit = unit_ids.format_unit_id(unit_ids.highest_reserved(root) + 1)
+        return (
+            run_estate.project_estate_path_ceiling(run / "bundle", [unit])["status"] == "ok"
+            and run_estate.utf16_len(str(run / "assets" / source.name)) <= run_estate.FILE_CEILING
+        )
+
+    if fits(work_dirs.runs_root()):
+        return None
+    short = Path.home() / "t2p"
+    root = work_dirs.runs_root(short)
+    if short.drive.startswith("\\\\") or root.resolve() != root or not fits(root):
+        print("Desktop path limit: no suitable private location. No run was created.", file=sys.stderr)
+        raise ValueError("no safe short root")
+    print(f"Desktop path limit: using {root} for this workbook.", file=sys.stderr)
+    return short
+
+
+def _retain_file(
+    args: argparse.Namespace, parent: Path | None, attribution: dict, emit: Callable[[dict], None]
+) -> tuple[work_dirs.RunPaths, str] | None:
+    """Retain the validated snapshot, never the containing directory or a link to the original."""
+    try:
+        source = args.file.expanduser()
+        if not source.is_file() or source.suffix.lower() not in provenance.WORKBOOK_SUFFIXES or "\\" in source.name:
+            raise ValueError("not a workbook file")
+        raw = source.read_bytes()
+        provenance.workbook_root(source, raw, single=True)
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        EOFError,
+        zipfile.BadZipFile,
+        zlib.error,
+        lzma.LZMAError,
+        etree.XMLSyntaxError,
+    ) as exc:
+        print(
+            f"--file needs one readable .twb or .twbx containing exactly one workbook ({type(exc).__name__}).",
+            file=sys.stderr,
+        )
+        return None
+
+    relative = f"assets/{source.name}"
+
+    def guard(run_dir: Path) -> None:
+        # Probe actual file paths before allocation. Git cannot reliably match directory-only
+        # exceptions against a nonexistent directory, so check it again before staging any bytes.
+        name = run_dir.name
+        if harvest.refuse_unignored_output(
+            work_dirs.runs_root(args.runs_parent or parent),
+            None,
+            artifacts=(name, f"{name}/run.json", f"{name}/{relative}"),
+            hint=FRONT_DOOR_HINT,
+        ):
+            emit({"event": "output_guard", "state": "blocked"})
+            raise PermissionError("output guard refused")
+
+    digest = hashlib.sha256(raw).hexdigest()
+    metadata = {
+        "scope": {"kind": "file", "display": source.name, "selection": {"file": relative, "sha256": digest}},
+        "attribution": attribution,
+        "front_door": _front_door_options(args),
+    }
+    try:
+        if parent is None and sys.platform == "win32":
+            parent = _file_runs_parent(source)
+        guard(work_dirs.runs_root(parent) / "000-front-door-preflight")
+        run = work_dirs.allocate_run(source.stem, repo_root=parent, extra_manifest=metadata, before_write=guard)
+        guard(run.root)
+        print(run.root, flush=True)
+        emit({"event": "allocated", "run": str(run.root), "output_guard": "passed"})
+        args.file = run.assets / source.name
+        with args.file.open("xb") as retained:
+            retained.write(raw)
+        return run, digest
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Cannot allocate or retain local workbook: {type(exc).__name__}. {FRONT_DOOR_HINT}", file=sys.stderr)
+        return None
+
+
+def _bundle_command(run: work_dirs.RunPaths, storage: Path | None, *, site: bool) -> list[str]:
+    command = [
+        sys.executable,
+        "-u",
+        "-B",
+        str(REPO_ROOT / "scripts" / "run_estate.py"),
+        "--input",
+        str(run.assets),
+        "--output",
+        str(run.bundle),
+    ]
+    if site:
+        command.extend(["--scope-survey", str(run.assessment / "estate_survey.json"), "--tableau-live-lookup"])
+    if storage:
+        command.extend(["--storage-decision", str(storage)])
+    return command
+
+
+def _front_door_options(args: argparse.Namespace) -> dict:
+    # The engine child runs with cwd=REPO_ROOT, so a relative policy resolves there.
+    decision = args.storage_decision
+    options: dict[str, str | bool | None] = {
+        "storage_decision": str((REPO_ROOT / decision.expanduser()).resolve()) if decision else None
+    }
+    if args.require_numeric_comparison:
+        options["require_numeric_comparison"] = True
+    return options
 
 
 def _engine_started(bundle: Path) -> bool | None:
@@ -748,11 +906,8 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
             f"{run.parent.parent}`; use the exact printed unit ID for handoff.",
             flush=True,
         )
-    print(
-        "2. Give the request and exact run, unit, bundle, handover and reference paths to the root dispatcher "
-        "for @tableau-migrator. Packaging generates the brief; package/cohort readiness remains separate.",
-        flush=True,
-    )
+    if overall == 0:
+        print("2. Continue in this run with @tableau-migrator. Packaging generates the brief.", flush=True)
     phrase = (
         "BUNDLE + REFERENCES CAPTURED; fidelity NOT VERIFIED; not START_READY, COMPLETE or deployable."
         if overall == 0
@@ -769,7 +924,7 @@ def _retry_capture(
     import capture_tableau_oracle  # pylint: disable=import-outside-toplevel
 
     def reuse(views: list[dict], out: Path, settings: dict) -> tuple[list[dict], dict | None]:
-        records, policy = retry.views(views, out, settings)
+        records, policy = retry.views(views, out, settings, images_only="--images-only" in argv)
         emit({"event": "reuse", "stage": "reference", "count": len(records), "total": len(views)})
         return records, policy
 
@@ -794,15 +949,28 @@ def main(
     args = parser.parse_args(argv)
     assessing = args.assess_only
     if args.workbook_id:
-        if assessing or args.project is not None or args.workbook is not None:
-            parser.error("--workbook-id cannot be combined with --assess-only, --project or --workbook")
+        if assessing or args.file or args.project is not None or args.workbook is not None:
+            parser.error("--workbook-id cannot be combined with --file, --assess-only, --project or --workbook")
         if not valid_workbook_ids(args.workbook_id):
             parser.error("--workbook-id requires distinct Tableau UUIDs")
+    if retry is not None and (assessing or args.file):
+        parser.error("Only live migrations accept a retry adapter")
     if args.html and not assessing:
         parser.error("--html requires --assess-only")
     stage_total = (4 if args.html else 3) if assessing else 5
-    if assessing and (args.project is not None or args.workbook is not None or args.storage_decision is not None):
-        parser.error("--assess-only conflicts with --project, --workbook and --storage-decision")
+    if assessing and (
+        args.project is not None
+        or args.workbook is not None
+        or args.storage_decision is not None
+        or args.require_numeric_comparison
+    ):
+        parser.error("--assess-only does not accept migration options")
+    if args.require_numeric_comparison:
+        print(
+            "Numeric comparison requested. Pass --require-numeric-comparison when packaging. "
+            "The current checker cannot establish COMPLETE.",
+            file=sys.stderr,
+        )
 
     def emit(record: dict) -> None:
         if observer is not None:
@@ -822,13 +990,10 @@ def main(
 
     def run_child(name: str, index: int, command: list[str], environment: dict[str, str], output: Path) -> StageResult:
         try:
+            options = {"total": stage_total} if stage_total != 5 else {}
             if name in {"harvest", "reference", "bundle"} and observer is not None:
-                if assessing:
-                    return _run_child(name, index, command, environment, output, observer=observer, total=stage_total)
-                return _run_child(name, index, command, environment, output, observer=observer)
-            if assessing:
-                return _run_child(name, index, command, environment, output, total=stage_total)
-            return _run_child(name, index, command, environment, output)
+                return _run_child(name, index, command, environment, output, observer=observer, **options)
+            return _run_child(name, index, command, environment, output, **options)
         except KeyboardInterrupt:
             emit({"event": "stage", "stage": name, "native_exit_code": None, "state": "interrupted", "artifact": None})
             raise
@@ -841,8 +1006,49 @@ def main(
         attribution = _attribution(args, os.environ)
     except ValueError as exc:
         parser.error(str(exc))
-    env_path = args.env.expanduser().resolve()
     parent = args.runs_parent.expanduser().resolve() if args.runs_parent else None
+    if args.file:
+        if len(args.file) != 1 or args.project is not None or args.workbook is not None or assessing:
+            parser.error("--file selects one workbook and conflicts with --project, --workbook and --assess-only")
+        args.file = args.file[0]
+        stage_total = 1
+        selected = _retain_file(args, parent, attribution, emit)
+        if selected is None:
+            return 1
+        run, digest = selected
+        root = run.root
+        provenance.announce_lookup(False)
+        print(
+            "Conversion only. References pending. Microsoft schema access and database sign-in are separate.",
+            flush=True,
+        )
+        child_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        try:
+            code = _preflight(child_env, observer=observer) if observer is not None else _preflight(child_env)
+            if code != 0:
+                print(f"Migration preflight failed (exit={code}).", file=sys.stderr)
+                return 130 if code == 130 else 1
+            command = _bundle_command(run, args.storage_decision, site=False)
+            result = run_child("bundle", 1, command, child_env, run.bundle / "report.json")
+            if result.code != 0:
+                finish(result, 1, "FAILED")
+                if result.code == 10:
+                    print("PATH CEILING: use t2p status --run on the retained run to check safe retry options.")
+                return 130 if result.code == 130 else 1
+            _verify_file_bundle(run.bundle, digest)
+        except KeyboardInterrupt:
+            return 130
+        except EvidenceError as exc:
+            finish(result, 1, "CANNOT_ESTABLISH", str(exc))
+            return 3
+        finish(result, 1, "OK")
+        import capture_tableau_reference as capture  # pylint: disable=import-outside-toplevel
+
+        code = capture.main([str(root), "--bundle", str(run.bundle), "--source", str(args.file)])
+        print(f"BUNDLE {run.bundle}\nReferences pending; fidelity NOT VERIFIED.\nRUN {root}", flush=True)
+        # A fresh run normally has no screenshots yet. Asking for them is not a conversion failure.
+        return 0 if code in (0, 1) else 1
+    env_path = args.env.expanduser().resolve()
     candidate = work_dirs.runs_root(parent) / "000-front-door-preflight"
     artifacts = FRONT_DOOR_ARTIFACTS
     if assessing:
@@ -885,13 +1091,7 @@ def main(
         },
         "assessment_scope": "catalogue" if kind != "site" else "site",
         "attribution": attribution,
-        "front_door": {
-            "env": str(env_path),
-            # The engine child runs with cwd=REPO_ROOT, so a relative policy resolves there.
-            "storage_decision": (
-                str((REPO_ROOT / args.storage_decision.expanduser()).resolve()) if args.storage_decision else None
-            ),
-        },
+        "front_door": {"env": str(env_path), **_front_door_options(args)},
     }
     if assessing:
         metadata["intent"] = "assessment"
@@ -1195,7 +1395,7 @@ def main(
             str(env_path),
             "--out",
             str(oracle_root),
-            "--images",
+            "--images" if args.require_numeric_comparison else "--images-only",
             "--reference-best",
         ]
         for luid in selected_workbooks:
@@ -1220,18 +1420,7 @@ def main(
             finish(result, 4, "FAILED")
             failed = True
 
-        bundle_command = [
-            *common_python,
-            str(REPO_ROOT / "scripts" / "run_estate.py"),
-            "--input",
-            str(root / "assets"),
-            "--output",
-            str(bundle),
-            "--scope-survey",
-            str(survey_path),
-        ]
-        if args.storage_decision:
-            bundle_command.extend(["--storage-decision", str(args.storage_decision)])
+        bundle_command = _bundle_command(run, args.storage_decision, site=True)
         result = run_child("bundle", 5, bundle_command, child_env, bundle / "report.json")
         if result.code == 10:
             engine_state = _engine_started(bundle)

@@ -6,7 +6,7 @@ purpose: preflight the DATA-SOURCE CREDENTIAL gate for a Tableau -> Power BI mig
               whether Power BI will need a bound CONNECTION + CREDENTIAL (live DB source) or not
               (extract / flat file, which the toolkit materialises to CSV under a DataFolder). It
               writes nothing; a live source is proven by refreshing the shipped working copy through
-              the pbip-model-refresh skill (`--pid <pid> --canaries`).
+              the pbip-model-refresh skill (`t2p refresh <pbip> --canaries`).
            2. gate (service): given a published semantic model, read its datasources and trigger a
               bounded refresh. If it fails with `ModelRefreshFailed_CredentialsNotSpecified`, the
               credential has NOT been configured yet -> STOP and prompt the user before proceeding.
@@ -462,14 +462,9 @@ def _print_stop_directive(needs: int) -> None:
         "       NOT know whether a credential exists, so it is NOT telling you to stop.\n"
         "    3. Your NEXT action is the measurement, on the artifact that will ship:\n"
         "         python scripts/check_bundle_sources.py <bundle> [--spec <this spec>]\n"
-        "       then open the shipped working copy (<bundle>/pbip/, or <package>/fabric/)\n"
-        "       in Power BI Desktop and refresh it with named canaries, one per live source:\n"
-        "       Follow pbip-model-refresh SKILL.md, 'Automatic callers': derive <expected-sources.json>\n"
-        "       from a trusted snapshot of the engine emission, never from the live model.\n"
-        "       A refresh without this scope is operator-only.\n"
-        "         python .github/skills/pbip-model-refresh/scripts/refresh_pbip_model.py\n"
-        "           --pid <pid> --canaries <table> [<table> ...] "
-        "--automatic-source-scope <expected-sources.json>\n"
+        "       then refresh the shipped working copy (<bundle>/pbip/, or <package>/fabric/)\n"
+        "       with named canaries, one per live source:\n"
+        "         t2p refresh <pbip> --canaries <table> [<table> ...]\n"
         "\n"
         "  DO NOT stop and ask the user yet. A verdict of 'only a human can fix this' is the\n"
         "  REFRESH's to give, not this script's - and only a real refresh can tell a missing\n"
@@ -508,12 +503,7 @@ def _print_remediation() -> None:
         "REMINDER (see the full directive above): do NOT build on these sources yet, and\n"
         "  do NOT report a credential problem yet either - none has been observed. This\n"
         "  check never opened a connection. Measure on the shipped working copy; it decides:\n"
-        "  Follow pbip-model-refresh SKILL.md, 'Automatic callers': derive <expected-sources.json>\n"
-        "  from a trusted snapshot of the engine emission, never from the live model.\n"
-        "  A refresh without this scope is operator-only.\n"
-        "      python .github/skills/pbip-model-refresh/scripts/refresh_pbip_model.py\n"
-        "        --pid <pid> --canaries <table> [<table> ...] "
-        "--automatic-source-scope <expected-sources.json>\n"
+        "      t2p refresh <pbip> --canaries <table> [<table> ...]\n"
         "============================================================"
     )
 

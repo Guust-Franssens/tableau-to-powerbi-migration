@@ -279,7 +279,7 @@
     },
     "limitations_encountered": {
       "type": "array",
-      "description": "Appended to by every pipeline stage (parser + subagents). Raw material for the capabilities & limitations writeup.",
+      "description": "Written by the parser; sealed once packaged, so later limitations are reported, not appended. Raw material for the capabilities & limitations writeup.",
       "items": {
         "type": "object",
         "required": ["item", "issue", "severity", "stage"],

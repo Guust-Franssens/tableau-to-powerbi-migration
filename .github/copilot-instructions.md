@@ -7,7 +7,9 @@
 
 ## Session start, do this first (before any other work)
 
-**Linux contributor-only sessions:** follow the offline-work exception in `AGENTS.md`; Windows sessions must run the command below.
+**Linux contributor-only sessions:** follow the offline-work exception in `AGENTS.md`.
+On Windows the top-level dispatcher runs this once. Delegates in that checkout reuse the
+prepared environment; do not repeat setup at handoff or resume.
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts/preflight.ps1 -Update -CheckUpstream
@@ -19,10 +21,15 @@ If recovery is allowed, retry the **exact originating command and arguments**; t
 call retains `-Update -CheckUpstream`. Do not run policy diagnostics first.
 
 Nonzero preflight blocks agent/Desktop work; use its repair hints.
+Use the prepared `.\.venv\Scripts\t2p.exe` and `.\.venv\Scripts\python.exe` in each new shell.
 Migration-start preflight is **plain**; no tooling upgrades mid-migration.
 Setup details live in [runbook §1.1](../docs/operator-runbook.md#11-tooling).
 
 ## Everything else
+
+For a single local `.twb` or `.twbx` migration or its requested screenshots, use the
+[local-workbook-migration](skills/local-workbook-migration/SKILL.md) project skill, not the
+standalone engine workflow unless explicitly requested.
 
 Read [`/AGENTS.md`](../AGENTS.md): front door → check requested delivery → task-tool dispatch of
 `@tableau-migrator` → package-generated brief → independent Tableau comparison before done.

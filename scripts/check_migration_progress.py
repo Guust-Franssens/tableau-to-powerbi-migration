@@ -763,63 +763,25 @@ def render(bundle: Path, scanned: dict[str, Any], state: str, detail: str, windo
     return "\n".join(lines)
 
 
-def newest_write(root: Path, suffixes: tuple[str, ...]) -> tuple[datetime | None, Path | None]:
-    """The most recent write among files with these suffixes, and which file it was."""
-    newest, which = None, None
-    for path in root.rglob("*"):
-        if path.is_file() and path.suffix.lower() in suffixes:
-            try:
-                written = datetime.fromtimestamp(path.stat().st_mtime)
-            except OSError:
-                continue
-            if newest is None or written > newest:
-                newest, which = written, path
-    return newest, which
-
-
 def handoff_ready(bundle: Path) -> tuple[str, list[str]]:
-    """Is every semantic model in this bundle SAFE to hand to the report builder?
+    """Does every semantic model in this bundle carry a ``cache.abf``? Run it before the report phase.
 
-    Two failures, both measured on a real parallel run, and both invisible to the report builder:
-
-    1. **No cache at all.** Desktop opens an empty model, and the agent's natural next move is to
-       trigger its own refresh - minutes of cost, and on a live source a modal credential prompt that
-       stops the run outright.
-    2. **A cache OLDER than the TMDL.** The model was edited after it was persisted, so the warm data
-       no longer matches the schema on disk. This is the more dangerous one: something loads, so
-       nothing looks wrong.
-
-    There is a third, measured 2026-08-07 at 22:19 against a cache written at 22:22: the report side
-    opened Desktop **two minutes before the cache existed**. The cache was correct and the handoff
-    gate had run; the ORDER was wrong. That is precisely what this check exists to make impossible -
-    the orchestrator runs it before assigning the report phase, not after.
+    Without one, Desktop opens an EMPTY model and the report builder is likely to trigger its own
+    refresh (minutes, and a credential prompt on a live source). Presence only, never timestamps or
+    rows: see the pbip-model-refresh SKILL, "Do NOT gate on cache.abf mtime".
     """
-    problems: list[str] = []
     models = sorted(p for p in bundle.rglob("*.SemanticModel") if p.is_dir())
     if not models:
         return "NO_MODEL", ["no *.SemanticModel directory in this bundle - nothing to hand over"]
-
-    for model in models:
-        rel = model.relative_to(bundle)
-        cache = model / ".pbi" / "cache.abf"
-        tmdl_at, tmdl_file = newest_write(model, (".tmdl",))
-        if not cache.is_file():
-            problems.append(
-                f"{rel}: NO cache.abf - the report builder will open an EMPTY model and is likely "
-                "to trigger its own refresh (minutes, and a credential prompt on a live source)"
-            )
-            continue
-        cache_at = datetime.fromtimestamp(cache.stat().st_mtime)
-        if tmdl_at and cache_at < tmdl_at:
-            problems.append(
-                f"{rel}: cache.abf is STALE - persisted {cache_at:%H:%M:%S} but "
-                f"{tmdl_file.name if tmdl_file else 'TMDL'} was edited {tmdl_at:%H:%M:%S}. "
-                "Something will load, so nothing will look wrong. Re-refresh and re-save."
-            )
-
+    problems = [
+        f"{model.relative_to(bundle)}: NO cache.abf - the report builder will open an EMPTY model and is likely "
+        "to trigger its own refresh (minutes, and a credential prompt on a live source)"
+        for model in models
+        if not (model / ".pbi" / "cache.abf").is_file()
+    ]
     if problems:
         return "NOT_READY", problems
-    return "READY", [f"{len(models)} model(s) carry a cache that post-dates their TMDL"]
+    return "READY", [f"{len(models)} model(s) carry a cache.abf (presence only; not proof of rows or freshness)"]
 
 
 def _emit_notes(label: str, bundle: Path, state: str, notes: list[str], as_json: bool) -> None:
@@ -905,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--handoff",
         action="store_true",
-        help="instead of progress: is this bundle safe to hand to the report builder?",
+        help="instead of progress: does every semantic model carry a cache.abf (presence only)?",
     )
     parser.add_argument(
         "--tamper",

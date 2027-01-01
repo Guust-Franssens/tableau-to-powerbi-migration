@@ -24,7 +24,7 @@ Exit 0 only for `READY`; exit 3 for every other observation, so read the observa
 | Observation | Meaning |
 |---|---|
 | `READY` | No dialog blocks Desktop. Not operation success, not data proof. |
-| `HUMAN_ACTION_REQUIRED` | A dialog is open (`DIALOG_NEEDS_HUMAN`). Stop and ask a human to act in Desktop. |
+| `HUMAN_ACTION_REQUIRED` | A dialog is open (`DIALOG_NEEDS_HUMAN`). Stop and ask a human to act in Desktop. During a running refresh it is usually Desktop's own progress popup: leave the refresh running. |
 | `UNKNOWN` | The look could not finish (timeout, minimized, changed target). Inspect Desktop; not a dialog diagnosis. |
 | `NO_WINDOW` / `PROCESS_GONE` | Local Desktop state, not a source or credential diagnosis. |
 

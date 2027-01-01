@@ -33,11 +33,13 @@ import sys
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Generic, TypeVar
 
 import check_desktop_orphans as check_desktop_orphans_module
 import check_empty_model as empty_model
+import check_pbir_valid
+import check_reference_readiness as readiness
 import package_data_access
 import current_artifact_revision as revision
 import iteration_receipt
@@ -2340,6 +2342,15 @@ def _unit_source_sha256(target: Path) -> str | None:
     fail-CLOSED by design: an unlocatable source means a sha-bearing record certifies nothing, and
     the refusal is counted in ``unattributed_evidence`` rather than dropped.
     """
+    source = _unit_source_path(target)
+    try:
+        return hashlib.sha256(source.read_bytes()).hexdigest() if source else None
+    except OSError:
+        return None
+
+
+def _unit_source_path(target: Path) -> Path | None:
+    """This unit's Tableau source asset, or None when it cannot be located."""
     unit = _unit_dir(target)
     bases = [unit, target, unit.parent, unit.parent.parent]
     for recorded in _unit_source_claims(target)[0]:
@@ -2351,10 +2362,20 @@ def _unit_source_sha256(target: Path) -> str | None:
         for candidate in candidates:
             try:
                 if candidate.is_file():
-                    return hashlib.sha256(candidate.read_bytes()).hexdigest()
+                    return candidate
             except OSError:
                 continue
     return None
+
+
+def _hidden_tooltips(target: Path) -> list[readiness.SourceObject]:
+    """Worksheets the entry gate's #930 predicate calls hidden tooltips; optional only without a reference."""
+    source = _unit_source_path(target)
+    emitted: dict[str, str] = {}
+    for report in shipping_reports(target):
+        emitted.update(readiness.page_map(report)[0])
+    objects = readiness.source_objects(source) if source else None
+    return [obj for obj in objects or [] if readiness.hidden_tooltip(obj, emitted)]
 
 
 def _unit_workbook_identities(target: Path) -> list[oid.WorkbookIdentity]:
@@ -2496,7 +2517,9 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
     There is no fallback now: an expected set that cannot be established is a blocking
     ``NOT_CHECKED``, never a PASS.
 
-    Only a page whose omission a HUMAN accepted is removed from the denominator. An engine-declared
+    Only a page whose omission a HUMAN accepted is removed from the denominator, plus a #930 hidden
+    tooltip worksheet (:func:`_hidden_tooltips`) with no admitted visual reference, and none refused for it,
+    listed in ``hidden_tooltips`` with the entry gate's warning. An engine-declared
     omission is not: ``tier: "empty"`` reports what the engine did, and letting it shrink this
     denominator too meant a unit missing a page reported validation-grade coverage of everything it
     still had. A signed page-parity exemption is the only thing that takes a page out.
@@ -2521,14 +2544,20 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
     accepted = _oracle_excluded_omissions(expectation, load_exemptions(target)["entries"])
     excluded_keys = {_page_key(page) for page in accepted}
     pages = [page for page in expectation["candidates"] if _page_key(page) not in excluded_keys]
-    if not pages:
+    evidence = _resolve_oracle_evidence(reference + oracle, pages, _unit_workbook_identities(target))
+    hidden = {(obj.kind, obj.name) for obj in _hidden_tooltips(target)}
+    rows, optional = [], []
+    for row in (_oracle_row(page, expectation["index"], evidence) for page in pages):
+        if (row["page"]["kind"], row["page"]["name"]) in hidden and not (row["visual"] or row["refusal"]):
+            optional.append(row["page"]["name"])
+        else:
+            rows.append(row)
+    if not rows:
         return _oracle_not_assessable(
-            "cannot assess oracle coverage: every expected Tableau page is a signed omission or owes "
-            "no output, so there is no page left to hold against a reference",
+            "cannot assess oracle coverage: every expected Tableau page is a signed omission, owes no output "
+            "or is a hidden tooltip, so there is no page left to hold against a reference",
             excluded=accepted,
         )
-    evidence = _resolve_oracle_evidence(reference + oracle, pages, _unit_workbook_identities(target))
-    rows = [_oracle_row(page, expectation["index"], evidence) for page in pages]
     visual_missing = [row["page"] for row in rows if not row["visual"]]
     numeric_missing = [row["page"] for row in rows if not row["numeric"]]
     return {
@@ -2552,6 +2581,7 @@ def check_oracle_coverage(  # pylint: disable=too-many-locals
         # "nobody captured that page" from "the capture could not say what it was a picture of".
         "admitted_evidence": evidence.admitted,
         "excluded_omissions": accepted,
+        "hidden_tooltips": optional,
         "grade": _oracle_grade(reference_grades | oracle_grades, evidence),
         "known_gap_caveats": _oracle_caveats(rows, evidence),
         "rows": rows,
@@ -3052,7 +3082,7 @@ def check_ai_instructions(target: Path) -> dict[str, Any]:
 
 
 def check_cache_freshness(target: Path) -> dict[str, Any]:
-    """Partial cache validity: file-backed cache existence + mtime only, never live-row proof."""
+    """Cache presence only; never timestamps or live-row proof (pbip-model-refresh: compare behaviour)."""
     models = shipping_models(target, include_standalone=True)
     if not models:
         return {
@@ -3061,29 +3091,17 @@ def check_cache_freshness(target: Path) -> dict[str, Any]:
             "verification": "PARTIAL",
             "detail": "no semantic model found",
         }
-    rows = []
-    for model in models:
-        cache = model / ".pbi" / "cache.abf"
-        tmdls = list((model / "definition").rglob("*.tmdl")) if (model / "definition").is_dir() else []
-        newest = max((path.stat().st_mtime for path in tmdls), default=0.0)
-        if not cache.is_file():
-            state = "NO_CACHE"
-        elif cache.stat().st_mtime < newest:
-            state = "STALE"
-        else:
-            state = "FRESH_BY_MTIME"
-        rows.append({"model": str(model), "status": state})
-    stale = [row for row in rows if row["status"] == "STALE"]
+    rows = [
+        {"model": str(model), "status": "PRESENT" if (model / ".pbi" / "cache.abf").is_file() else "NO_CACHE"}
+        for model in models
+    ]
     missing = [row for row in rows if row["status"] == "NO_CACHE"]
-    status = STATUS_FINDINGS if stale else (STATUS_NOT_CHECKED if missing else STATUS_PASS)
-    detail = "mtime-only partial check; PASS means fresh by mtime only, not proven data validity"
     return {
         "id": "cache-freshness",
-        "status": status,
+        "status": STATUS_NOT_CHECKED if missing else STATUS_PASS,
         "verification": "PARTIAL",
-        "detail": detail,
+        "detail": "presence-only partial check; PASS means a cache file exists, not proven data validity",
         "models": rows,
-        "stale": len(stale),
         "missing": len(missing),
     }
 
@@ -3142,20 +3160,34 @@ def _numeric_check(
 
 
 def _working_namespace(snapshot: _PinnedSnapshot, target: Path) -> dict[str, Any]:
-    """Join names only: W's current declaration, exact validated iterations and the admitted cache."""
-    allowed = set(snapshot.handoff.declared_paths) | {"package-manifest.json"}
+    """Join names: W's declaration, exact validated iterations, the admitted cache and Desktop's Save files.
+
+    Builders may add or remove files inside ``<report>/definition/`` and ``<model>/definition/``; the
+    receipt's working revision still pins every name and byte there, and the handoff read keeps
+    ``definition.pbir`` and ``definition/model.tmdl`` required.
+    """
+    handoff = snapshot.handoff
+    builders = (f"{handoff.report_path}/definition/", f"{handoff.model_path}/definition/")
+    allowed = {name for name in handoff.declared_paths if not name.startswith(builders)} | {"package-manifest.json"}
+    desktop = {
+        PurePosixPath(handoff.pbip_path).with_name(".gitignore").as_posix(),
+        f"{handoff.report_path}/.pbi/localSettings.json",
+        f"{handoff.model_path}/.pbi/localSettings.json",
+        f"{handoff.model_path}/.pbi/editorSettings.json",
+    }
     for item in snapshot.chain:
         prefix = item.directory.relative_to(target).as_posix()
         allowed.add(f"{prefix}/{iteration_receipt.RECEIPT_NAME}")
         allowed.update(f"{prefix}/{page['powerbi']['path']}" for page in item.payload["generated"]["pages"])
     artifact = snapshot.chain[-1].payload["generated"]["artifact"]
     if artifact["cache_sha256"] is not None and artifact["cache_byte_count"] > 0:
-        allowed.add(f"{snapshot.handoff.model_path}/.pbi/cache.abf")
+        allowed.add(f"{handoff.model_path}/.pbi/cache.abf")
     try:
         current, _ = revision.tree_files(target)
     except revision.RevisionError as error:
         return _completion_row("current-working-namespace", "NAMESPACE", error.code)
-    missing, extra = sorted(allowed - current.keys()), sorted(current.keys() - allowed)
+    missing = sorted(allowed - current.keys())
+    extra = sorted(name for name in current.keys() - allowed - desktop if not name.startswith(builders))
     return {
         **_completion_row(
             "current-working-namespace",
@@ -3460,15 +3492,24 @@ def _data_observations(generated: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:
+def _receipt_obligations(snapshot: _PinnedSnapshot) -> list[dict[str, Any]]:  # pylint: disable=too-many-locals
     payload = snapshot.chain[-1].payload
     generated, judgement = payload["generated"], payload["judgement"]
     stable = all(page["powerbi"]["capture"]["converged"] and page["expected_visual_ids"] for page in generated["pages"])
-    grades = all(page["tableau"] and page["tableau"]["grade"] == "validation-grade" for page in generated["pages"])
+    # A #930 hidden tooltip page without a Tableau render owes no grade or pass; its mismatch still counts.
+    optional = {page["page_id"] for page in generated["pages"] if not page["tableau"]} & {
+        obj.page_id for obj in _hidden_tooltips(snapshot.handoff.package_root)
+    }
+    grades = all(
+        page["tableau"] and page["tableau"]["grade"] == "validation-grade"
+        for page in generated["pages"]
+        if page["page_id"] not in optional
+    )
     statuses = [
         status
         for page in judgement["pages"]
         for status in (page["whole_page_status"], *(visual["status"] for visual in page["visual_results"]))
+        if page["page_id"] not in optional or status == "mismatch"
     ]
     visual_status = STATUS_PASS if grades and all(status == "pass" for status in statuses) else STATUS_NOT_CHECKED
     if "mismatch" in statuses:
@@ -3586,8 +3627,16 @@ def check_desktop_orphans(target: Path) -> dict[str, Any]:
     }
 
 
+_ENGINE_DRIFT = re.compile(r"(?:WARN: .+: receipt engine\.version \d\S* is .+\n)+")
+
+
 def check_engine_receipt(target: Path) -> dict[str, Any]:
-    """Engine receipt presence and drift; check_engine_receipts.py remains the drift authority."""
+    """Version drift is an advisory WARN: native exit 1 where every printed line is a version comparison.
+
+    Drift cannot be cleared mid-migration, because an engine rerun is forbidden then. A missing,
+    unreadable or version-less receipt anywhere under the target, a checker crash (any stderr) and
+    exit 2 (no installed engine version to compare against) still block.
+    """
     receipt = target / "engine-output-receipt.json"
     if not receipt.is_file():
         return {"id": "engine-receipt", "status": STATUS_NOT_CHECKED, "detail": "no engine-output-receipt.json"}
@@ -3596,10 +3645,10 @@ def check_engine_receipt(target: Path) -> dict[str, Any]:
         payload = _read_json(receipt)
     except (OSError, json.JSONDecodeError) as exc:
         return {"id": "engine-receipt", "status": STATUS_FINDINGS, "detail": f"unreadable receipt: {exc}"}
-    status = STATUS_PASS if proc.returncode == 0 else STATUS_FINDINGS
+    drift = proc.returncode == 1 and not proc.stderr and _ENGINE_DRIFT.fullmatch(proc.stdout)
     return {
         "id": "engine-receipt",
-        "status": status,
+        "status": STATUS_PASS if proc.returncode == 0 or drift else STATUS_FINDINGS,
         "native_status": "OK" if proc.returncode == 0 else "WARN",
         "native_exit": proc.returncode,
         "engine": payload.get("engine") if isinstance(payload, dict) else None,
@@ -4206,6 +4255,9 @@ def _render_check_headline(check: dict[str, Any]) -> list[str]:  # pylint: disab
         # A payload key nobody prints is not a disclosure. These say WHICH pages' PASS to distrust
         # and why; see issue #438 and :func:`_oracle_caveats`.
         lines.extend(f"                    {caveat}" for caveat in check.get("known_gap_caveats", []))
+        lines.extend(
+            f"                    {name}: {readiness.TOOLTIP_WARNING}" for name in check.get("hidden_tooltips", [])
+        )
         return lines
     if check_id == "page-parity" and "expected_count" in check:
         lines = [
@@ -4236,8 +4288,12 @@ def _render_check_headline(check: dict[str, Any]) -> list[str]:  # pylint: disab
         ]
     if check_id == "path-ceiling" and _path_ceiling_budget_note(check):
         return [f"  {check_id}: {status} ({native}; {_path_ceiling_budget_note(check)})"]
+    if check_id == "pbir-valid" and status == STATUS_PASS:
+        return [f"  {check_id}: {status} ({native})" + check_pbir_valid.warning_note(check.get("payload") or {})]
     if "native_exit" in check:
-        return [f"  {check_id}: {status} ({native})"]
+        # Advisory drift stays visible even though it no longer blocks.
+        warnings = check.get("stdout", "").splitlines() if check_id == "engine-receipt" and check["native_exit"] else []
+        return [f"  {check_id}: {status} ({native})", *(f"      {line}" for line in warnings)]
     detail = f" - {check['detail']}" if check.get("detail") else ""
     return [f"  {check_id}: {status}{detail}"]
 
@@ -4262,8 +4318,7 @@ def _render_model_detail(check: dict[str, Any]) -> list[str]:
             lines.append(f"      model: {model['model']} [{model['status']}]")
     if check.get("verification") == "PARTIAL":
         lines.append(
-            "      PARTIAL: cache presence/mtime only; "
-            "not proof of loaded data, persistence or cold-reopen correctness."
+            "      PARTIAL: cache presence only; not proof of loaded data, persistence or cold-reopen correctness."
         )
     for stub in check.get("stubs", []):
         state = "EXEMPTED (not repaired)" if stub["exempted"] else "UNEXEMPTED"

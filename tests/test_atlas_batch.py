@@ -170,6 +170,7 @@ def test_progress_storage_failure_drains_pipe_and_surfaces(tmp_path: Path, monke
         ["--project", "More"],
         ["--workbook", "More"],
         ["--assess-only"],
+        ["--file", "one.twb"],
         ["--workbook-id", IDS[0].upper()],
         ["--workbook-id", "Sales"],
     ],
@@ -231,8 +232,13 @@ def test_batch_stages_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caps
     assert oracle_args[oracle_args.index("--workers") + 1] == "4"
     manifest = json.loads(next((pipeline.root / "_runs").glob("*/run.json")).read_bytes())
     assert manifest["scope"]["selection"] == {"workbook_ids": IDS}
-    rerun = atlas_plan.run_status._rerun(manifest)  # pylint: disable=protected-access
+    root = next((pipeline.root / "_runs").glob("*/run.json")).parent
+    rerun = atlas_plan.run_status._rerun(root, manifest)  # pylint: disable=protected-access
     assert rerun["command"].count("--workbook-id") == 2 and all(key in rerun["command"] for key in IDS)
+    assert "--images-only" in oracle_args and "--images" not in oracle_args
+    manifest["front_door"]["require_numeric_comparison"] = True
+    command = atlas_plan.run_status._rerun(root, manifest)["command"]  # pylint: disable=protected-access
+    assert "--require-numeric-comparison" in command and all(key in command for key in IDS)
 
 
 def test_batch_wrong_survey_stops_before_download(
@@ -339,6 +345,7 @@ def test_recovery_rejects_rotated_or_different_target(monkeypatch: pytest.Monkey
 
 
 def _verified_group(command: list[str], env: dict, output: Path, cwd: str, parent: Path) -> list[str]:
+    assert "--tableau-live-lookup" in command
     root = output.parent.parent
     assert env["TABLEAU_SERVER_URL"] == "https://example.invalid" and env["TABLEAU_SITE"] == "demo"
     assert env["TABLEAU_PAT_VALUE"] == env["TABLEAU_PAT_SECRET"] == "confirmed-only"

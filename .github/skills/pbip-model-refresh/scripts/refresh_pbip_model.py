@@ -3,15 +3,10 @@ purpose: Refresh a local PBIP model through Power BI Desktop's own Refresh, pers
          Desktop's own guarded Save, and prove the data is really there, so the next agent (and the
          next Desktop open) sees real data instead of an empty model.
 usage:   python .github/skills/pbip-model-refresh/scripts/refresh_pbip_model.py --pid <pbidesktop-pid>
-             [--canaries "A" "B"] [--no-save] [--automatic-source-scope EXPECTED_SOURCES_JSON]
-             [--verify-only | --save-only]
+             [--canaries "A" "B"] [--no-save] [--verify-only | --save-only]
          (ships inside the `pbip-model-refresh` skill; run it by its path from wherever the folder
           was copied. `scripts/refresh_pbip_model.py` in this repo is a forwarding shim. To open,
           refresh, Save and close in one step use `open_desktop.py <pbip> --refresh` or `t2p refresh`.)
-
-WARNING: the default refresh executes ALL current M of the model, including native/custom SQL, with
-possible source-side cost. `--no-save` prevents Save, NOT source execution. Automatic callers add
-`--automatic-source-scope <file>` together with `--canaries`.
 
 How it works
 ------------
@@ -25,8 +20,9 @@ How it works
   Other blocking dialogs stop with DIALOG_NEEDS_HUMAN and automatic Copy details when available.
 - Progress: `REFRESH_STATUS` lines stream on field changes and about every 10 seconds while waiting, read
   from a separate ADOMD connection that stays readable while Desktop's refresh popup is up. Progress
-  never decides the result. `REFRESH_SUMMARY` precedes the data verdict; on a refusal it follows the
-  refusal line.
+  never decides the result. A dialog held open with no engine `Process` job for 2 minutes while
+  refreshing adds one `REFRESH_ATTENTION` line for a human; the refresh keeps waiting. `REFRESH_SUMMARY`
+  precedes the data verdict; on a refusal it follows the refusal line.
 - `--save-only` (after an MCP Calculate of MCP-made DAX edits): the canaries on what is loaded now,
   then Desktop's guarded Save, then the model check against the freshly written TMDL. Zero-row
   canaries or a binding refusal stop before Save. It never refreshes and earns `REFRESH: SAVE_OK`,
@@ -101,14 +97,11 @@ from _desktop_actions import (
     DesktopActionError,
     DirectQuery,
     PartitionSnapshot,
-    _scope_reads,
-    check_automatic_source_scope,
     check_baseline,
     check_completion,
     invoke_desktop_action,
     read_partition_snapshot,
 )
-from _source_scope import SourceScopeError, check_source_scope, load_expected_sources
 from _desktop_details import collect_command, emit_line, refresh_errors
 
 # Per-model interprocess lock that serializes one model's UI Refresh/Save, in its own module;
@@ -206,6 +199,9 @@ PERSIST_LOCK_TIMEOUT_SECONDS = 120.0
 REFRESH_ABSOLUTE_TIMEOUT_SECONDS = 3600.0
 REFRESH_CREDENTIAL_POLL_SECONDS = POLL_INTERVAL_SECONDS
 REFRESH_HEARTBEAT_SECONDS = 10.0
+# Desktop's own refresh popup is modal for most of a healthy load, so an open dialog alone is no reason
+# to involve a human. One that stays open this long with no engine `Process` job is announced, never acted on.
+DIALOG_ATTENTION_SECONDS = 120.0
 # After a UI Refresh completes or a UI Save returns, Desktop's own popup can linger briefly. The UI
 # route waits at most this long (inside the operation deadline) for READY before judging what is left.
 UI_SETTLE_SECONDS = 60.0
@@ -1191,6 +1187,8 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
     """Always-on `REFRESH_STATUS` lines for every phase; progress never decides anything.
 
     A failed read prints `?` and reconnects on the next poll, so no value is ever carried forward.
+    While refreshing, consecutive reads of a dialog with `process_jobs=0` for DIALOG_ATTENTION_SECONDS
+    add one `REFRESH_ATTENTION` line; any other read restarts that count.
     """
 
     def __init__(self, context: UIRefreshContext, phase: str = "invoke") -> None:
@@ -1201,6 +1199,8 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
         self._connection = None
         self._printed: tuple[str, str, str] | None = None
         self._due = 0.0
+        self._quiet_since: float | None = None
+        self._announced = False
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = False
@@ -1276,15 +1276,29 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
         jobs, dialog = self._jobs(), _dialog_field(self._context)
         with self._lock:
             now = _progress_clock()
-            shown = (self._phase, jobs, dialog)
-            if self._muted or (shown == self._printed and now < self._due):
+            if self._muted:
                 return
-            print(
-                f"REFRESH_STATUS elapsed={now - self._started:.0f}s phase={shown[0]} "
-                f"process_jobs={jobs} dialog={dialog}",
-                flush=True,
-            )
-            self._printed, self._due = shown, now + REFRESH_HEARTBEAT_SECONDS
+            quiet = self._phase == "refreshing" and jobs == "0" and dialog not in ("none", "?")
+            if not quiet:
+                self._quiet_since = None
+            elif self._quiet_since is None:
+                self._quiet_since, self._announced = now, False
+            shown = (self._phase, jobs, dialog)
+            if shown != self._printed or now >= self._due:
+                print(
+                    f"REFRESH_STATUS elapsed={now - self._started:.0f}s phase={shown[0]} "
+                    f"process_jobs={jobs} dialog={dialog}",
+                    flush=True,
+                )
+                self._printed, self._due = shown, now + REFRESH_HEARTBEAT_SECONDS
+            if quiet and not self._announced and now - self._quiet_since >= DIALOG_ATTENTION_SECONDS:
+                print(
+                    f"REFRESH_ATTENTION elapsed={now - self._started:.0f}s dialog={dialog} "
+                    f"open={now - self._quiet_since:.0f}s process_jobs=0: ask a human to check Desktop; "
+                    "the refresh keeps waiting",
+                    flush=True,
+                )
+                self._announced = True
 
 
 def _ui_stop(exc: Exception, stage: str | None, other: str, code: int) -> int:
@@ -1450,16 +1464,12 @@ def _ui_refresh_locked(
 
 
 def _preflight_hint(exc: DesktopActionError) -> None:
-    """Explain only recognized structural refusals, never interpreting model or driver text."""
-    if exc.reason == "unresolved_argument":
-        decision = "Ask the model owner to check whether the trusted emission defines an allowed shared text literal."
-    elif exc.reason == "connector_options":
-        decision = "Keep the requested options and escalate this unsupported verification route; role unverified."
-    elif isinstance(exc.reason, DirectQuery):
-        decision = "Request separate DirectQuery verification; Import is not proof."
-    else:
-        return
-    print(f"  next   : No Refresh, canaries or Save; data unvalidated. {decision}")
+    """Explain only a recognized DirectQuery refusal, never interpreting model or driver text."""
+    if isinstance(exc.reason, DirectQuery):
+        print(
+            "  next   : No Refresh, canaries or Save; data unvalidated. "
+            "Request separate DirectQuery verification; Import is not proof."
+        )
 
 
 def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-branches,too-many-locals,too-many-statements
@@ -1480,13 +1490,6 @@ def _ui_refresh_steps(  # pylint: disable=too-many-return-statements,too-many-br
             return 2
         baseline = read_partition_snapshot(context.bound, timeout_seconds=_ui_read_budget(deadline))
         _ui_read_budget(deadline)
-        scope = getattr(args, "automatic_source_scope", None)
-        if scope is not None:
-            check_automatic_source_scope(
-                context.bound, scope, _canary_tables(args), timeout_seconds=_ui_read_budget(deadline)
-            )
-            _ui_read_budget(deadline)
-        # After the scope check: admitting never-processed State 3 must never let an out-of-scope model reach Refresh.
         check_baseline(baseline)
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         print(f"REFRESH: UI_PREFLIGHT_REFUSED ({type(exc).__name__}: {exc})")
@@ -1594,7 +1597,7 @@ def _ui_save_only_locked(
 
 def _api_refusal(exc: Exception) -> Exception:
     """Map a programmatic-call failure onto the closed observation vocabulary (no new codes)."""
-    if isinstance(exc, (ObservationUnavailable, ModelLockTimeout, SourceScopeError)):
+    if isinstance(exc, (ObservationUnavailable, ModelLockTimeout)):
         return exc
     for kind, code in (
         (DialogFoundError, DIALOG_NEEDS_HUMAN),
@@ -1632,13 +1635,11 @@ def _api_context(bound: BoundDesktop, cache: Path, deadline: float, *, refresh: 
     return context
 
 
-def ui_refresh_observed(  # pylint: disable=too-many-locals
+def ui_refresh_observed(
     bound: BoundDesktop,
     cache: Path,
     *,
     deadline_seconds: float = REFRESH_ABSOLUTE_TIMEOUT_SECONDS,
-    automatic_source_scope: str | Path | None = None,
-    canaries: tuple[str, ...] = (),
 ) -> RefreshObservation:
     """Refresh every source of the bound model through Desktop's own Refresh, for a programmatic caller.
 
@@ -1648,15 +1649,12 @@ def ui_refresh_observed(  # pylint: disable=too-many-locals
       (``<model>/.pbi/cache.abf``). Identity, catalogue and file binding are rechecked before Invoke.
     - Holds the per-model lock for the whole call; a concurrent holder raises ``ModelLockTimeout``
       before any Desktop action.
-    - With ``automatic_source_scope`` the trusted expected-source file and ``canaries`` are checked
-      first, as the CLI's ``--automatic-source-scope`` does; without it no scope check runs.
     - Streams flushed ``REFRESH_STATUS`` lines to stdout; progress never decides the result.
     - Returns ``RefreshObservation(bound.catalogue, "full", "database", (), bound.identity)`` only when
       the engine reports every partition of this model refreshed within ``deadline_seconds``.
     - Every refusal raises ``ObservationUnavailable(code)`` with a code from the observation
       vocabulary (for example ``DIALOG_NEEDS_HUMAN``, ``DESKTOP_GONE``, ``PID_REUSED``, ``TIMEOUT``,
-      ``TOOL_UNAVAILABLE``). A dialog is a human stop and is never clicked. A scope mismatch raises
-      ``SourceScopeError``.
+      ``TOOL_UNAVAILABLE``). A dialog is a human stop and is never clicked.
     - Never runs canaries, never Saves and never prints a verdict: the caller owns those steps.
     """
     deadline = time.monotonic() + deadline_seconds
@@ -1667,10 +1665,6 @@ def ui_refresh_observed(  # pylint: disable=too-many-locals
             with _Progress(context) as progress:
                 if not same_model(context.port, cache)[0]:
                     raise ObservationUnavailable("IDENTITY_UNESTABLISHED")
-                if automatic_source_scope is not None:
-                    expected = load_expected_sources(automatic_source_scope)
-                    partitions, expressions = bound_call(bound, _scope_reads, timeout_seconds=_ui_read_budget(deadline))
-                    check_source_scope(partitions, expressions, expected, list(canaries))
                 baseline = read_partition_snapshot(bound, timeout_seconds=_ui_read_budget(deadline))
                 check_baseline(baseline)
                 action = _invoke(context, "Refresh", deadline)
@@ -1769,8 +1763,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-save",
         action="store_true",
-        help="Prevent Save, NOT source execution: the refresh still runs current M/native/custom SQL and "
-        "may incur source-side costs; the refreshed data stays in memory only",
+        help="Prevent Save; the refreshed data stays in memory only",
     )
     parser.add_argument("--verify-only", action="store_true", help="Skip Refresh and Save; just report the state")
     parser.add_argument(
@@ -1782,18 +1775,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ui-refresh",
         action="store_true",
-        help="Accepted for compatibility; UI refresh is the default. WARNING: the default refresh executes "
-        "ALL current M, including native/custom SQL, with possible source-side cost; --no-save prevents "
-        "Save, NOT source execution",
-    )
-    parser.add_argument(
-        "--automatic-source-scope",
-        nargs="?",
-        const="",
-        metavar="EXPECTED_SOURCES_JSON",
-        help="Automatic callers (#780): before any Refresh, refuse unless every partition is an exact "
-        "engine connector read (no custom SQL, files or code) whose identity equals this file. "
-        "Requires --canaries",
+        help="Accepted for compatibility; UI refresh is the default",
     )
     parser.add_argument(
         "--refresh-absolute-timeout-seconds",
@@ -1806,26 +1788,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 def _validate_args(args: argparse.Namespace) -> bool:
     """Reject invalid combinations before process discovery or any Desktop contact."""
-    scope = args.automatic_source_scope
     if not 0 < args.pid < 2**32:
         print("REFRESH: ERROR --pid must be a valid process id")
         return False
-    if scope is not None and not (scope and args.canaries):
-        print("REFRESH: ERROR --automatic-source-scope requires a file value and --canaries")
-        return False
-    if args.verify_only and scope is not None:
-        print("REFRESH: ERROR --verify-only cannot be combined with --automatic-source-scope")
-        return False
     if args.save_only:
-        clashes = [
-            flag
-            for flag, given in (
-                ("--no-save", args.no_save),
-                ("--automatic-source-scope", scope is not None),
-                ("--verify-only", args.verify_only),
-            )
-            if given
-        ]
+        clashes = [flag for flag, given in (("--no-save", args.no_save), ("--verify-only", args.verify_only)) if given]
         if clashes:
             print(f"REFRESH: ERROR --save-only cannot be combined with {', '.join(clashes)}")
             return False

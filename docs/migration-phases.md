@@ -106,7 +106,7 @@ _runs/001-acme/run.json` → `.gitignore:162:/_*`), so this is not a fresh-clone
 | `bundle/` | `run_estate.py` (wraps the deterministic engine) | `pbip/`, `reports/`, `semantic_models/`, `handover/`, `data/` | 62 `pbip/` units, 48 report baselines, **18** model baselines, 46 handover slices |
 | `oracle/` | `capture_tableau_oracle.py` | Tableau's OWN renders and numbers, keyed by **view LUID** | 360 views (60 dashboards / 300 worksheets), 288 captured complete |
 | `packages/` | `package_unit.py` | phase 2 — see below | |
-| `deliverables/` | *nothing yet* | a safety convention, not a stage — see below | not created until first use (issue #481) |
+| `deliverables/` | private visual review | a safety convention, not a stage — see below | not created until first use (issue #481) |
 | `scratch/` | whoever needs it | disposable, run-owned; the only subdir a future `--prune` may ever delete | |
 
 ✅ Verified 2026-09-03 by direct measurement of `_runs/408-…` (`oracle-manifest.json` `view_count` /
@@ -172,7 +172,7 @@ Per-unit layout (authoritative list: `package_unit.py`'s module docstring):
     fabric/<Name>.Report/        the engine WORKING COPY (a copytree of pbip/), never the baseline
     fabric/<Model>.SemanticModel/
     handover/<Unit>.json         the engine's per-workbook slice, plus this packager's scope stamp
-    handover.md                  flat, one finding per line, emptied visuals FIRST
+    handover.md                  grouped review queue, emptied visuals FIRST
     oracle/
         oracle-manifest.json     THIS unit's views only, paths rewritten
         dashboard/{images,data}/<Object>.<ext>
@@ -363,7 +363,7 @@ A **blind** page means an equivalent fidelity bug there is *structurally unfalsi
 unverified. Detail: [`docs/reference-readiness.md`](reference-readiness.md).
 
 ⚠️ An oracle capture is **layout/text grade only** — default view state, no `?vf_` filter pinning —
-regardless of render leg. Record that ceiling in `limitations_encountered`; a visual PASS signed off
+regardless of render leg. Report that ceiling as a limitation; a visual PASS signed off
 on oracle imagery alone is overstated (issue #194).
 
 ---
@@ -525,22 +525,20 @@ comes into being: `RunPaths.deliverables` now creates it **lazily, on first acce
 `allocate_run` creating it up front for every run whether or not anything ever writes there. An
 absent folder in a run that never used it says nothing; an empty one made a false claim.
 
-⚠️ **This fixes the always-empty folder, not the underlying "no writer" gap.** Nothing in
-`scripts/` writes to `run.deliverables` today — see the Known gaps table below.
+The [private visual review](../scripts/README.md#private-visual-review) writes one comparison per
+local workbook here. Its presence is not evidence of promotion or sign-off.
 
 | | `packages/` | `deliverables/` |
 |---|---|---|
 | consumer | the **agent** (machine-read) | a **human / the customer** |
-| produced by | `package_unit.py` | by hand, or a one-off script |
-| granularity | one folder per unit | whole-run, ad hoc |
+| produced by | `package_unit.py` | visual review or other private handoffs |
+| granularity | one folder per unit | per unit or whole run |
 | a pipeline stage? | **yes** | **no** |
 | created | eagerly, at allocation | **lazily, on first access** (issue #481) |
 
 ⚠️ **"Deliverable" unfortunately means two different things in this repo**: this run-local
-`deliverables/` subdirectory (an operator's ad-hoc output, never git) and phase 3's
-`migrations/**/fabric/` (the customer's actual Power BI deliverable, which *is* trackable). Renaming
-the subdirectory — to something like `operator-output/` — is worth considering; it has no current
-user, so the rename is cheap today and gets more expensive the moment one appears.
+`deliverables/` subdirectory (private review material, never git) and phase 3's
+`migrations/**/fabric/` (the customer's actual Power BI deliverable, which *is* trackable).
 
 ---
 
@@ -551,7 +549,7 @@ user, so the rename is cheap today and gets more expensive the moment one appear
 | 1 | The `byPath` rewrite at phase 2 → phase 3 is a place a wrong reference validates clean | ✅ tooled by `promote_unit.py` (#458, #462), which rewrites and then proves the target resolves ON DISK |
 | 2 | Two documented edit locations — `<bundle>/pbip/` and `<package>/fabric/` — that are physical copies | ✅ **settled (#460): the package is canonical once phase 2 has run.** `promote_unit.py` ships from it, `package_unit.py` refuses to repackage over its edits, and `check_migration_progress.py --tamper` reports an edited package as `PACKAGE_DRIFT` rather than `CLEAN` |
 | 3 | `semantic_models/` baselines exist for only 18 of 62 units on the reference run, so model churn cannot be measured for the rest | ❌ report as **BASELINE UNAVAILABLE** (#274, #359) |
-| 4 | `deliverables/` is a convention with no writer, and its name collides with phase 3's meaning | ⚠️ partially addressed (#481) — the always-empty eager folder is fixed (now created lazily, on first access); it still has **no production writer** and the name collision with phase 3's "deliverable" is unchanged, both still open |
+| 4 | `deliverables/` and phase 3's "deliverable" have similar names | The former holds private review material, not a promoted artifact. |
 | 5 | Phase 1 stages still default to their own `_assessment*/` / `_oracle*/` / `_bundle*/` paths rather than the `_runs/` layout | ⚠️ deliberate scope limit of issue #234; migrating them is follow-up |
 | 6 | Oracle evidence is layout/text grade only; validation grade requires a render you captured yourself | ⚠️ provider limit, not an oversight (#194) |
 

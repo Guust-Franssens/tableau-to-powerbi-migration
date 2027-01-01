@@ -97,6 +97,7 @@ def _convert(
         str(bundle),
         "--scope-survey",
         str(survey_path),
+        "--tableau-live-lookup",
     ]
     # Native provenance needs the confirmed site, not ambient settings or cwd/.env.
     base = {k: v for k, v in os.environ.items() if k.upper() not in tableau_env.ACCEPTED_ENV_KEYS}

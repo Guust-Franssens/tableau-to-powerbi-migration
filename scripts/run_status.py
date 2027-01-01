@@ -413,7 +413,15 @@ def _report_occurrences(bundle: Path, findings: list[Finding]) -> tuple[str, lis
                 _problem(findings, f"bundle/report.json#{key}[{index}]", "invalid_unit_identity")
                 scope = "unestablished"
                 continue
-            occurrences.append(Occurrence("engine_report", row["name"], kind))
+            failed = (
+                row.get("pbip_status") == "failed" or row.get("viz_status") == "error"
+                if kind == "workbook"
+                else row.get("status") == "error"
+            )
+            if failed:
+                source = f"bundle/report.json#{key}[{index}]"
+                findings.append(Finding("ENGINE_UNIT_FAILED", source, "conversion_failed", row["name"]))
+            occurrences.append(Occurrence("engine_report", row["name"], kind, "failed" if failed else "observed"))
     return scope, occurrences
 
 
@@ -534,10 +542,30 @@ def _oracle_object_counts(obj: Any) -> tuple[int, int] | None:
     return len(obj["images"]), int(obj["data"] is not None)
 
 
-def _reference(manifest: dict[str, Any], observation: PackageObservation, findings: list[Finding]) -> dict[str, Any]:
-    if "oracle" not in manifest:
+def _reference_images(path: Path, integrity: pfs.PackageFilesystemResult) -> int:
+    """Count distinct recorded image members, not page matches or coverage."""
+    held = pfs.read_verified_member(path, integrity, "reference/manifest.json")
+    if not isinstance(held, pfs.HeldVerifiedMember):
+        return 0
+    try:
+        dashboards = pfs.parse_manifest_text(held.content.decode("utf-8"))["dashboards"]
+        images = {
+            f"reference/{state['image']}"
+            for page in dashboards
+            for state in page["states"]
+            if isinstance(state["image"], str) and state["image"].lower().endswith(".png")
+        }
+    except (UnicodeError, pfs._ManifestError, TypeError, KeyError):  # pylint: disable=protected-access
+        return 0
+    return len(images.intersection(row.relative_path for row in integrity.verified_files))
+
+
+def _reference(
+    manifest: dict[str, Any], observation: PackageObservation, findings: list[Finding], captures: int = 0
+) -> dict[str, Any]:
+    if "oracle" not in manifest and not captures:
         return {"status": "not_recorded"}
-    oracle = manifest["oracle"]
+    oracle = manifest.get("oracle", {"objects": [], "omissions": []})
     source, unit = observation.relative_path, observation.unit
     if not isinstance(oracle, dict) or not all(isinstance(oracle.get(key), list) for key in ("objects", "omissions")):
         _problem(findings, source, "invalid_oracle_collections", unit)
@@ -557,8 +585,9 @@ def _reference(manifest: dict[str, Any], observation: PackageObservation, findin
         return {"status": "unassessable"}
     omissions = len(oracle["omissions"])
     has_reason = bool(oracle.get("reason"))
-    status = "recorded_present" if images or data else "recorded_missing"
-    if (images or data) and (omissions or has_reason):
+    has_oracle = bool(images or data)
+    status = "recorded_present" if has_oracle or captures else "recorded_missing"
+    if status == "recorded_present" and (omissions or (has_oracle and has_reason)):
         status = "recorded_partial"
     artifacts = manifest.get("artifacts")
     no_report = isinstance(artifacts, dict) and "report" in artifacts and artifacts["report"] is None
@@ -573,10 +602,10 @@ def _reference(manifest: dict[str, Any], observation: PackageObservation, findin
     return {
         "status": status,
         "objects": len(oracle["objects"]),
-        "images": images,
+        "images": images + captures,
         "data": data,
         "omissions": omissions,
-        "reason": "recorded_omission" if has_reason else "not_recorded",
+        "reason": "recorded_omission" if has_reason and status != "recorded_present" else "not_recorded",
         "semantics": "recorded presence only; content, coverage and fidelity NOT_CHECKED",
     }
 
@@ -606,25 +635,19 @@ def _stored_readiness(manifest: dict[str, Any], observation: PackageObservation,
         )
 
 
-def _binding_refusals(path: Path, integrity: pfs.PackageFilesystemResult, manifest: dict) -> tuple[str, ...]:
-    """Observe recorded refusals only. A positive projection never proves binding will succeed."""
-    name = "data-access.json"
-    artifacts = manifest.get("artifacts")
-    if not any(row.relative_path == name for row in integrity.verified_files) and not (
-        isinstance(artifacts, dict) and "data_access" in artifacts
-    ):
-        return ()  # Legacy package without a projection.
-    held = pfs.read_verified_member(path, integrity, name)
+def _projection(path: Path, integrity: pfs.PackageFilesystemResult) -> data_access.DataAccessAssessment | None:
+    held = pfs.read_verified_member(path, integrity, "data-access.json")
     if not isinstance(held, pfs.HeldVerifiedMember):
-        return ("projection-invalid",)
+        return None
     try:
-        recorded = data_access.parse_data_access(held.content.decode("utf-8"))
+        return data_access.parse_data_access(held.content.decode("utf-8"))
     except (UnicodeError, data_access.DataAccessProjectionError):
-        return ("projection-invalid",)
-    return recorded.codes if recorded.state in ("blocked", "cannot_establish") else ()
+        return None
 
 
-def _package_observations(run: Path, findings: list[Finding]) -> list[tuple[Path, PackageObservation]]:
+def _package_observations(
+    run: Path, findings: list[Finding], local_packages: set[str] | None = None
+) -> list[tuple[Path, PackageObservation]]:
     """Each already-discovered package directory with its observation; the path is never rebuilt
     later from a raw recorded name."""
     observations: list[tuple[Path, PackageObservation]] = []
@@ -674,13 +697,31 @@ def _package_observations(run: Path, findings: list[Finding]) -> list[tuple[Path
             if key in manifest:
                 setattr(observation, key, _flag(manifest[key], findings, observation.relative_path, observation.unit))
         _bindings(manifest, observation, findings)
-        if integrity.is_clean and observation.binding_state == "unbound":
-            findings.extend(
-                Finding("PACKAGE_DATA_ACCESS", observation.relative_path, code, observation.unit)
-                for code in _binding_refusals(path, integrity, manifest)
-            )
-        observation.reference = _reference(manifest, observation, findings)
+        artifacts = manifest.get("artifacts") if isinstance(manifest.get("artifacts"), dict) else {}
+        captures = 0
+        if integrity.is_clean and artifacts.get("reference") == "reference":
+            captures = _reference_images(path, integrity)
+            if not captures:
+                _problem(findings, observation.relative_path, "invalid_reference_images", observation.unit)
+        observation.reference = _reference(manifest, observation, findings, captures)
         _stored_readiness(manifest, observation, findings)
+        if not integrity.is_clean:
+            continue
+        if observation.binding_state == "unbound":
+            if "data_access" not in artifacts and not any(
+                row.relative_path == "data-access.json" for row in integrity.verified_files
+            ):
+                continue  # Legacy package without a projection.
+            recorded = _projection(path, integrity)
+            if recorded is None or recorded.state in ("blocked", "cannot_establish"):
+                findings.extend(
+                    Finding("PACKAGE_DATA_ACCESS", observation.relative_path, code, observation.unit)
+                    for code in (recorded.codes if recorded else ("projection-invalid",))
+                )
+        elif local_packages is not None and observation.self_contained and observation.kind == "workbook":
+            recorded = _projection(path, integrity)
+            if recorded and recorded.state == "local_import_ready" and recorded.effective_scope == "model_and_report":
+                local_packages.add(observation.relative_path)
     return observations
 
 
@@ -930,15 +971,50 @@ def _path_budget(run: Path, states: dict[str, str]) -> dict[str, Any]:
     return budget
 
 
-def _rerun(manifest: dict[str, Any]) -> dict[str, Any]:
+def _retained_file(run: Path, selection: dict[str, Any]) -> tuple[Path | None, str | None]:
+    from migration_bundle import sha256_file  # pylint: disable=import-outside-toplevel
+
+    relative = selection.get("file")
+    name = relative.removeprefix("assets/") if isinstance(relative, str) else ""
+    digest = selection.get("sha256")
+    if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        return None, "invalid_file_selection"
+    if (
+        set(selection) != {"file", "sha256"}
+        or relative != f"assets/{name}"
+        or not _safe_name(name)
+        or Path(name).suffix.lower() not in (".twb", ".twbx")
+    ):
+        return None, "invalid_file_selection"
+    asset = run / "assets" / name
+    if _entry_state(asset.parent) != "directory" or _entry_state(asset) != "regular":
+        return None, "retained_file_missing_or_unsafe"
+    try:
+        if sha256_file(asset) != digest:
+            return None, "retained_file_digest_mismatch"
+    except OSError:
+        return None, "retained_file_unreadable"
+    return asset, None
+
+
+def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     """The front door's own rerun command, rebuilt from the run's recorded selection."""
     import start_migration  # pylint: disable=import-outside-toplevel
 
     scope = manifest.get("scope") if isinstance(manifest.get("scope"), dict) else {}
     selection = scope.get("selection") if isinstance(scope.get("selection"), dict) else {}
-    front = manifest.get("front_door")
-    recorded = isinstance(front, dict) and isinstance(front.get("env"), str)
+    kind = scope.get("kind")
+    front = manifest.get("front_door") if isinstance(manifest.get("front_door"), dict) else {}
+    recorded = isinstance(front.get("env"), str)
     attribution = manifest.get("attribution") if isinstance(manifest.get("attribution"), dict) else {}
+
+    def withheld(reason: str) -> dict[str, Any]:
+        return {
+            "command": None,
+            "runs_parent": str(start_migration.SHORT_RUNS_PARENT),
+            "authoritative": False,
+            "reason": reason,
+        }
 
     def text(value: Any) -> str | None:
         return value if isinstance(value, str) and value else None
@@ -950,14 +1026,47 @@ def _rerun(manifest: dict[str, Any]) -> dict[str, Any]:
             or set(selection) != {"workbook_ids"}
             or not start_migration.valid_workbook_ids(batch)
         ):
-            return {"command": None, "authoritative": False, "reason": "invalid_workbook_batch"}
+            return withheld("invalid_workbook_batch")
+    numeric = front.get("require_numeric_comparison", False)
+    if not isinstance(numeric, bool):
+        return withheld("invalid_numeric_request")
     args = argparse.Namespace(
+        file=None,
+        require_numeric_comparison=numeric,
         project=text(selection.get("project")),
         workbook=text(selection.get("workbook")),
         workbook_id=batch,
-        storage_decision=text(front.get("storage_decision")) if recorded else None,
+        storage_decision=text(front.get("storage_decision")) if recorded or kind == "file" else None,
         session_id=text(attribution.get("session_id")),
     )
+    if kind == "file":
+        if "env" in front or {"server", "site", "project", "workbook"} & scope.keys():
+            return withheld("invalid_file_selection")
+        if front.get("storage_decision") is not None and (
+            not args.storage_decision or _local_path_problem(args.storage_decision)
+        ):
+            return withheld("invalid_storage_decision")
+        if args.session_id and not all(char.isalnum() or char == "-" for char in args.session_id):
+            return withheld("invalid_session_id")
+        args.file, reason = _retained_file(run, selection)
+        if reason:
+            return withheld(reason)
+        # The Windows front door renders a native command line, not shell escaping.
+        if os.name == "nt" and any(char in f"{args.file}{args.storage_decision}" for char in "&;`$%!'()^"):
+            return withheld("retained_file_unsafe_command")
+        command = start_migration._front_door_command(args, None, start_migration.SHORT_RUNS_PARENT)  # pylint: disable=protected-access
+        return {"command": command, "runs_parent": str(start_migration.SHORT_RUNS_PARENT), "authoritative": True}
+
+    expected = "workbook" if args.workbook else "project" if args.project else "site"
+    if not batch and expected == "site" and (kind != "site" or selection != {"project": None, "workbook": None}):
+        return withheld("invalid_run_selection")
+    if not batch and (
+        not selection
+        or set(selection) - {"project", "workbook"}
+        or any(value is not None and (not isinstance(value, str) or not value.strip()) for value in selection.values())
+        or scope.get("kind", expected) != expected
+    ):
+        return withheld("invalid_run_selection")
     env = Path(front["env"]) if recorded else start_migration.build_parser().get_default("env")
     rerun: dict[str, Any] = {
         "command": start_migration._front_door_command(  # pylint: disable=protected-access
@@ -1006,6 +1115,7 @@ def _next_action(  # pylint: disable=too-many-arguments
     findings: list[Finding],
     run: Path | None = None,
     rerun: dict[str, Any] | None = None,
+    local_packages: set[str] | None = None,
 ) -> dict[str, Any]:
     affected = sorted(
         {unit.unit for unit in units if unit.unit is not None}
@@ -1019,26 +1129,39 @@ def _next_action(  # pylint: disable=too-many-arguments
     elif any(finding.unassessable for finding in findings):
         headline = "Inspect unassessable evidence in place; preserve retained work before deciding what to do."
         details = [asdict(finding) for finding in findings if finding.unassessable]
-        kind, owner, gate = "human", "run_status.py", "evidence_unassessable"
-    elif (
-        failures
-        and rerun
-        and rerun.get("command")
-        and any(failure.get("phase") == "path_ceiling" for failure in failures)
-    ):
-        headline = "Rerun the front door under the short runs parent in a new run; the old run is retained."
-        details = failures
-        kind, command, owner, gate = "command", rerun["command"], "run_estate.py", "path_ceiling"
+        kind, owner, gate = "agent", "run_status.py", "evidence_unassessable"
     elif failures:
         headline = "Inspect the recorded failed phase; preserve retained work."
         details = failures
-        kind, owner, gate = "human", "run_estate.py", str(failures[0].get("phase"))
+        kind, owner, gate = "agent", "run_estate.py", str(failures[0].get("phase"))
+        if rerun and any(row["phase"] == "path_ceiling" for row in failures):
+            command, gate = rerun["command"], "path_ceiling"
+            kind = "command" if command else "agent"
+            headline = (
+                "Rerun the front door under the short runs parent in a new run; the old run is retained."
+                if command
+                else f"Inspect the retained selection before a fresh run. No retry command: {rerun['reason']}."
+            )
+    elif failed := [row for row in findings if row.code == "ENGINE_UNIT_FAILED"]:
+        affected, details = sorted({row.unit for row in failed}), [asdict(row) for row in failed]
+        headline = f"Inspect conversion failures for {json.dumps(affected)}; preserve the failed run."
+        independent = sorted(
+            unit.unit
+            for unit in units
+            if unit.scope == "scoped"
+            and unit.unit not in affected
+            and unit.package
+            and unit.package.relative_path in (local_packages or ())
+        )
+        if independent:
+            headline += f" In parallel, check reference readiness read-only for {json.dumps(independent)}."
+        kind, owner, gate = "agent", "run_estate.py", "engine_run"
     elif any(package.scope == "UNSCOPED_PACKAGE" for package in packages):
         headline = (
             "Preserve package-only or ambiguous package work and inspect its exact identity before associating it."
         )
         details = [asdict(package) for package in packages if package.scope == "UNSCOPED_PACKAGE"]
-        kind, owner, gate = "human", "package_unit.py", "package_association"
+        kind, owner, gate = "agent", "package_unit.py", "package_association"
     elif any(package.integrity_status != "clean" for package in packages):
         headline = (
             "Inspect retained package changes against the recorded manifest; keep the existing bytes and hashes. "
@@ -1052,28 +1175,28 @@ def _next_action(  # pylint: disable=too-many-arguments
         kind, owner, gate = "human", "package_unit.py", "package_integrity"
     elif any(package.binding_state == "unbound" for package in packages):
         return _binding_action(run, packages, findings)
-    elif any(
-        package.reference["status"] in {"recorded_partial", "recorded_missing", "not_recorded"} for package in packages
+    elif gaps := sorted(
+        p.unit
+        for p in packages
+        if p.unit and p.reference["status"] in {"recorded_partial", "recorded_missing", "not_recorded"}
     ):
+        affected = gaps
         headline = (
-            "Inspect or consolidate retained references, then use "
-            "`python scripts/check_reference_readiness.py <provider-package> <consumer-package>` with explicit paths."
+            f"Inspect retained references for {json.dumps(affected)}. Use check_reference_readiness.py on each "
+            "requested package cohort to identify missing pages before asking for screenshots."
         )
-        affected = sorted(
-            package.unit
-            for package in packages
-            if package.unit and package.reference["status"] in {"recorded_partial", "recorded_missing", "not_recorded"}
-        )
-        kind, owner, gate = "human", "check_reference_readiness.py", "reference_readiness"
+        kind, owner, gate = "agent", "check_reference_readiness.py", "reference_readiness"
     elif report_scope != "established":
         headline = "Inspect the engine report before treating inventory scope as established."
-        kind, owner, gate = "human", "run_estate.py", "inventory_scope"
+        kind, owner, gate = "agent", "run_estate.py", "inventory_scope"
     elif any(unit.unit is not None and unit.package is None for unit in units):
         headline = "Dispatch @tableau-migrator for each requested unit. Packaging generates the brief."
         affected = sorted(unit.unit for unit in units if unit.unit is not None and unit.package is None)
         kind, owner, gate = "agent", "tableau-migrator", "not_packaged"
     else:
-        headline = "Dispatch @tableau-migrator per unit; it checks START_READY. This command did not check it."
+        headline = (
+            "Dispatch @tableau-migrator per unit to check reference coverage and START_READY. Status checked neither."
+        )
         kind, owner, gate = "agent", "check_reference_readiness.py", "START_READY"
     return {
         "headline": headline,
@@ -1379,7 +1502,8 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
         phase_evidence, records = _recorded_phases(path, findings)
     else:
         _problem(findings, "bundle/report.json", "parent_boundary_not_established")
-    discovered = _package_observations(path, findings) if states["packages"] == "present" else []
+    local_packages = set() if any(row.code == "ENGINE_UNIT_FAILED" for row in findings) else None
+    discovered = _package_observations(path, findings, local_packages) if states["packages"] == "present" else []
     packages = [observation for _path, observation in discovered]
     units, unscoped = _assemble_units(
         [*reported, *working],
@@ -1397,7 +1521,7 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
     budget = _path_budget(path, states)
     over = any((budget[kind]["remaining"] or 0) < 0 for kind in (ceiling.KIND_FILE, ceiling.KIND_DIR))
     path_failed = any(record.get("phase") == "path_ceiling" for record in failures)
-    budget["rerun"] = _rerun(manifest) if over or path_failed else None
+    budget["rerun"] = _rerun(path, manifest) if over or path_failed else None
     status.update(
         {
             "locations": [asdict(row) for row in _locations(path, states, discovered)],
@@ -1420,6 +1544,7 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
                 findings=findings,
                 run=path,
                 rerun=budget["rerun"],
+                local_packages=local_packages,
             ),
         }
     )

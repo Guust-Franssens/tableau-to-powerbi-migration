@@ -25,16 +25,22 @@ SHARED = (
     "never silently patch toolkit/engine to clear a gate",
     "run patched code only with explicit human approval",
     "Never edit the pristine baseline",
-    "`pbi-migration-validator` is read-only and never edits.",
     "Report a finding in another layer; do not fix it.",
-    "Structural validation is not fidelity.",
     "Never commit or publish customer rows, captures, briefs or originals",
     "git check-ignore",
     "Stop only the literal PID you opened; never sweep by name",
     "leaves it open; never dismiss, approve, type into or resume past it.",
+    "a dialog that still appears stays a human stop.",
+    "Never stop a running refresh on its progress lines",
+    "only its final `REFRESH:` line ends it.",
     "Package (`<package>/fabric/`) edits are never bundle-declared",
     "Close a Desktop you opened as soon as your step no longer needs it, unless you hand it over",
     "Check free RAM before opening another Desktop.",
+    "**Windows commands.** From this checkout's root (not the run or bundle), "
+    "run `t2p` as `.\\.venv\\Scripts\\t2p.exe` and `python` as `.\\.venv\\Scripts\\python.exe`.",
+    "Delegates reuse session setup; run only explicitly required plain checks.",
+    "If either is missing, stop and report a preflight blocker; never search for one, "
+    "use a global install or a skill's no-`t2p` fallback, or run `-Update` mid-migration.",
 )
 
 REFUSAL_IS_NOT_A_GAP = (
@@ -55,24 +61,26 @@ PER_PERSONA = {
         "3 same numbers but a clearly different look",
         "is what a user would notice side by side, not data correctness",
         "only the human accepts it.",
+        "with actual renders and data, the Tableau reference next to your own Power BI capture",
     ),
     "tableau-migrator": (
-        "never add `-Update`",
+        "Preflight already ran at session and migration start; do not rerun it, and never add `-Update`",
         "Task tool only, to dispatch S, R and V",
         "Route every repair, even a one-line one, to its owner.",
         "Only `python scripts\\check_unit.py <package> --scope all --receipt-sha256 <H>` establishes COMPLETE.",
-        "retry the exact originating command and arguments",
         "Resumed Phase-2 work on an edited package does not rerun it",
         "Only the human accepts; never auto-accept.",
         "That is the only accepted list.",
         "Give V the limitations the human approved",
         "Send each open finding not on the human-approved list to its owner at least once",
-        "put every entry no builder will fix to the human.",
+        "Never edit the sealed packaged `migration-spec.json`",
     ),
     "dry-run-operator": (
+        r"`powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1` (plain, no updates). Nonzero blocks.",
         "stop for a human, even in autopilot",
         "retry the exact originating command and arguments",
         "Never publish.",
+        "COMPLETE needs an independent Tableau comparison and the caller-pinned final check.",
     ),
     "pbi-report-builder": (
         "Never `management`, publish or rebind",
@@ -86,6 +94,7 @@ PER_PERSONA = {
         REFUSAL_IS_NOT_A_GAP,
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
+        "then actual renders with data",
     ),
     "pbi-semantic-builder": (
         "never edit it",
@@ -93,16 +102,15 @@ PER_PERSONA = {
         "TMDL (bundle: a declared `_build/` replay), including replacing `_Measures.tmdl` stubs",
         "The initial model check is diagnostic",
         "No self-issued AI-ready, fidelity or COMPLETE",
-        'stage: "semantic_build"',
         "Your own code is the last resort",
         "(1) `powerbi-modeling-mcp`",
         "AI instructions, which MCP cannot write",
-        "Any refresh without `--automatic-source-scope` (including `t2p refresh` and MCP Refresh) is operator-only",
-        "on a scope refusal, stop and ask the operator",
+        "Run `t2p refresh <pbip>` whenever you judge a refresh necessary, for any source",
         REFUSAL_IS_NOT_A_GAP,
         "the `powerbi-desktop-debugging` skill",
         "never accept it yourself.",
-        "A recorded limitation is only a proposal until the human approves it.",
+        "never edit the sealed packaged spec.",
+        "Require `REFRESH: DATA_OK + PERSISTED`, real rows for every commissioned table",
     ),
 }
 
@@ -123,6 +131,11 @@ CASES = [(name, needle) for name in PER_PERSONA for needle in (*SHARED, *PER_PER
 @pytest.mark.parametrize(("name", "needle"), CASES)
 def test_persona_keeps_its_boundary_sentence(name: str, needle: str) -> None:
     assert _flat(needle) in _flat(_read(name)), f"{name} lost: {needle}"
+
+
+def test_refresh_is_not_operator_only_again() -> None:
+    persona = _read("pbi-semantic-builder")
+    assert "operator-only" not in persona and "--automatic-source-scope" not in persona
 
 
 @pytest.mark.parametrize("needle", SHARED)

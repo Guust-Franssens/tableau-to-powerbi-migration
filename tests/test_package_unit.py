@@ -3086,7 +3086,7 @@ def published_provenance_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     tree.write(source, encoding="utf-8")
     site = published_fixture.PublishedSite(source.read_bytes())
     published_fixture._install(monkeypatch, site)
-    payload = published_fixture.prov.build(source, published_fixture.LIVE_ENV)
+    payload = published_fixture.prov.build(source, published_fixture.LIVE_ENV, live_lookup=True)
     row = {
         "source_ordinal": 1,
         "published_key": "site/salesfeed",
@@ -3453,6 +3453,27 @@ def test_a_package_with_no_recorded_digest_is_REFUSED_rather_than_assumed_clean(
 # --------------------------------------------------------------------------------------------
 # 5. the greppable handover
 # --------------------------------------------------------------------------------------------
+
+
+def test_repeated_warnings_share_one_explanation_without_losing_targets() -> None:
+    """Only locations may differ: the same prose with different evidence still needs review."""
+    base = {"category": "filter", "reason": "review filter", "severity": "high", "source": "warning"}
+    items = [
+        {**base, "id": "wl-1", "page": "Übersicht", "worksheet": "Q | 1", "visual": "v1"},
+        {**base, "id": "wl-2", "page": "B", "worksheet": "Q | 1", "visual": "v2"},
+        {**base, "id": "wl-3", "severity": "blocking"},
+        {**base, "id": "wl-4", "facts": {"scope": "all"}},
+        {**base, "id": "wl-5", "reason": "review  filter"},
+    ]
+    workbook = {"remediation_worklist": {"items": items}}
+    lines = [line for line in pkg.handover_lines(workbook, {}) if line.startswith("WORKLIST ")]
+    assert len(lines) == 4 and "count=2" in lines[0] and "severity=blocking" in lines[1]
+    assert "Übersicht" in lines[0]
+    assert json.loads(lines[0].split(" targets=")[1]) == [
+        ["wl-1", "Übersicht", None, "v1", None, "Q | 1"],
+        ["wl-2", "B", None, "v2", None, "Q | 1"],
+    ]
+    assert pkg.read_handover.report_items_of(workbook) == items
 
 
 def test_emptied_visuals_lead_the_handover_and_name_their_page(tmp_path: Path) -> None:

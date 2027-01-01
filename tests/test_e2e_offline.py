@@ -78,12 +78,42 @@ def _offline_validator(environment: pytest.MonkeyPatch) -> list[str]:
 
     def run(argv, **_kwargs):
         asked.append(argv[2])
-        return SimpleNamespace(returncode=0, stdout="0 error(s), 0 warning(s); result=succeeded\n", stderr="")
+        data = {"result": "succeeded", "errorCount": 0, "warningCount": 0}
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"data": data}), stderr="")
 
     environment.setattr(check_pbir_valid, "find_cli", lambda _explicit=None: "pbir-validator")
     seam = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
     environment.setattr(check_pbir_valid, "subprocess", seam)
     return asked
+
+
+@pytest.mark.usefixtures("pipeline")
+def test_tableau_access_requires_explicit_intent(monkeypatch, tmp_path: Path):
+    """The real worker and standalone CLI use ambient settings for redaction, not permission."""
+    site = tableau.TableauSite()
+    monkeypatch.chdir(tmp_path)
+    with tableau.serve(site) as base:
+        env = tableau.env_for(site, base)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        (tmp_path / ".env").write_text("\n".join(f"{k}={v}" for k, v in env.items()), encoding="utf-8")
+        source = tmp_path / f"{env['TABLEAU_PAT_NAME']}.twb"
+        source.write_bytes(b"<workbook/>")
+        monkeypatch.setattr(sys, "argv", ["stamp_tableau_provenance.py", "--input", str(source)])
+        assert run_estate.prov.main() == 0
+        assert env["TABLEAU_PAT_NAME"] not in (tmp_path / "source-provenance.json").read_text(encoding="utf-8")
+        local = run_estate.collect_provenance(tmp_path).result
+        assert local["phase"] == {"status": "local_only", "errors": []}
+        assert env["TABLEAU_PAT_NAME"] not in json.dumps(local)
+        assert not site.requests
+        monkeypatch.setenv("TABLEAU_PAT_SECRET", "")
+        monkeypatch.setenv("TABLEAU_PAT_VALUE", "")
+        (tmp_path / ".env").unlink()
+        refused = run_estate.collect_provenance(tmp_path, live_lookup=True).result
+        assert refused["phase"]["status"] == "partial"
+        assert refused["phase"]["errors"][0]["code"] == "live-lookup-refused"
+        assert refused["inputs"][0]["input"]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+        assert not site.requests
 
 
 @pytest.fixture(name="pipeline", scope="module")
@@ -125,6 +155,7 @@ def _pipeline(tmp_path_factory):
                 "--engine",
                 str(engine),
                 "--allow-noncanonical-engine",
+                "--tableau-live-lookup",
             ]
         )
     _assert_source_provenance(work, site, base)

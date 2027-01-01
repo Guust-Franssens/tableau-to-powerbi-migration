@@ -711,7 +711,7 @@ def test_source_qualified_installation_guidance(capsys) -> None:
     failure = capsys.readouterr()
     assert failure.err == ""
     for text in (installed, failure.out):
-        assert "uv sync --all-extras --no-editable" in text
+        assert "uv sync --all-extras --no-extra dev --no-editable --inexact" in text
         assert "<selected-python> -m pip install <selected-toolkit>" in text
         assert "pip must already be available" in text
         assert "plain/spaced" in text
@@ -854,7 +854,15 @@ def test_installed_help_and_syntax_before_binding(
             command_flags = {
                 "": {b"--scope", b"--receipt-sha256"},
                 "doctor": {b"--env"},
-                "start": {b"--env", b"--project", b"--runs-parent", b"--storage-decision", b"--session-id"},
+                "start": {
+                    b"--env",
+                    b"--project",
+                    b"--file",
+                    b"--require-numeric-comparison",
+                    b"--runs-parent",
+                    b"--storage-decision",
+                    b"--session-id",
+                },
                 "assess": {b"--env", b"--runs-parent", b"--session-id", b"--html"},
                 "status": {b"--run"},
                 "check": {b"--scope", b"--receipt-sha256", b"--approval-record"},
@@ -1492,8 +1500,8 @@ def test_installed_only_environment_safe_doctor_guidance(installation: SimpleNam
     assert installed.returncode == direct.returncode == 1
     text = installed.stdout.decode("ascii")
     assert (
-        "uv sync --all-extras --no-editable --reinstall-package tableau-to-pbi-migration from <selected-toolkit>"
-        in text
+        "uv sync --all-extras --no-extra dev --no-editable --inexact "
+        "--reinstall-package tableau-to-pbi-migration from <selected-toolkit>" in text
     )
     assert (
         "uv pip install --reinstall-package tableau-to-pbi-migration"

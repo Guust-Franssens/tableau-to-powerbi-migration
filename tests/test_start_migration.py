@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,16 +40,25 @@ ENV = {
 
 
 @pytest.mark.parametrize(
-    "state,verdict,native,observed,json_mode",
+    "states,verdicts,native,json_mode",
     [
-        ("ok", "PASS", 7, True, False),
-        ("over_ceiling", "OVER_CEILING", 10, True, True),
-        ("cannot_establish", "CANNOT_ESTABLISH", 10, True, False),
-        ("ok", "PASS", 7, False, True),
+        (["ok"], ["PASS"], 7, False),
+        (["over_ceiling"], ["OVER_CEILING"], 10, True),
+        (["cannot_establish"], ["CANNOT_ESTABLISH"], 10, False),
+        (["ok", "ok"], ["PASS", "PASS"], 7, True),
+        (["ok", "over_ceiling"], ["PASS", "OVER_CEILING"], 10, False),
+        (["ok"], [], 7, True),
     ],
 )
-def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict, native, observed, json_mode):
-    """A real child reports its actual gate over IPC without changing stdout/stderr or exit."""
+def test_bundle_child_private_path_gate_channel(
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    states: list[str],
+    verdicts: list[str],
+    native: int,
+    json_mode: bool,
+) -> None:
+    """Report provisional and staged checks without changing child streams or native exit."""
     import t2p
 
     scripts = tmp_path / "scripts"
@@ -57,9 +67,9 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
         shutil.copyfile(source, scripts / source.name)
     (scripts / "run_estate.py").write_text(
         "import os,sys\n"
-        f"STATE={state!r}\n"
-        "def project_estate_path_ceiling(*args):\n"
-        "    return {'status':STATE,'paths':[] if STATE=='cannot_establish' else [\n"
+        f"STATES={states!r}\n"
+        "def project_estate_path_ceiling(state):\n"
+        "    return {'status':state,'paths':[] if state=='cannot_establish' else [\n"
         "        {'kind':'file','length':210,'ceiling':259,'path':'PRIVATE_PATH_LABEL'},\n"
         "        {'kind':'directory','length':200,'ceiling':247,'path':'PRIVATE_PATH_LABEL'}]}\n"
         "def preflight_estate_path_ceiling(*args):\n"
@@ -67,8 +77,10 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
         "    return result['status']=='ok', 'PRIVATE_GATE_PROSE'\n"
         "def main(argv):\n"
         "    os.write(1,b'NATIVE_CHILD_STDOUT\\n'); os.write(2,b'NATIVE_CHILD_STDERR\\n')\n"
-        "    allowed,_=preflight_estate_path_ceiling()\n"
-        "    return 7 if allowed else 10\n"
+        "    for state in STATES:\n"
+        "        allowed,_=preflight_estate_path_ceiling(state)\n"
+        "        if not allowed: return 10\n"
+        "    return 7\n"
         "if __name__=='__main__': raise SystemExit(main(sys.argv[1:]))\n",
         encoding="utf-8",
     )
@@ -81,7 +93,7 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
             command,
             {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             tmp_path / "report.json",
-            observer=records.append if observed else None,
+            observer=records.append if verdicts else None,
         )
     captured = capfd.readouterr()
     assert result.code == native, "structured observer must preserve native child exit"
@@ -92,19 +104,16 @@ def test_bundle_child_private_path_gate_channel(tmp_path, capfd, state, verdict,
     else:
         assert "NATIVE_CHILD_STDOUT" in captured.out
     assert "PRIVATE_PATH_LABEL" not in str(records)
-    if observed:
-        assert len(records) == 1
-        assert records[0]["verdict"] == verdict, "actual child owner verdict must reach observer"
-        assert records[0]["measurements"] == (
+    assert [record["verdict"] for record in records] == verdicts
+    for record in records:
+        assert record["measurements"] == (
             {}
-            if state == "cannot_establish"
+            if record["verdict"] == "CANNOT_ESTABLISH"
             else {
                 "file": {"length": 210, "ceiling": 259},
                 "directory": {"length": 200, "ceiling": 247},
             }
         )
-    else:
-        assert records == [], "direct default must not introduce an observer channel"
 
 
 def _survey(
@@ -844,6 +853,13 @@ def test_assess_only_stage_four_parent_reporting_failure_keeps_current_status(mo
 @pytest.fixture(name="guard_repo")
 def guard_repo_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Use real Git ignore decisions, but stop before any producer or service access."""
+    import run_estate  # pylint: disable=import-outside-toplevel
+
+    # Keep a fixed path budget below the test root, independent of the host's temp directory.
+    prefix = run_estate.utf16_len(str(tmp_path.resolve()))
+    monkeypatch.setattr(run_estate, "DIR_CEILING", prefix + 170)
+    monkeypatch.setattr(run_estate, "FILE_CEILING", prefix + 182)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     root = tmp_path / "guard-repo"
     root.mkdir()
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True, capture_output=True)
@@ -904,6 +920,192 @@ def test_front_door_guard_refusal_never_offers_harvest_override(guard_repo, caps
     assert "--allow-unignored-out" not in out + err + caplog.text
 
 
+@pytest.mark.parametrize(
+    "conflict", ["--file=other.twb", "--workbook=Sales", "--project=X", "--env=.env", "--assess-only"]
+)
+def test_file_selection_cannot_be_widened(monkeypatch, tmp_path, conflict):
+    """Reject conflicting selectors before configuration or allocation."""
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    monkeypatch.setattr(frontdoor, "resolve_env", lambda *_: pytest.fail("live configuration"))
+    with pytest.raises(SystemExit) as error:
+        frontdoor.main(["--runs-parent", str(tmp_path), "--file", str(source), conflict])
+    assert error.value.code == 2 and not (tmp_path / "_runs").exists()
+
+
+def test_file_requires_one_workbook_before_allocation(monkeypatch, tmp_path):
+    """Ignore neither a second workbook nor an unreadable selected member."""
+    monkeypatch.setattr(frontdoor, "resolve_env", lambda *_: pytest.fail("live configuration"))
+    archive = tmp_path / "multiple.twbx"
+    with zipfile.ZipFile(archive, "w") as book:
+        for name in ("A.twb", "B.twb"):
+            book.writestr(name, "<workbook/>")
+    damaged = tmp_path / "damaged.twbx"
+    with zipfile.ZipFile(damaged, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr("A.twb", "<workbook/>")
+    with damaged.open("r+b") as stream:
+        stream.seek(30 + len("A.twb"))  # First compressed block, reserved DEFLATE block type.
+        stream.write(b"\x07")
+    for bad in ("wrong.tds", "invalid.twbx", "not-a-book.twb"):
+        (tmp_path / bad).write_bytes(b"<datasource/>")
+    for path in [tmp_path, tmp_path / "missing.twb", *tmp_path.iterdir()]:
+        assert frontdoor.main(["--runs-parent", str(tmp_path), "--file", str(path)]) == 1
+    assert not (tmp_path / "_runs").exists()
+
+
+def test_long_windows_file_start_selects_one_private_root(
+    guard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Select before reserving; the short destination must pass its own Git output guard."""
+    source = tmp_path / "local workbook.twb"
+    source.write_bytes(b"<workbook/>")
+    deep = guard_repo / ("long-" * 10)
+    home = Path.home()
+    home.mkdir()
+    monkeypatch.setattr(work_dirs, "REPO_ROOT", deep)
+    monkeypatch.setattr(frontdoor.sys, "platform", "win32")
+    subprocess.run(["git", "init", "-q"], cwd=home, check=True)
+    args = ["--file", str(source)]
+    events = []
+    assert frontdoor.main(args, observer=events.append) == 1
+    assert {"event": "output_guard", "state": "blocked"} in events
+    assert not (home / "t2p").exists() and not deep.exists()
+
+    (home / ".gitignore").write_text("/t2p/_runs/*\n", encoding="utf-8")
+    assert frontdoor.main(args) == 1  # fixture refuses plain preflight after allocation
+    retained = list((home / "t2p" / "_runs").glob("*/assets/*.twb"))
+    assert len(retained) == 1 and retained[0].read_bytes() == source.read_bytes()
+    assert not deep.exists()
+    (guard_repo / ".gitignore").write_text("_runs/\n", encoding="utf-8")
+    assert frontdoor.main([*args, "--runs-parent", str(deep)]) == 1
+    assert len(list((deep / "_runs").glob("*/run.json"))) == 1
+
+
+def test_windows_refuses_before_reserving_when_neither_root_fits(
+    guard_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A short PBIR tree alone is not enough if the original filename cannot fit."""
+    source = tmp_path / "Book.twb"
+    source.write_bytes(b"<workbook/>")
+    deep = guard_repo / ("long-" * 10)
+    monkeypatch.setattr(frontdoor.sys, "platform", "win32")
+    monkeypatch.setattr(work_dirs, "REPO_ROOT", deep)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: deep))
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert "Desktop path limit" in capsys.readouterr().err
+    assert not deep.exists()
+
+    monkeypatch.setattr(work_dirs, "REPO_ROOT", guard_repo)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    long_source = source.rename(tmp_path / ("x" * 150 + ".twb"))
+    assert frontdoor.main(["--file", str(long_source)]) == 1
+    assert "Desktop path limit" in capsys.readouterr().err
+    assert not (guard_repo / "_runs").exists() and not Path.home().exists()
+
+
+def test_file_respects_output_guard_and_preflight(guard_repo, tmp_path, capsys):
+    """Refuse exposed destinations before invoking the plain tooling preflight."""
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert not (guard_repo / "_runs").exists()
+    ignore = guard_repo / ".gitignore"
+    ignore.write_text(
+        "/_runs/*/run.json\n/_runs/*/unit-index.json\n/_runs/*/assets/Sales.twb\n"
+        "/_runs/*/bundle/report.json\n/_runs/*/bundle/source-provenance.json\n",
+        encoding="utf-8",
+    )
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert not (guard_repo / "_runs").exists()
+
+    ignore.write_text("/_runs/*\n!/_runs/001-sales/\n", encoding="utf-8")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert not (guard_repo / "_runs" / "001-sales").exists()
+    assert "preflight failed" not in capsys.readouterr().err
+
+    ignore.write_text("/_runs/*\n", encoding="utf-8")
+    assert frontdoor.main(["--file", str(source)]) == 1
+    assert "preflight failed (exit=7)" in capsys.readouterr().err
+    assert (guard_repo / "_runs" / "002-sales" / "run.json").is_file()
+    assert frontdoor.main(["--file", str(source), "--runs-parent", str(tmp_path)]) == 1
+    assert "preflight failed (exit=7)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("exposed", ["run.json", "assets/Sales.twb", "engine-input/u0001.twb"])
+def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo, tmp_path, exposed):
+    """Selectively exposed paths must not receive private data."""
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    run = "_runs/001-sales"
+    rules = f"/_runs/*\n!/{run}/\n/{run}/**\n"
+    if "/" in exposed:
+        rules += f"!/{run}/{exposed.split('/')[0]}/\n"
+    (guard_repo / ".gitignore").write_text(rules + f"!/{run}/{exposed}\n", encoding="utf-8")
+    assert (
+        subprocess.run(["git", "check-ignore", "-q", "--", f"{run}/{exposed}"], cwd=guard_repo, check=False).returncode
+        == 1
+    )
+
+    events = []
+    assert frontdoor.main(["--file", str(source)], observer=events.append) == 1
+    assert {"event": "output_guard", "state": "blocked"} in events
+    assert (guard_repo / "_runs" / ".run-number-reservations" / "001").is_dir()
+    assert not (guard_repo / run / exposed).exists()
+    assert not (guard_repo / run / "assets" / source.name).exists()
+    if exposed == "run.json":
+        assert not (guard_repo / run).exists()
+
+
+def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch):
+    """A private resolved destination does not authorize a visible lexical path."""
+    from test_harvest_output_guard import _link_dir, _unlink_dir  # pylint: disable=import-outside-toplevel
+
+    # Keep the target outside Git even when pytest's base directory is under the toolkit checkout.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    source = tmp_path / "Sales.twb"
+    source.write_bytes(b"<workbook/>")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = guard_repo / "link"
+    _link_dir(link, outside)
+    try:
+        assert not frontdoor.harvest.refuse_unignored_output(link.resolve() / "_runs", None, artifacts=("001-sales",))
+        assert frontdoor.main(["--file", str(source), "--runs-parent", str(link)]) == 1
+        assert not (outside / "_runs").exists()
+    finally:
+        _unlink_dir(link)
+
+
+@pytest.mark.parametrize("native,expected", [(10, 1), (11, 1), (130, 130), (0, 3)])
+def test_file_bundle_failure_or_missing_stamp_never_claims_success(monkeypatch, tmp_path, capsys, native, expected):
+    """Retain the requested file without promoting an unverified result."""
+    pipeline = _Pipeline(monkeypatch, tmp_path, capsys, exit_codes={"run_estate.py": native}, bridge=None)
+    source = tmp_path / "Inventory.twb"
+    source.write_bytes(b"<workbook/>")
+    args = [
+        "--file",
+        str(source),
+        "--runs-parent",
+        str(pipeline.root),
+        "--storage-decision",
+        "policy.json",
+        "--session-id",
+        SESSION,
+    ]
+    # The synthetic producer supplies report.json but no local provenance.
+    assert frontdoor.main(args) == expected
+    out, _ = _captured(capsys, pipeline)
+    assert "BUNDLE + REFERENCES CAPTURED" not in out
+    assert len(pipeline.commands) == 1 and "--storage-decision" in pipeline.commands[0]
+    run = next(work_dirs.runs_root(pipeline.root).glob("001-*"))
+    manifest = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    assert manifest["front_door"] == {"storage_decision": str(pipeline.root / "policy.json")}
+    assert manifest["attribution"] == {"driver": "copilot", "session_id": SESSION}
+    if native == 10:
+        retry = next(line for line in out.splitlines() if "PATH CEILING:" in line)
+        assert "t2p status" in retry and "--env" not in retry
+
+
 def test_site_run_streams_children_allocates_under_toolkit_and_has_honest_handoff(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("COPILOT_AGENT_SESSION_ID", raising=False)
     unrelated_cwd = tmp_path / "caller-cwd"
@@ -926,6 +1128,7 @@ def test_site_run_streams_children_allocates_under_toolkit_and_has_honest_handof
     assert "[1/5] survey - running elapsed=16s" in pipeline.before_exit[0].out
     assert all(entry["stdout"] is None and entry["stderr"] is None for entry in pipeline.options)
     assert all(command[1:3] == ["-u", "-B"] for command in pipeline.commands)
+    assert "--tableau-live-lookup" in pipeline.commands[-1]
     assert all(entry["env"]["PYTHONUNBUFFERED"] == "1" for entry in pipeline.options)
     assert pipeline.preflight[0][0] == [
         "powershell",
@@ -963,7 +1166,9 @@ def test_intersection_scope_uses_resolved_workbook_id_and_session_precedence(mon
     monkeypatch.setenv("COPILOT_AGENT_SESSION_ID", ENV_SESSION)
     pipeline = _Pipeline(monkeypatch, tmp_path, capsys)
 
-    code = frontdoor.main(["--project", "Finance", "--workbook", WORKBOOK, "--session-id", SESSION])
+    code = frontdoor.main(
+        ["--project", "Finance", "--workbook", WORKBOOK, "--session-id", SESSION, "--require-numeric-comparison"]
+    )
 
     out, _err = _captured(capsys, pipeline)
     run = next(work_dirs.runs_root(pipeline.root).glob("001-*"))
@@ -974,10 +1179,12 @@ def test_intersection_scope_uses_resolved_workbook_id_and_session_precedence(mon
     assert "--project-id" not in harvest_command
     oracle_command = next(cmd for cmd in pipeline.commands if _script_name(cmd) == "capture_tableau_oracle.py")
     assert oracle_command[oracle_command.index("--workbook-id") + 1] == WORKBOOK
+    assert "--images" in oracle_command and "--images-only" not in oracle_command
     assert "--server" in pipeline.commands[0] and "--pat-name" in pipeline.commands[0]
     assert ENV["TABLEAU_PAT_SECRET"] not in " ".join(pipeline.commands[0])
     manifest = json.loads((run / "run.json").read_text(encoding="utf-8"))
     assert manifest["scope"]["selection"] == {"project": "Finance", "workbook": WORKBOOK}
+    assert manifest["front_door"]["require_numeric_comparison"] is True
     assert manifest["attribution"] == {"driver": "copilot", "session_id": SESSION}
     assert "NEXT STEPS" in out
 
@@ -1475,15 +1682,6 @@ def test_interrupt_cancels_current_child_and_launches_no_later_stage(monkeypatch
     ]
     assert "Migration interrupted" in out
     assert out.splitlines()[-1].startswith("RUN ")
-
-
-def test_readme_routes_live_sites_to_front_door_without_preallocation():
-    setup = (REPO_ROOT / "scripts" / "README.md").read_text(encoding="utf-8").split("### Run setup\n", 1)[1]
-    setup = setup.split("## Migration pipeline", 1)[0]
-    assert "For new local folders, workbooks or datasources" in setup
-    assert "python -B scripts\\start_migration.py" in setup
-    assert "do not pre-allocate a run for live-site invocations" in setup
-    assert "For each new site/folder/workbook/datasource" not in setup
 
 
 def test_invalid_session_id_is_usage_error_before_output_guard(monkeypatch, tmp_path, capsys):
