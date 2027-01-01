@@ -142,6 +142,8 @@ from pathlib import Path
 from typing import Any
 
 import check_empty_model
+import check_datamodel
+import migration_bundle
 import read_handover
 from bundle_corpus import shipping_models
 
@@ -679,6 +681,161 @@ def _standalone_partitions(model: Path, tables: list[str]) -> dict[str, str]:
     return sources
 
 
+def standalone_candidate(row: dict) -> bool:
+    """The engine keeps two manual notices even after landing a complete file-backed Import."""
+    connector = row.get("m_connector")
+    data = row.get("flatfile_data")
+    if data is None and not row.get("flatfile_landed"):
+        return row.get("status") == "migrated"
+    decision = row.get("storage_decision")
+    notices = [
+        "Configure connection credentials in Fabric (bind links IDs only).",
+        f"Set the file path (and sheet/range) for the {connector} M partition.",
+    ]
+    if not isinstance(data, dict) or not isinstance(decision, dict):
+        return False
+    expected = {
+        "textscan": "Csv.Document",
+        "csv": "Csv.Document",
+        "excel": "Excel.Workbook",
+        "excel-direct": "Excel.Workbook",
+    }
+    headers = row.get("flatfile_header_reconcile", {})
+    return all(
+        (
+            row.get("status") == "migrated_with_followups",
+            row.get("storage_mode") == decision.get("mode") == "Import",
+            data.get("landed") is True,
+            data.get("kind") in ("flatfile", "csv"),
+            not data.get("reason"),
+            data.get("kind") != "csv" or (connector == "Csv.Document" and data.get("hyper_present") is True),
+            connector is not None and connector == expected.get(str(row.get("connector"))) == decision.get("connector"),
+            not decision.get("fallback"),
+            row.get("manual_followups") == decision.get("manual_followups") == notices,
+            isinstance(headers, dict) and not headers.get("mismatches"),
+            row.get("skipped_tables") == [],
+            row.get("partitions_stubbed") == 0,
+            row.get("partitions_needs_review") == [],
+        )
+    )
+
+
+def _file_query(body: str, connector: str, folder: Path) -> Path | None:
+    """Only accept complete returned Import templates, never a file call in an unused binding."""
+    tokens, errors = check_datamodel._tokenize(body)  # pylint: disable=protected-access
+    words = [token.text for token in tokens]
+    prefix = ["mode", ":", "import", "source", "=", "let", "Source", "=", connector, "(", "File.Contents", "("]
+    if errors or words[: len(prefix)] != prefix:
+        return None
+    path = check_empty_model.native_file_path(
+        " ".join(words[len(prefix) : len(prefix) + 3]), {"SourceFolder": str(folder)}
+    )
+    if path is None:
+        return None
+    shape = " ".join('""' if word.startswith('"') else word for word in words[len(prefix) + 3 :])
+    if connector == "Csv.Document":
+        start = ') , [ Delimiter = "" , Encoding = 1252 , QuoteStyle = QuoteStyle.Csv ] )'
+        source = "Source"
+    else:
+        key = 'Item = "" , Kind = ""' if path.suffix.lower() == ".xlsx" else 'Name = ""'
+        start = f") , null , true ) , Navigation = Source {{ [ {key} ] }} [ Data ]"
+        source = "Navigation"
+    start += f" , Promoted = Table.PromoteHeaders ( {source} , [ PromoteAllScalars = true ] )"
+    if not shape.startswith(start):
+        return None
+    return path if _returned_file_steps(shape[len(start) :], connector, path) else None
+
+
+def _returned_file_steps(rest: str, connector: str, path: Path) -> bool:
+    """Follow only the optional transformations emitted after header promotion."""
+    last = "Promoted"
+    if connector == "Csv.Document":
+        number = (
+            r'\{ "" , each if _ = null or _ = "" then null else Number.FromText \( _ , "" \) , type nullable number \}'
+        )
+        if match := re.match(
+            rf" , NumericText = Table\.TransformColumns \( Promoted , \{{ {number}(?: , {number})* \}} \)", rest
+        ):
+            rest, last = rest[match.end() :], "NumericText"
+    pair = r'\{ "" , (?:Int64\.Type|type (?:number|text|datetime|logical)) \}'
+    culture = r' , ""' if path.suffix.lower() == ".xls" else r'(?: , "")?'
+    if match := re.match(
+        rf" , Typed = Table\.TransformColumnTypes \( {last} , \{{ {pair}(?: , {pair})* \}}{culture} \)", rest
+    ):
+        rest, last = rest[match.end() :], "Typed"
+    if connector == "Csv.Document" and (
+        match := re.match(
+            rf' , Nulls = Table\.ReplaceValue \( {last} , "" , null , Replacer\.ReplaceValue , \{{ ""(?: , "")* \}} \)',
+            rest,
+        )
+    ):
+        rest, last = rest[match.end() :], "Nulls"
+    return rest == f" in {last}"
+
+
+def _native_folder(model: Path, folder: Path) -> bool:
+    definition = model / "definition"
+    expressions = (definition / "expressions.tmdl").read_text(encoding="utf-8-sig")
+    tokens, errors = check_datamodel._tokenize(expressions)  # pylint: disable=protected-access
+    expected = (
+        f'expression SourceFolder = "{folder}" meta [ IsParameterQuery = true , '
+        'Type = "Text" , IsParameterQueryRequired = true ]'
+    )
+    return (
+        not errors
+        and " ".join(token.text for token in tokens) == expected
+        and not any(
+            re.search(r"(?m)^\s*expression\s+", path.read_text(encoding="utf-8-sig"))
+            for path in definition.glob("*.tmdl")
+            if path.name != "expressions.tmdl"
+        )
+    )
+
+
+def _file_landing(model: Path, row: dict, sources: dict[str, str]) -> bool:
+    """Reconcile the returned file with the unique landing and the original engine receipt."""
+    unit = model.parent
+    folder = unit / f"{unit.name}.Data"
+    if folder.resolve(strict=True) != folder or not _native_folder(model, folder):
+        return False
+    (landing,) = folder.iterdir()
+    if landing.resolve(strict=True) != landing or not landing.is_file() or landing.stat().st_nlink != 1:
+        return False
+    connector = row["m_connector"]
+    suffixes = {".csv", ".tsv"} if connector == "Csv.Document" else {".xlsx", ".xls"}
+    if landing.suffix.lower() not in suffixes or not all(
+        _file_query(body, connector, folder) == landing for body in sources.values()
+    ):
+        return False
+    if row["flatfile_data"]["kind"] == "flatfile":
+        if row.get("flatfile_landed") != str(landing):
+            return False
+    elif len(sources) != 1 or row.get("flatfile_landed"):
+        return False
+    bundle = unit.parents[1]
+    receipt = json.loads((bundle / migration_bundle.ENGINE_RECEIPT).read_bytes())
+    expected = {
+        "path": landing.relative_to(bundle).as_posix(),
+        "size": landing.stat().st_size,
+        "sha256": migration_bundle.sha256_file(landing),
+    }
+    category, _, _ = check_empty_model._classify_file_source(str(landing), model, False)  # pylint: disable=protected-access
+    return (
+        migration_bundle.is_engine_artifact(landing)
+        and receipt["artifacts"].count(expected) == 1
+        and category == check_empty_model.CATEGORY_FILE_OK
+    )
+
+
+def _file_issue(model: Path, row: dict, sources: dict[str, str]) -> str | None:
+    try:
+        if standalone_candidate(row) and _file_landing(model, row, sources):
+            return None
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return "file landing unavailable"
+    return "file-backed source not qualified"
+
+
 def standalone_source_issue(model: Path, row: dict) -> str | None:
     """Only engine-emitted, returned source chains qualify. This is not live-data proof."""
     tables = row.get("tables")
@@ -691,7 +848,7 @@ def standalone_source_issue(model: Path, row: dict) -> str | None:
     if not sources or row.get("skipped_tables") or row.get("partitions_stubbed") or row.get("partitions_needs_review"):
         return "model has missing or unqualified source tables"
     if row.get("flatfile_data") or row.get("flatfile_landed"):
-        return "file-backed source not qualified"
+        return _file_issue(model, row, sources)
     function = _DATABASE_FUNCTIONS.get(str(row.get("connector")))
     if (
         not function

@@ -54,6 +54,8 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +68,8 @@ if str(SCRIPTS) not in sys.path:
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
 import check_connection_fidelity  # noqa: E402  # pylint: disable=wrong-import-position
+import check_empty_model  # noqa: E402  # pylint: disable=wrong-import-position
+import migration_bundle  # noqa: E402  # pylint: disable=wrong-import-position
 import run_estate  # noqa: E402  # pylint: disable=wrong-import-position
 from check_path_ceiling import DIR_CEILING, FILE_CEILING, utf16_len  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -171,20 +175,8 @@ def requires_engine(test):
     return pytest.mark.skipif(_contract() is None, reason=ENGINE_SKIP_REASON)(test)
 
 
-# -- the fixture INPUT (no engine; this half runs in CI) -------------------------------------------
-@requires_engine
-def test_standalone_database_partitions(tmp_path: Path) -> None:
-    """Run the native emitter, not the coordinator's synthetic report double."""
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    fixtures = REPO / "tests" / "fixtures"
-    snow = (fixtures / "Meridian_Custom_SQL_Snowflake.tds").read_text(encoding="utf-8-sig")
-    classes = {"sqlserver", "mysql", "postgres", "redshift", "trino", "presto", "starburst", "snowflake"}
-    for kind in classes:
-        text = snow.replace('class="snowflake"', f'class="{kind}" port="443" catalog="sales"')
-        (assets / f"{kind}.tds").write_text(text, encoding="utf-8")
-    (assets / "databricks.tds").write_bytes((fixtures / "Meridian_Custom_SQL_Databricks.tds").read_bytes())
-    out = tmp_path / "bundle"
+def _convert_sources(assets: Path) -> tuple[Path, list[dict]]:
+    out = assets.parent / "bundle"
     subprocess.run(
         [
             sys.executable,
@@ -198,8 +190,24 @@ def test_standalone_database_partitions(tmp_path: Path) -> None:
         check=True,
         capture_output=True,
         timeout=180,
+        cwd=assets.parent,
     )
-    rows = json.loads((out / "report.json").read_bytes())["datasources"]
+    return out, json.loads((out / "report.json").read_bytes())["datasources"]
+
+
+@requires_engine
+def test_standalone_database_partitions(tmp_path: Path) -> None:
+    """Run the native emitter, not the coordinator's synthetic report double."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    fixtures = REPO / "tests" / "fixtures"
+    snow = (fixtures / "Meridian_Custom_SQL_Snowflake.tds").read_text(encoding="utf-8-sig")
+    classes = {"sqlserver", "mysql", "postgres", "redshift", "trino", "presto", "starburst", "snowflake"}
+    for kind in classes:
+        text = snow.replace('class="snowflake"', f'class="{kind}" port="443" catalog="sales"')
+        (assets / f"{kind}.tds").write_text(text, encoding="utf-8")
+    (assets / "databricks.tds").write_bytes((fixtures / "Meridian_Custom_SQL_Databricks.tds").read_bytes())
+    out, rows = _convert_sources(assets)
     assert {row["connector"] for row in rows} == classes | {"databricks"}
     for row in rows:
         model = next((out / row["pbip_folder"]).parent.glob("*.SemanticModel"))
@@ -207,6 +215,111 @@ def test_standalone_database_partitions(tmp_path: Path) -> None:
         assert check_connection_fidelity.standalone_source_issue(model, dict(row, m_connector="Sql.NotReal"))
 
 
+def _spreadsheet() -> bytes:
+    """Tiny OOXML fixture containing a header and one row."""
+    stream = BytesIO()
+    ns = "http://schemas.openxmlformats.org"
+    with zipfile.ZipFile(stream, "w") as book:
+        book.writestr(
+            "[Content_Types].xml",
+            f'<Types xmlns="{ns}/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Override PartName="/xl/workbook.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+        )
+        for path, kind, target in (
+            ("_rels/.rels", "officeDocument", "xl/workbook.xml"),
+            ("xl/_rels/workbook.xml.rels", "worksheet", "worksheets/sheet1.xml"),
+        ):
+            book.writestr(
+                path,
+                f'<Relationships xmlns="{ns}/package/2006/relationships"><Relationship Id="rId1" '
+                f'Type="{ns}/officeDocument/2006/relationships/{kind}" Target="{target}"/></Relationships>',
+            )
+        book.writestr(
+            "xl/workbook.xml",
+            f'<workbook xmlns="{ns}/spreadsheetml/2006/main" xmlns:r="{ns}/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        )
+        rows = "".join(
+            f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>{value}</t></is></c></row>'
+            for i, value in enumerate(("Id", "One"), 1)
+        )
+        book.writestr(
+            "xl/worksheets/sheet1.xml",
+            f'<worksheet xmlns="{ns}/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>',
+        )
+    return stream.getvalue()
+
+
+def _file_sources(root: Path) -> Path:
+    from test_extract_hyper_data import _create_hyper  # pylint: disable=import-outside-toplevel
+
+    assets = root / "assets"
+    assets.mkdir()
+    extract = root / "Sales.hyper"
+    _create_hyper(extract, {"Extract": (["Id"], [("One",)])})
+    for name, filename, content in (
+        ("Flat", "Sales.csv", b"Id\nOne\n"),
+        ("Snapshot", "Sales.hyper", extract.read_bytes()),
+        ("Sheet", "Sales.xlsx", _spreadsheet()),
+    ):
+        kind, source, table = (
+            ("excel-direct", "Sales.xlsx", "Sales$") if name == "Sheet" else ("textscan", "Sales.csv", "Sales.csv")
+        )
+        xml = f'''<datasource name="Sales" version="18.1">
+        <connection class="{kind}" directory="Data" filename="{source}">
+        <relation name="Sales" table="[{table}]" type="table">
+        <columns header="yes"><column datatype="string" name="Id" ordinal="0"/></columns></relation>
+        <metadata-records><metadata-record class="column"><remote-name>Id</remote-name><local-name>[Id]</local-name>
+        <parent-name>[Sales]</parent-name><local-type>string</local-type><ordinal>0</ordinal>
+        </metadata-record></metadata-records></connection></datasource>'''
+        with zipfile.ZipFile(assets / f"{name}.tdsx", "w") as archive:
+            archive.writestr(f"{name}.tds", xml)
+            archive.writestr(f"Data/{filename}", content)
+    return assets
+
+
+@requires_engine
+def test_standalone_file_partitions(tmp_path: Path) -> None:
+    """Use the real native Import and Hyper materializer; alter one piece of evidence at a time."""
+    out, rows = _convert_sources(_file_sources(tmp_path.resolve()))
+    migration_bundle.write_engine_receipt(out, _contract())
+    assert {row["name"] for row in rows} == {"Flat", "Snapshot", "Sheet"}
+    assert check_empty_model.scan(out, standalone=True)["status"] == "OK"
+    for row in rows:
+        model = next((out / row["pbip_folder"]).parent.glob("*.SemanticModel"))
+        assert row["flatfile_data"]["kind"] == ("csv" if row["name"] == "Snapshot" else "flatfile")
+        assert check_connection_fidelity.standalone_candidate(row), row["name"]
+        assert check_connection_fidelity.standalone_source_issue(model, row) is None, row["name"]
+        for change in (
+            {"manual_followups": ["unresolved"]},
+            {"m_connector": "Access.Database"},
+            {"connector": "sqlserver"},
+            {"flatfile_header_reconcile": {"mismatches": ["Id"]}},
+            {"partitions_stubbed": 1},
+        ):
+            assert not check_connection_fidelity.standalone_candidate({**row, **change})
+        table = model / "definition" / "tables" / "Sales.tmdl"
+        source = table.read_text(encoding="utf-8")
+        for mutation in (
+            source.replace("File.Contents(", "File.Contents(Other & "),
+            source.replace("Table.PromoteHeaders", "Table.Unknown"),
+            source.replace("let\n", "let\nUnused = #table({},{}),\n"),
+            source.replace("File.Contents(", "// File.Contents("),
+        ):
+            assert mutation != source
+            table.write_text(mutation, encoding="utf-8")
+            assert check_connection_fidelity.standalone_source_issue(model, row)
+        table.write_text(source, encoding="utf-8")
+        (landing,) = (model.parent / f"{row['name']}.Data").iterdir()
+        landing.write_bytes(b"Id\nChanged\n")
+        assert check_connection_fidelity.standalone_source_issue(model, row)
+
+
+# -- the fixture INPUT (no engine; this half runs in CI) -------------------------------------------
 def _fixture_root() -> ET.Element:
     return ET.parse(MATRIX_SOURCES[SWAP_UNIT]).getroot()
 

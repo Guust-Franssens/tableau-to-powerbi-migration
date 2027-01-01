@@ -172,7 +172,7 @@ from typing import Any, NamedTuple
 
 from lxml import etree
 
-from check_connection_fidelity import standalone_source_issue
+from check_connection_fidelity import standalone_candidate, standalone_source_issue
 from check_empty_model import has_model_definition
 from check_empty_model import REPORT_NAME as EMPTY_MODEL_REPORT
 from check_empty_model import STATUS_EMPTY_MODELS
@@ -1496,7 +1496,7 @@ def _provider_project_matches(bundle: Path, unit: str, row: dict) -> bool:
     model = bundle / project.parent / f"{unit}.SemanticModel"
     native = _scope_document(bundle / project).value
     return (
-        row.get("status") == "migrated"
+        standalone_candidate(row)
         and row.get("pbip_folder") == project.as_posix()
         and isinstance(native, dict)
         and native.get("artifacts") == [{"report": {"path": f"{unit}.Report"}}]
@@ -3946,7 +3946,7 @@ def record_bundle_rewrite_acknowledgement(findings: BundleRewriteFindings) -> Pa
     return path
 
 
-def check_empty_models(out_dir: Path) -> dict:
+def check_empty_models(out_dir: Path, *, standalone: bool = False) -> dict:
     """Scan the emitted models for the one failure the engine reports but nothing gates on.
 
     THE SECOND reason this script exists, and the quieter one. `check_definition_of_done` catches a
@@ -3959,7 +3959,7 @@ def check_empty_models(out_dir: Path) -> dict:
     only the ones where a tenant happens to be reachable. The verdict is also written to
     ``<bundle>/empty-model-check.json`` so a later deploy step can re-read it without re-deriving it.
     """
-    report = scan_for_empty_models(out_dir)
+    report = scan_for_empty_models(out_dir, standalone=True) if standalone else scan_for_empty_models(out_dir)
     (out_dir / EMPTY_MODEL_REPORT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
 
@@ -4638,7 +4638,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
             (report.get("definition_of_done") or {}).get("applicable") is False and report.get("workbooks") == [],
         ),
         blank_placeholders=check_blank_placeholders(args.output),
-        empty_models=check_empty_models(args.output),
+        empty_models=check_empty_models(args.output, standalone=True) if provider else check_empty_models(args.output),
     )
     verdict = final_verdict(gates, args.output, provider, report["datasources"][0]) if provider else None
     phases.append(
