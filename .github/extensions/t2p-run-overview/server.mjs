@@ -1,5 +1,6 @@
 // One loopback panel per instance. Only confirmed local history actions may remove a run.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
 import { lstatSync, readFileSync, renameSync, rmSync, unlinkSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, relative } from "node:path";
@@ -637,7 +638,13 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
             res.end('{"error":"internal"}');
         });
     });
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+    } catch (error) {
+        activity?.close();
+        throw error;
+    }
     const url = `http://127.0.0.1:${server.address().port}/?k=${key}`;
     if (activity) {
         return {url, key, activity, close};

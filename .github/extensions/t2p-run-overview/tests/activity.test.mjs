@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {Server} from "node:http";
 import test from "node:test";
 import {watchActivity} from "../activity.mjs";
 import {createPanel} from "../server.mjs";
@@ -65,6 +66,16 @@ test("activity streams only to the keyed panel, never discovers runs or accepts 
     assert.equal(snapshot.current[0].role, "Model builder");
     assert.doesNotMatch(JSON.stringify(snapshot), /private|library|setup/);
     await stream.cancel();
+});
+
+test("a refused loopback bind rejects the open and releases the session listener", async t => {
+    const session = source();
+    t.mock.method(Server.prototype, "listen", function () {
+        queueMicrotask(() => this.emit("error", new Error("bind refused")));
+        return this;
+    });
+    await assert.rejects(createPanel({activitySession: session}), /bind refused/);
+    assert.equal(session.listeners.size, 0);
 });
 
 test("closing the view unsubscribes and a fresh view cannot inherit stale activity", async () => {
