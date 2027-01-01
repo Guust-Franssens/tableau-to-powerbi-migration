@@ -617,6 +617,7 @@ export function migrationPlan(h, view, estate, {bookName, projectOf, inventory, 
         if (planned && row && !active) {
             const message = ready ? "Model-only handoff passed. Data access and report bindings are not verified." :
                 row.problem === "connection" ? errors.connection :
+                row.problem === "path" ? `${pathExplanation(row)} ${row.short ? "The shorter folder was already used." : "Start model fresh to use a shorter folder."}` :
                 row.state === "interrupted" ? "Model preparation was interrupted." :
                 row.phase === "preflight" && !row.run ? "Check the source identity and refresh the site assessment." :
                 row.phase === "harvest" ? "Check the connection and source revision. Refresh the assessment if the source changed." :

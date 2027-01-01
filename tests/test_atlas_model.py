@@ -15,7 +15,7 @@ import atlas_plan
 SOURCE = batch.IDS[0]
 
 
-@pytest.mark.parametrize("code", [0, 11])
+@pytest.mark.parametrize("code", [0, 10, 11])
 def test_model_action_preserves_same_id_workbook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
     """Only the selected source can launch under both locks. A failed build cannot package."""
     site = atlas_plan.assess_site
@@ -56,6 +56,14 @@ def test_model_action_preserves_same_id_workbook(tmp_path: Path, monkeypatch: py
         atlas_plan.handle(request, concurrent)
         assert json.loads(concurrent.getvalue()) == {"error": "locked"}
         observe({"event": "allocated", "run": str(tmp_path / "model")})
+        if code == 10:
+            observe(
+                {
+                    "event": "path_gate",
+                    "verdict": "OVER_CEILING",
+                    "measurements": {"file": {"length": 272, "ceiling": 259}},
+                }
+            )
         for stage in ("preflight", "harvest", "bundle"):
             observe(
                 {"event": "stage", "stage": stage, "state": "ok", "native_exit_code": code if stage == "bundle" else 0}
@@ -77,6 +85,9 @@ def test_model_action_preserves_same_id_workbook(tmp_path: Path, monkeypatch: py
     assert not result["running"] and "modelOperation" not in result
     assert result["batch"] == [SOURCE] and result["results"] == workbook
     assert result["modelResults"][SOURCE]["state"] == ("failed" if code else "prepared")
+    if code == 10:
+        retry = atlas_plan.queued(SOURCE, result["modelResults"][SOURCE])
+        assert retry["short"] and retry["previousRuns"] == [str(tmp_path / "model")]
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])

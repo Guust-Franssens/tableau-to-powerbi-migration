@@ -621,16 +621,13 @@ def _prepare_model(path: Path, plan: dict, request: dict, revision: str) -> None
         store(path, plan)
 
     def observe(event: dict) -> None:
-        if event["event"] == "allocated":
-            row["run"] = event["run"]
+        if event["event"] in {"allocated", "path_gate"}:
+            record_stage(row, event)
             store(path, plan)
         if event["event"] == "stage" and event["stage"] in {"preflight", "harvest", "bundle"}:
+            record_stage(row, event)
             stage = event["stage"]
-            ok = event["state"] == "ok" and event["native_exit_code"] == 0
-            row["stages"][stage] = "ok" if ok else "failed"
-            if stage == "bundle":
-                row["bundleExit"] = event["native_exit_code"]
-            if ok:
+            if row["stages"][stage] == "ok":
                 if assess_site.preview().get("revision") != revision:
                     raise assess_site.ConnectionChanged
                 progress({"preflight": "harvest", "harvest": "bundle", "bundle": "package"}[stage])
