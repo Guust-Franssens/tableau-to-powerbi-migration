@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-numeric-comparison", action="store_true", help="request comparison; also export CSV on live starts"
     )
     parser.add_argument(
-        "--assess-only", action="store_true", help="assess a site for Migration workspace; do not migrate"
+        "--assess-only", action="store_true", help="assess a site for Migration Cockpit; do not migrate"
     )
     parser.add_argument("--html", action="store_true", help="also export offline HTML (requires --assess-only)")
     return parser
@@ -872,7 +872,7 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
         if report is not None and report.is_file():
             print(f"REPORT {report}", flush=True)
         print(f"Admin Insights: {admin_insights} ({admin_insights_reason})", flush=True)
-        print("Open this run in the Migration workspace canvas (t2p-run-overview).", flush=True)
+        print("Open this run in the Migration Cockpit canvas (t2p-run-overview).", flush=True)
         if overall == 0:
             print("1. Review the assessment and choose scope; this is not migration readiness.", flush=True)
             print(
@@ -929,7 +929,7 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
 def _retry_capture(
     retry: RetryInputs, argv: list[str], output: Path, emit: Callable[[dict], None], env: dict[str, str]
 ) -> StageResult:
-    """The Atlas worker owns the verified inputs; never put private cache paths on the CLI."""
+    """The Migration Cockpit worker owns the verified inputs; never put private cache paths on the CLI."""
     import capture_tableau_oracle  # pylint: disable=import-outside-toplevel
 
     def reuse(views: list[dict], out: Path, settings: dict) -> tuple[list[dict], dict | None]:

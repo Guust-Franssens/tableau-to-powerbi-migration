@@ -544,7 +544,7 @@ def test_assess_only_defaults_to_workspace_without_html(monkeypatch, tmp_path, c
     assert "assessment/admin_insights.json" in guarded and "assessment/assessment-report.html" not in guarded
     out, _err = _captured(capsys, pipeline)
     assert "[3/3] admin_insights - OK" in out and "Admin Insights: available" in out
-    assert "Migration workspace canvas (t2p-run-overview)" in out and "REPORT " not in out
+    assert "Migration Cockpit canvas (t2p-run-overview)" in out and "REPORT " not in out
 
 
 def test_html_requires_assess_only_before_allocation(monkeypatch, tmp_path, capsys):

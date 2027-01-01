@@ -26,20 +26,20 @@ const remedies = {
     assessment: "Check the workbook ID and project in a fresh assessment.",
     harvest: "Check download permissions and the retained run’s parse results.",
     reference: "Review Tableau view access and the run’s reference capture.",
-    bundle: "Atlas couldn’t finish building the Power BI project. Open the run to check what was saved before trying again.",
+    bundle: "Migration Cockpit couldn’t finish building the Power BI project. Open the run to check what was saved before trying again.",
 };
 const errors = {
     scope: "The selected items or local assessment changed. Refresh and review the selection.",
     connection: "Check the saved connection for this assessment’s Tableau site before preparing.",
     storage: "Private plan storage is unavailable. Check that _runs is ignored by Git.",
-    shortRoot: "Atlas couldn’t use the local preparation folder. Check write access before retrying.",
-    unknownPath: "Atlas couldn’t verify the output path. Review this run before continuing.",
+    shortRoot: "Migration Cockpit couldn’t use the local preparation folder. Check write access before retrying.",
+    unknownPath: "Migration Cockpit couldn’t verify the output path. Review this run before continuing.",
     path: "Conversion stopped at the Windows path limit.",
     stale: "This plan changed in another panel. Refresh to see the latest selection.",
     locked: "Another operation is using this checkout. Wait for it to finish, then refresh.",
     evidence: "A converted workbook unit could not be verified. Inspect the retained run.",
     batchBlocked: "This report passed its individual checks, but the batch did not pass. Prepare it separately before continuing with Copilot.",
-    recovery: "Atlas couldn’t verify the saved inputs for a separate conversion. Inspect the original run before retrying.",
+    recovery: "Migration Cockpit couldn’t verify the saved inputs for a separate conversion. Inspect the original run before retrying.",
     worker: "Preparation stopped unexpectedly. Inspect the retained run before retrying.",
     unavailable: "Plan updates unavailable. Refresh to check the saved state before trying again.",
 };
@@ -182,7 +182,7 @@ export function batchTimeline(state) {
     }
     if (!active && (recovered || collisions)) {
         if (collisions) messages.push(`Calculation name conflicts blocked ${quantity(collisions, "workbook")} as a group.`);
-        else messages.push("Atlas retried smaller groups from the saved downloads.");
+        else messages.push("Migration Cockpit retried smaller groups from the saved downloads.");
         const empty = rows.filter(r => r.bundleExit === 6).length;
         if (empty) messages.push(`${quantity(empty, "model")} had no usable data.`);
         const repairs = rows.filter(r => r.state === "failed" && r.package?.assembled).length;
@@ -192,7 +192,7 @@ export function batchTimeline(state) {
     } else if (!active && row.stages?.bundle === "failed") {
         if (errors[row.problem] && row.problem !== "path") messages.push(errors[row.problem]);
         else if (row.bundleExit === 1) messages.push(packages.length ?
-            "The new build failed. Atlas checked the previously built projects separately." :
+            "The new build failed. Migration Cockpit checked the previously built projects separately." :
             "The Power BI build failed. Packaging didn’t start.");
         else messages.push(conversionIssue({...row, state: "failed"}) ?? remedies.bundle);
     }
@@ -253,14 +253,14 @@ export function canHandoff(row) {
 const packageNotes = {
     ready: "The package passed its initial checks. Compare the report with Tableau before sign-off.",
     spec: "The package was saved, but the workbook definition couldn’t be generated. Data access is not verified.",
-    delivery: "Atlas couldn’t confirm the source workbook and its own data model. Check the source and delivery requirements before packaging.",
-    existing: "Atlas kept the existing package and any edits. Check it before continuing.",
-    evidence: "Atlas couldn’t verify the files needed for packaging.",
-    assembly: "Atlas couldn’t assemble this package. Check the saved run.",
-    binding: "The package was saved, but Atlas couldn’t connect it to its data folder.",
+    delivery: "Migration Cockpit couldn’t confirm the source workbook and its own data model. Check the source and delivery requirements before packaging.",
+    existing: "Migration Cockpit kept the existing package and any edits. Check it before continuing.",
+    evidence: "Migration Cockpit couldn’t verify the files needed for packaging.",
+    assembly: "Migration Cockpit couldn’t assemble this package. Check the saved run.",
+    binding: "The package was saved, but Migration Cockpit couldn’t connect it to its data folder.",
     check: "The package was saved, but it didn’t pass all readiness checks.",
     interrupted: "Packaging was interrupted. Inspect the saved files before trying again.",
-    changed: "Atlas couldn’t verify the saved project or package. Review it before starting fresh. No existing files were replaced.",
+    changed: "Migration Cockpit couldn’t verify the saved project or package. Review it before starting fresh. No existing files were replaced.",
 };
 
 export function pathExplanation(row) {
@@ -280,7 +280,7 @@ export function conversionIssue(row) {
     if (row.bundleExit === 6) return "The generated model has no usable data. Check the data source before continuing.";
     if (row.bundleExit === 7) return "The generated report needs a structural repair before it can be reviewed.";
     if (row.bundleExit === 8) return "The Power BI report uses a Tableau calculation that still needs to be rebuilt. Some values may be blank until then.";
-    if (row.bundleExit === 13) return "Atlas generated the report, but couldn’t finish checking it. Run the report check again before relying on the result.";
+    if (row.bundleExit === 13) return "Migration Cockpit generated the report, but couldn’t finish checking it. Run the report check again before relying on the result.";
     if (row.problem === "path" || row.minimumPath) return pathExplanation(row);
     return null;
 }

@@ -156,13 +156,13 @@ function batchPath(view) {
 }
 
 const historyErrors = {
-    locked: "Atlas is busy. Wait for preparation or assessment to finish, then try again.",
+    locked: "Migration Cockpit is busy. Wait for preparation or assessment to finish, then try again.",
     changed: "The saved files or history changed. Refresh and review them again.",
     dependency: "Another batch uses files from this run. Archive it instead to keep those files available.",
     plan: "A saved migration plan links to this run. Archive it instead to keep the plan working.",
     provider: "This run may supply a shared model to other reports. Archive it instead.",
-    unsafe: "Atlas couldn’t safely manage this folder. Check for linked, tracked or locked files.",
-    unverified: "Atlas couldn’t verify all local dependencies. Keep the files and archive this item instead.",
+    unsafe: "Migration Cockpit couldn’t safely manage this folder. Check for linked, tracked or locked files.",
+    unverified: "Migration Cockpit couldn’t verify all local dependencies. Keep the files and archive this item instead.",
     partial: "Deletion stopped. Some files may have been removed. Check the local folder before continuing.",
 };
 
@@ -296,7 +296,7 @@ function renderHeader(view) {
     const batchNumber = saved?.number ?? /^(\d+)-/.exec(name)?.[1];
     const context = snap?.mode === "assessment" ? (assessed === "unknown" ? "Assessment date unknown" : `Assessed ${assessed}`) :
         batchNumber ? `Preparation batch #${batchNumber}` : site ? name : null;
-    identity.textContent = view?.run ? [site || name, context].filter(Boolean).join(" · ") : "Tableau to Power BI";
+    identity.textContent = view?.run ? [site || name, context].filter(Boolean).join(" · ") : "Tableau → Power BI";
     identity.title = [identity.textContent, view?.run].filter(Boolean).join("\n");
     const refresh = document.getElementById("refresh");
     refresh.disabled = (!view?.run && !view?.canAssess) || !!view?.busy || !!view?.setup?.checking;
@@ -712,8 +712,8 @@ function emptyBatch(view, problems) {
     return h("section", {class: "batch-empty"},
         h("h2", {}, missing ? "Conversion results unavailable" : "No workbooks to show"),
         h("p", {}, missing && later ? `This attempt has no saved conversion report. There’s a newer attempt for ${target.workbook}.` :
-            missing ? "Atlas couldn’t find the report that lists which workbooks were converted." :
-            env.inventory_scope === "unestablished" ? "Atlas couldn’t verify the contents of this batch." :
+            missing ? "Migration Cockpit couldn’t find the report that lists which workbooks were converted." :
+            env.inventory_scope === "unestablished" ? "Migration Cockpit couldn’t verify the contents of this batch." :
                 "This batch has no recorded workbooks or data sources."),
         h("button", {type: "button", class: "guide-link", onclick: go},
             later ? `Open newer attempt${number ? ` #${number}` : ""} →` : target ? `View ${tab.toLowerCase()} →` : "Browse saved work →"),
@@ -968,7 +968,7 @@ function settingsForm(view) {
         server.value = view.setup.server;
         site.value = view.setup.site;
     }
-    const tokenName = field("tokenName", {type: "text", required: true, maxLength: 128, placeholder: "Migration Atlas"});
+    const tokenName = field("tokenName", {type: "text", required: true, maxLength: 128, placeholder: "Migration Cockpit"});
     const secret = h("input", {type: "password", required: true, autocomplete: "off", spellcheck: false,
         maxLength: 2048, placeholder: "Paste the secret from Tableau"});
     const problem = h("div", {class: "muted", role: "alert"});
@@ -979,7 +979,7 @@ function settingsForm(view) {
         if (!/^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(url)) return "Enter the HTTPS server only, without a path.";
         if (/\.online\.tableau\.com(:\d+)?$/i.test(url) && !slug) return "Tableau Cloud requires a site URL name.";
         if (!/^[\p{L}\p{N}_.-]*$/u.test(slug)) return "Use only the part after /site/ in the URL.";
-        if (!/^[\p{L}\p{N}_.][\p{L}\p{N} ._-]*$/u.test(name)) return "Use a token name such as Migration Atlas.";
+        if (!/^[\p{L}\p{N}_.][\p{L}\p{N} ._-]*$/u.test(name)) return "Use a token name such as Migration Cockpit.";
         if (!/^[!-~]+$/.test(secret.value) || [url, slug, name].some(v => v.includes(secret.value)))
             return "Check that you copied the secret, not its name.";
         run(() => {
@@ -1006,7 +1006,7 @@ function settingsForm(view) {
 }
 
 const scanStages = [
-    ["preflight", "Local tools", "Checking local tools", "Atlas checks that this computer has the tools it needs before contacting Tableau."],
+    ["preflight", "Local tools", "Checking local tools", "Migration Cockpit checks that this computer has the tools it needs before contacting Tableau."],
     ["survey", "Data source links", "Connecting to Tableau", "Signing in and looking for workbooks and published data sources you can access."],
     ["assessment", "Inventory and access", "Reading the site inventory", "Collecting project folders, workbook usage and access rules."],
     ["admin_insights", "Activity history", "Checking activity history", "Looking for additional usage data in Tableau Admin Insights. Some sites don’t provide it."],
@@ -1029,7 +1029,7 @@ const scanActivities = {
     projectAccess: ["Checking project permissions", "Reading access rules for each project. Some workbooks inherit these rules.", "Projects checked"],
     workbookAccess: ["Checking workbook permissions", "Reviewing workbooks that can have their own access rules.", "Workbooks checked"],
     writing: ["Preparing your assessment", "Calculating complexity and saving the results locally."],
-    retry: ["Waiting to retry Tableau", "A request didn’t complete. Atlas will retry it automatically."],
+    retry: ["Waiting to retry Tableau", "A request didn’t complete. Migration Cockpit will retry it automatically."],
 };
 
 const elapsed = ms => {
@@ -1080,8 +1080,8 @@ function scanProgress(job, timing) {
         const skipHistory = latest?.stage === "assessment" && outcome === "cannot_establish";
         const task = failed ? "stopping" : skipHistory ? "partial" : next.activity?.activity ?? scanStages[stage]?.[0] ?? "opening";
         const [title, description, unit] = scanActivities[task] ?? (failed ?
-            ["Finishing the scan", "A check stopped. Atlas is looking for any usable results."] :
-            skipHistory ? ["Checking partial results", "The inventory was incomplete, so Atlas skipped activity history."] :
+            ["Finishing the scan", "A check stopped. Migration Cockpit is looking for any usable results."] :
+            skipHistory ? ["Checking partial results", "The inventory was incomplete, so Migration Cockpit skipped activity history."] :
             scanStages[stage]?.slice(2) ?? ["Opening your assessment", "Reading the saved results and checking for gaps."]);
         const {current: position, total} = next.activity ?? {};
         remaining = total ? taskRemaining(next.activity, next.sample, updated) : !failed && stage < 3 ? timing : null;
@@ -1146,14 +1146,14 @@ function assessmentStart(view) {
         h("div", {class: "scan-intro"},
             h("div", {class: "scan-copy"},
                 h("h2", {}, "Assess your Tableau site"),
-                h("p", {}, "Find the most viewed workbooks and see which data sources they share. Atlas saves the results in Assessment history."),
+                h("p", {}, "Find the most viewed workbooks and see which data sources they share. Migration Cockpit saves the results in Assessment history."),
                 start,
                 h("p", {class: "scan-scope"}, timing ? `${timing}. Activity history is checked afterward.` :
                     "Larger sites can take several minutes. Each project and eligible workbook needs a permission check."),
                 h("p", {class: "scan-scope"}, "Reads metadata only. No workbooks are downloaded or migrated.")),
             document.getElementById("assessment-illustration").content.cloneNode(true)),
         h("p", {class: "scan-note"}, job.saved ? "Connection saved. " : "",
-            "Atlas checks your sign-in when you start. If another task uses this token, signing in can interrupt it."));
+            "Migration Cockpit checks your sign-in when you start. If another task uses this token, signing in can interrupt it."));
 }
 
 function welcome(view) {

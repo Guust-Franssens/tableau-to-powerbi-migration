@@ -49,7 +49,7 @@ The actual path gates still apply. For `t2p units`, use the selected parent with
   precede conversion. Oracle failure does not suppress the bundle attempt. Exit 0 means capture
   only. Datasource-only projects are unsupported.
 
-For an exact selection across projects, use the Migration workspace or repeat `--workbook-id <UUID>`
+For an exact selection across projects, use the Migration Cockpit or repeat `--workbook-id <UUID>`
 on `scripts\start_migration.py` (not `t2p start`). This rejects duplicates, names, empty IDs and
 combinations with `--file`, `--project`, `--workbook` or `--assess-only`. The survey and catalogue
 must establish the selected IDs before download. The run records `workbook_batch` with all IDs.
@@ -71,7 +71,7 @@ to `@tableau-migrator`; packaging generates the brief.
 The explicit assessment-only pre-step is `t2p assess [--html] [--env PATH] [--runs-parent PATH] [--session-id UUID]`
 or, for experts, `python -B scripts\start_migration.py --assess-only [--html]`. It allocates one site-wide
 assessment run, surveys and assesses the site, and attempts Admin Insights aggregates. Open the printed
-run folder in the **Migration workspace** canvas (`t2p-run-overview`) to review the evidence.
+run folder in the **Migration Cockpit** canvas (`t2p-run-overview`) to review the evidence.
 It stops before harvest, reference capture, packaging or conversion; it is not
 migration readiness. `t2p start --project <name>` creates a new run and repeats the survey with a catalogue-only assessment.
 
@@ -1160,7 +1160,7 @@ Select the actual existing local run; there is no latest-run search or allocatio
 of the read-only entrypoint**, not an optional optimization: without Python's startup flag, imports
 may create `.pyc` files outside the selected run before script-level controls can take effect.
 
-The [Migration workspace](../.github/extensions/t2p-run-overview/README.md) adds `--workspace` to
+The [Migration Cockpit](../.github/extensions/t2p-run-overview/README.md) adds `--workspace` to
 `--json` for private planning fields or recorded review summaries on associated packages. Keep
 this output local. A stored review is not a fresh sign-off, even when artifact bytes still match.
 

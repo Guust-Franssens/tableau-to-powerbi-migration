@@ -4,8 +4,8 @@
   "canvases": [
     {
       "id": "t2p-run-overview",
-      "displayName": "Migration workspace",
-      "description": "Open Migration Atlas for guided Tableau assessment setup, saved assessments and recorded migration progress. Opening never starts a scan.",
+      "displayName": "Migration Cockpit",
+      "description": "Open Migration Cockpit to assess Tableau sites, prepare Power BI projects and review saved runs. Opening never starts a scan.",
       "inputSchema": {
         "type": "object",
         "properties": {

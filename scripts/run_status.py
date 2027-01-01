@@ -1322,7 +1322,7 @@ def _assessment_observations(
                 "headline": (
                     "Review the HTML assessment and choose scope; this does not establish migration readiness."
                     if html_requested and not workspace
-                    else "Choose scope in Migration workspace. Assessment does not establish migration readiness."
+                    else "Choose scope in Migration Cockpit. Assessment does not establish migration readiness."
                 ),
                 "affected_units": [],
                 "details": [],

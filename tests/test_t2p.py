@@ -709,7 +709,7 @@ def test_assessment_status_projects_optional_export(monkeypatch, capsys):
     assert result["observations"]["assessment"] == observed["assessment"]
     assert t2p.main(["status", "--run", "selected"]) == 0
     text = capsys.readouterr().out
-    assert "Migration workspace canvas (t2p-run-overview)" in text
+    assert "Migration Cockpit canvas (t2p-run-overview)" in text
     assert "Report: not_requested (not_requested)" in text
 
 

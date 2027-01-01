@@ -1,4 +1,4 @@
-"""Exercise the Migration Atlas adapter without a login, preflight or real runs."""
+"""Exercise the Migration Cockpit adapter without a login, preflight or real runs."""
 
 import base64
 import hashlib

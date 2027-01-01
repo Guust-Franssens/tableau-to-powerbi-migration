@@ -1,5 +1,5 @@
 """
-purpose: Store one Migration Atlas connection per Windows user and local checkout.
+purpose: Store one Migration Cockpit connection per Windows user and local checkout.
 usage:   Imported only by assess_site.py. No credential CLI or general lookup surface.
 """
 
@@ -18,6 +18,7 @@ _NOT_FOUND = 1168
 _MAX_BLOB = 2560
 _ROOT = Path(__file__).resolve().parents[3]
 _SUFFIX = hashlib.sha256(os.path.normcase(str(_ROOT)).encode("utf-8")).hexdigest()
+# Keep the original target so saved connections survive the display-name change.
 _TARGET = f"MigrationAtlas:Tableau:{_SUFFIX}"
 
 
@@ -55,7 +56,7 @@ def _api() -> ctypes.WinDLL:
 
 
 def load() -> dict | None:
-    """Read only Atlas's own entry. Missing is distinct from an inaccessible vault."""
+    """Read only this checkout's entry. Missing is distinct from an inaccessible vault."""
     if os.name != "nt":
         return None
     api = _api()
@@ -63,7 +64,7 @@ def load() -> dict | None:
     if not api.CredReadW(_TARGET, _GENERIC, 0, ctypes.byref(pointer)):
         if ctypes.get_last_error() == _NOT_FOUND:
             return None
-        raise OSError("Could not read the Atlas connection")
+        raise OSError("Could not read the saved Tableau connection")
     try:
         record = pointer.contents
         if not record.blob or not 0 < record.size <= _MAX_BLOB:
@@ -82,14 +83,14 @@ def store(connection: dict) -> None:
     record = _Credential(
         kind=_GENERIC,
         target=_TARGET,
-        username="Migration Atlas",
-        comment="Tableau connection for Migration Atlas",
+        username="Migration Cockpit",
+        comment="Tableau connection for Migration Cockpit",
         persist=_LOCAL_MACHINE,
         size=len(data),
         blob=ctypes.addressof(buffer),
     )
     try:
         if not _api().CredWriteW(ctypes.byref(record), 0):
-            raise OSError("Could not save the Atlas connection")
+            raise OSError("Could not save the Tableau connection")
     finally:
         ctypes.memset(buffer, 0, len(data))

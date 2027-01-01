@@ -128,7 +128,7 @@ export function taskRemaining(activity, sample, updated) {
 export function bindingHeadline(action) {
     if (action.gate === "data_binding" && action.kind === "human" && action.details?.length &&
         action.details.every(detail => detail.reason === "spec-unreadable"))
-        return "Atlas can’t verify the data connection because the workbook definition is missing or unreadable. Confirm the source with its owner before repackaging.";
+        return "Migration Cockpit can’t verify the data connection because the workbook definition is missing or unreadable. Confirm the source with its owner before repackaging.";
     if (action.gate === "not_packaged") return "Confirm what to include before creating the remaining packages.";
     if (action.gate === "START_READY") return "Check package readiness before comparing the Power BI report with Tableau.";
     if (action.gate === "reference_readiness") return "Check that the package includes the Tableau views needed for comparison.";

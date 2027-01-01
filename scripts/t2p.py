@@ -198,7 +198,7 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             "Convert one local workbook without Tableau Server, or start one live project "
             "with catalogue-only assessment. Neither establishes fidelity.",
         ),
-        ("assess", "Assess one Tableau site for the Migration workspace canvas; no harvest, capture, or conversion."),
+        ("assess", "Assess one Tableau site for the Migration Cockpit canvas; no harvest, capture, or conversion."),
         ("status", "Read-only inventory for one absolute run: units, path budget and the owner's next command."),
         ("units", "Read-only unit-ID lookup across one runs root; no allocation, rename or refresh."),
         ("refresh", "Open one .pbip in a new Power BI Desktop, refresh it, Save, close; progress streams live."),
@@ -1366,7 +1366,7 @@ def _status_human(result: dict) -> None:
             )
             if inspection
             else (
-                "review this run in the Migration workspace canvas (t2p-run-overview) and choose scope; "
+                "review this run in the Migration Cockpit canvas (t2p-run-overview) and choose scope; "
                 "this does not establish migration readiness."
                 if assessing
                 else "this diagnostic establishes no required operator/lifecycle decision."
