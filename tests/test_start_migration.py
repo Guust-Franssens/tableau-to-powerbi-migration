@@ -1058,7 +1058,7 @@ def test_file_output_guard_refuses_numbered_exception_before_writing(guard_repo,
         assert not (guard_repo / run).exists()
 
 
-def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch):
+def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_path, monkeypatch, capsys):
     """A private resolved destination does not authorize a visible lexical path."""
     from test_harvest_output_guard import _link_dir, _unlink_dir  # pylint: disable=import-outside-toplevel
 
@@ -1074,6 +1074,12 @@ def test_file_output_guard_checks_lexical_runs_parent_junction(guard_repo, tmp_p
         assert not frontdoor.harvest.refuse_unignored_output(link.resolve() / "_runs", None, artifacts=("001-sales",))
         assert frontdoor.main(["--file", str(source), "--runs-parent", str(link)]) == 1
         assert not (outside / "_runs").exists()
+        with monkeypatch.context() as windows:
+            windows.setattr(sys, "platform", "win32")
+            windows.setattr(Path, "home", classmethod(lambda cls: link))
+            assert frontdoor.main(["--file", str(source)]) == 1
+            assert "must be local and not redirected" in capsys.readouterr().err
+            assert not (outside / "t2p").exists() and not (guard_repo / "_runs").exists()
     finally:
         _unlink_dir(link)
 

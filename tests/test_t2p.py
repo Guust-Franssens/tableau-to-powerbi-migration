@@ -669,6 +669,7 @@ def test_file_start_requests_pages_in_the_retained_run(monkeypatch, tmp_path, ca
     import start_migration  # pylint: disable=import-outside-toplevel
     from test_check_reference_readiness import build_unit  # pylint: disable=import-outside-toplevel
 
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     bundle = tmp_path / "fixture" / "bundle"
     build_unit(bundle, "Book", worksheets=["Placed"], dashboards={"Sales Overview": ["Placed"]}, luid=None)
     source = bundle.parent / "assets" / "Book.twb"
