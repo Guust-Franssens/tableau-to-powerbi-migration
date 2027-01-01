@@ -10,6 +10,20 @@ Start a full-site assessment, plan a migration, prepare selected workbooks local
 
 *Synthetic data only.*
 
+## Live workbook progress
+
+When migrating one local workbook, Copilot can open **Migration progress** before delegating.
+Ask for “Show workbook progress in this chat” to open it yourself. Use `t2p-run-overview`
+with `instanceId: workbook-activity` and `input: {"activity": true}`, without a run path.
+This is a separate, read-only view, not the saved-run inventory below.
+
+The panel listens only while open. It shows the most recently started migration role still
+active, other open roles, last observed activity and six recent handoffs. A return means a
+delegate stopped working, not that a check passed. Reopening after a close or extension restart
+starts a fresh observation window, not a replay. Closing the panel never stops the migration.
+No run is opened or scanned. No prompts, commands, screenshots or tool results go to the panel.
+The independent Tableau and Power BI comparison stays in the private handoff.
+
 ## Quick start
 
 Ask Copilot to **open Migration Cockpit**. It opens the latest usable site assessment for the configured Tableau server and site. If none exists, it shows setup or **Assess entire site**. No sign-in or live scan happens automatically.

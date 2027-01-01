@@ -80,6 +80,10 @@ required comparison cannot earn COMPLETE.
 
 ## Review the result
 
+In the Copilot App, [Migration progress](../.github/extensions/t2p-run-overview/README.md#live-workbook-progress)
+shows who is working and recent handoffs while agents build and review the workbook. It can be
+closed without interrupting work. Chat still carries requests for input and the result.
+
 Show the [private comparison](../scripts/README.md#private-visual-review) beside chat where supported,
 or link the offline HTML. Tableau is on the left and Power BI on the right. Use **Overlay** for a
 movable divider, **Fit** to reset zoom, and **Review notes** for page findings. These are snapshots,

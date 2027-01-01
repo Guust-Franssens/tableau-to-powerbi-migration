@@ -1,5 +1,6 @@
 // One loopback panel per instance. Only confirmed local history actions may remove a run.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
 import { lstatSync, readFileSync, renameSync, rmSync, unlinkSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, relative } from "node:path";
@@ -7,6 +8,7 @@ import { readRun as defaultReadRun, localRun, manageHistory, runPathProblem, sum
 import { projectIndex } from "./estate.mjs";
 import { assessmentDate, contentScope, projectLabels } from "./workspace.mjs";
 import { configurationFile, planRequest, runAssessment, saveConnection } from "./assessment.mjs";
+import { watchActivity } from "./activity.mjs";
 
 const STATIC = {
     "/": ["index.html", "text/html; charset=utf-8"],
@@ -20,6 +22,11 @@ const STATIC = {
     "/estate.mjs": ["estate.mjs", "text/javascript; charset=utf-8"],
     "/estate.css": ["estate.css", "text/css; charset=utf-8"],
     "/style.css": ["style.css", "text/css; charset=utf-8"],
+};
+const ACTIVITY_STATIC = {
+    "/": ["activity.html", "text/html; charset=utf-8"],
+    "/activity.js": ["activity.js", "text/javascript; charset=utf-8"],
+    "/style.css": STATIC["/style.css"],
 };
 const MAX_BODY = 4096;
 
@@ -103,7 +110,7 @@ function guideAsset(workspacePath, preferVideo) {
     return [asset("docs/tableau-token-guide.gif"), "image/gif"];
 }
 
-export async function createPanel({ run = null, readRun = defaultReadRun, workspacePath, sessionId, assess = runAssessment, planAction = planRequest,
+export async function createPanel({ run = null, readRun = defaultReadRun, workspacePath, sessionId, activitySession, assess = runAssessment, planAction = planRequest,
     save = saveConnection, resume, discover, artifact = workbookArtifact, historyAction = manageHistory } = {}) {
     const key = randomBytes(24).toString("hex");
     const state = { run, generation: 0, snapshot: null, busy: false };
@@ -115,6 +122,7 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
     let setup = null, revision = null, active = null;
     const canAssess = typeof sessionId === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessionId);
     const publish = () => { state.generation++; notify(); };
+    const activity = activitySession ? watchActivity(activitySession, publish) : null;
     let library = {entries: []};
     let configuredSite = null;
     let selectedEntry = null;
@@ -511,12 +519,17 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
         const { pathname } = new URL(req.url, "http://x");
 
         if (req.headers.host !== hostHeader) return json(403, { error: "forbidden host" });
-        if (req.method === "GET" && STATIC[pathname]) {
+        const file = activity ? ACTIVITY_STATIC[pathname] : STATIC[pathname];
+        if (req.method === "GET" && file) {
             res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; media-src blob:; base-uri 'none'; form-action 'none'");
-            return send(200, asset(STATIC[pathname][0]), STATIC[pathname][1]);
+            return send(200, asset(file[0]), file[1]);
         }
         if (!pathname.startsWith("/api/")) return json(404, { error: "not found" });
         if (!authorized(req)) return json(401, { error: "unauthorized" });
+        if (activity) {
+            if (req.method === "GET" && pathname === "/api/state") return json(200, activity.snapshot());
+            if (req.method !== "GET" || pathname !== "/api/updates") return json(404, {error: "not found"});
+        }
         if (req.method === "GET" && ["/api/token-guide", "/api/token-video"].includes(pathname))
             return send(200, ...guideAsset(workspacePath, pathname === "/api/token-video"));
 
@@ -625,14 +638,24 @@ export async function createPanel({ run = null, readRun = defaultReadRun, worksp
             res.end('{"error":"internal"}');
         });
     });
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+    } catch (error) {
+        activity?.close();
+        throw error;
+    }
     const url = `http://127.0.0.1:${server.address().port}/?k=${key}`;
+    if (activity) {
+        return {url, key, activity, close};
+    }
     if (run) await refresh();
     else if (canAssess && resume?.sessionId === sessionId) void track(resume);
     else if (canAssess) await checkSettings(null, true, true);
     else await reloadLibrary();
     function close() {
         state.generation++;
+        activity?.close();
         watchSettings(false);
         if (active) active.publish = null;
         active = null;
