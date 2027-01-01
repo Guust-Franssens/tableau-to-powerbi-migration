@@ -923,15 +923,25 @@ def _retry_capture(
     """The Migration Cockpit worker owns the verified inputs; never put private cache paths on the CLI."""
     import capture_tableau_oracle  # pylint: disable=import-outside-toplevel
 
+    def report(event: dict) -> None:
+        try:
+            emit(event)
+        except RuntimeError as exc:
+            raise EvidenceError("Cannot record reference retry progress") from exc
+
     def reuse(views: list[dict], out: Path, settings: dict) -> tuple[list[dict], dict | None]:
         records, policy = retry.views(views, out, settings, images_only="--images-only" in argv)
-        emit({"event": "reuse", "stage": "reference", "count": len(records), "total": len(views)})
+        report({"event": "reuse", "stage": "reference", "count": len(records), "total": len(views)})
         return records, policy
 
     def progress(current: int, total: int) -> None:
-        emit({"event": "progress", "stage": "reference", "current": current, "total": total})
+        report({"event": "progress", "stage": "reference", "current": current, "total": total})
 
-    code = capture_tableau_oracle.main(argv=argv, reuse=reuse, on_progress=progress, confirmed_env=env)
+    try:
+        code = capture_tableau_oracle.main(argv=argv, reuse=reuse, on_progress=progress, confirmed_env=env)
+    except RuntimeError:
+        # Match the capture subprocess: a failed Tableau session does not invalidate downloaded assets.
+        code = 1
     return StageResult("reference", code, output)
 
 

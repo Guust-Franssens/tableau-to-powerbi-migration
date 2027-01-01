@@ -165,7 +165,7 @@ const historyErrors = {
     dependency: "Another batch uses files from this run. Archive it instead to keep those files available.",
     plan: "A saved migration plan links to this run. Archive it instead to keep the plan working.",
     provider: "This run may supply a shared model to other reports. Archive it instead.",
-    unsafe: "Migration Cockpit couldn’t safely manage this folder. Check for linked, tracked or locked files.",
+    unsafe: "Check for linked, tracked or locked files. Converted runs can contain hard-linked inputs. Archive these runs instead.",
     unverified: "Migration Cockpit couldn’t verify all local dependencies. Keep the files and archive this item instead.",
     partial: "Deletion stopped. Some files may have been removed. Check the local folder before continuing.",
 };
@@ -984,7 +984,7 @@ function settingsForm(view) {
         const name = tokenName.value.trim();
         if (!/^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(url)) return "Enter the HTTPS server only, without a path.";
         if (/\.online\.tableau\.com(:\d+)?$/i.test(url) && !slug) return "Tableau Cloud requires a site URL name.";
-        if (!/^[\p{L}\p{N}_.-]*$/u.test(slug)) return "Use only the part after /site/ in the URL.";
+        if (!/^[a-zA-Z0-9_-]{0,100}$/.test(slug)) return "Use the site URL name after /site/. Migration Cockpit supports up to 100 letters (A-Z), digits, underscores or hyphens.";
         if (!/^[\p{L}\p{N}_.][\p{L}\p{N} ._-]*$/u.test(name)) return "Use a token name such as Migration Cockpit.";
         if (!/^[!-~]+$/.test(secret.value) || [url, slug, name].some(v => v.includes(secret.value)))
             return "Check that you copied the secret, not its name.";

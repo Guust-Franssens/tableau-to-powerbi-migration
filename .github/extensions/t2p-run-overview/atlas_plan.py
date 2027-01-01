@@ -100,12 +100,14 @@ def store(path: Path, plan: dict) -> None:
 def interrupt(plan: dict) -> None:
     """A free plan lock proves no worker is still writing this batch."""
     plan.update(running=False, stopped="interrupted")
-    if current := plan.pop("packaging", None):
-        for key in plan["batch"]:
-            row = plan["results"][key]
-            if key in current.get("active", [current["id"]]) or atlas_package.eligible(row):
-                previous = row.get("package") or {}
-                row["package"] = {**previous, "state": "interrupted", "assembled": bool(previous.get("assembled"))}
+    # A checkpoint between workers may have converted rows but no active packaging marker.
+    current = plan.pop("packaging", None) or {}
+    active = current.get("active", [current.get("id")])
+    for key in plan["results"].keys() & set(plan["batch"]):
+        row = plan["results"][key]
+        if key in active or atlas_package.eligible(row):
+            previous = row.get("package") or {}
+            row["package"] = {**previous, "state": "interrupted", "assembled": bool(previous.get("assembled"))}
     operation = plan.get("operation", {})
     if operation:
         operation["state"] = "interrupted"

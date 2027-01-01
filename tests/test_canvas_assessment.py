@@ -527,11 +527,27 @@ def test_history_refuses_external_busy_or_linked_files(history: tuple[Path, dict
     assert atlas_history.manage(_history_request(migration)) == {"error": "provider"}
 
 
+def test_history_archives_but_does_not_delete_staged_links(history: tuple[Path, dict]) -> None:
+    """Internal engine links must not relax the single-link deletion boundary."""
+    run, _ = history
+    original = run / "assets" / "book.twb"
+    original.write_bytes(b"synthetic")
+    mirror = run / "engine-input" / "u0001.twb"
+    mirror.parent.mkdir()
+    mirror.hardlink_to(original)
+    request = _history_request(run)
+    assert atlas_history.manage(request) == {"error": "unsafe"}
+    assert atlas_history.manage(dict(request, action="archive")) == {"done": True}
+    assert original.samefile(mirror)
+
+
 def test_save_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A save binds all four fields and requires the prior revision on replacement."""
     monkeypatch.setattr(assess_site, "ROOT", tmp_path)
     for change in (
         {"site": ""},
+        {"site": "sales.eu"},
+        {"site": "s" * 101},
         {"server": "https://example.invalid/path"},
         {"server": "https://name@example.invalid"},
         {"tokenName": "name\nEXTRA=override"},

@@ -162,6 +162,53 @@ def test_capture_retry_exports_only_unverified_views(
     assert (out / records[0]["image"]["path"]).read_bytes() == (old / records[0]["image"]["path"]).read_bytes()
 
 
+def test_retry_capture_failure_still_builds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """A failed capture retry leaves the conversion available, not a successful migration."""
+    pipeline = batch.fixtures._Pipeline(monkeypatch, tmp_path, capsys)
+    retry = atlas_retry.RetryInputs({}, "fixture")
+    monkeypatch.setattr(retry, "seed", lambda *_args: 0)
+
+    def fail(**_kwargs: object) -> int:
+        raise RuntimeError("synthetic sign-in failure")
+
+    monkeypatch.setattr(captures.oracle, "main", fail)
+    assert front.main([], retry=retry) == 1
+    out, _ = batch.fixtures._captured(capsys, pipeline)
+    assert "reference - FAILED exit=1" in out
+    assert batch.fixtures._script_name(pipeline.commands[-1]) == "run_estate.py"
+
+
+def test_retry_progress_failure_is_not_a_capture_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A broken observer cannot be mistaken for a failed Tableau request."""
+
+    def capture(*, on_progress: Callable, **_kwargs: object) -> int:
+        on_progress(1, 1)
+        return 0
+
+    def failed_write(_record: dict) -> None:
+        raise RuntimeError("synthetic write failure")
+
+    monkeypatch.setattr(captures.oracle, "main", capture)
+    with pytest.raises(front.EvidenceError, match="retry progress"):
+        front._retry_capture(atlas_retry.RetryInputs({}, "fixture"), [], tmp_path, failed_write, {})
+
+
+def test_interruption_between_packaging_workers_retries_only_unfinished_delivery(tmp_path: Path) -> None:
+    """The last worker has finished but another converted workbook has not been packaged yet."""
+    row = {"run": str(tmp_path), "state": "prepared", "bundleExit": 0, "stages": dict.fromkeys(atlas_plan.STAGES, "ok")}
+    rows = {
+        "first": dict(row, unit="u0001", package={"state": "ready", "assembled": True}),
+        "next": dict(row, unit="u0002"),
+    }
+    plan = {"ids": list(rows), "batch": list(rows), "running": True, "results": rows}
+    atlas_plan.interrupt(plan)
+    assert atlas_plan.selection(plan, {"action": "prepare", "ids": list(rows)}) == ["next"]
+    assert atlas_package.retry_stage(rows["next"]) == "package"
+    assert rows["first"]["package"]["state"] == "ready"
+
+
 @pytest.mark.parametrize("phase", ["package", "readiness"])
 def test_local_retry_skips_collection_and_never_reassembles_for_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str

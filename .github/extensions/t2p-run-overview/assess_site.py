@@ -68,8 +68,7 @@ def valid_target(server: str, site: str) -> bool:
         match
         and all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", p) for p in match[1].split("."))
         and 0 < int(match[2] or 443) <= 65535
-        and re.fullmatch(r"[\w.-]{0,255}", site)
-        and site not in {".", ".."}
+        and site_identity(server, site) is not None
         and (site or not match[1].lower().endswith(".online.tableau.com"))
     )
 
