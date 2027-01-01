@@ -537,6 +537,7 @@ MODULES = (
     "scripts/tableau_oracle_manifest.py",
     "scripts/tableau_lineage.py",
     "scripts/admin_insights_collector.py",
+    "scripts/download_model_source.py",
 )
 
 # Where response bytes ENTER, declared per function rather than inferred from a parameter's spelling.
@@ -601,10 +602,14 @@ TAINT_SEEDS: dict[tuple[str, str], set[str]] = {
     ("scripts/tableau_lineage.py", "_post_json"): set(),
     ("scripts/tableau_lineage.py", "fetch_lineage"): {"session"},
     ("scripts/tableau_lineage.py", "download_datasource"): {"session"},
+    ("scripts/download_model_source.py", "_observe"): {"site"},
+    ("scripts/download_model_source.py", "_download"): {"site", "stage"},
 }
 
 # Calls whose RESULT is response data.
 TAINTING_CALLS = {
+    "Site",
+    "download_datasource",
     "_request",
     "_response_text",
     "fetch_payload",
@@ -1872,7 +1877,7 @@ def test_taint_reaches_capture_view_without_a_hand_written_seed():
 # ⚠️ Modules that qualify on their OWN, with no credential marker required. The AND below asks two
 # questions -- "does it speak HTTP" and "does it name a credential" -- and a module can consume
 # credential-bearing RESPONSES while naming no credential at all, because the session holds it. That ...
-_SESSION_CLIENT_MARKERS = ("._request(",)
+_SESSION_CLIENT_MARKERS = ("._request(", "assess_estate.Site(", "fetch_tds.download_datasource(")
 
 _HTTP_MARKERS = (
     "urlopen(",
@@ -1965,6 +1970,7 @@ def test_the_credential_handling_detector_actually_detects():
     assert "scripts/tableau_render_capability.py" in scripts, scripts
     assert "scripts/capture_tableau_oracle.py" in scripts, scripts
     assert "scripts/tableau_http.py" in scripts, scripts
+    assert "scripts/download_model_source.py" in scripts, scripts
     # Names no credential in code: reached only through the session-client clause.
     assert "scripts/tableau_view_types.py" in scripts, scripts
     # ⚠️ The round-9 blind spot, pinned: this module reaches HTTP only through `tableauserverclient`,
@@ -2234,6 +2240,11 @@ def test_no_certification_is_written_in_another_interpreters_unparse_dialect():
             "scripts/tableau_lineage.py",
             "display_plan, _paths = scrub_tree(plan, lambda text: redact(text, pat_name, pat_secret, session.token))",
             "display_plan = plan",
+        ),
+        (
+            "scripts/download_model_source.py",
+            "identity, hits = scrub_tree(observed, site.scrub_text)",
+            "identity, hits = observed, []",
         ),
     ],
 )

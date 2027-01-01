@@ -954,63 +954,69 @@ def _retry_capture(
     return StageResult("reference", code, output)
 
 
-def _source_revision(row: object) -> dict[str, str]:
-    fields = ("id", "name", "contentUrl", "updatedAt")
-    if not isinstance(row, dict) or not all(_nonblank(row.get(key)) for key in fields):
-        raise EvidenceError("Published source revision is incomplete")
-    return {key: row[key] for key in fields}
+def _model_json(path: Path) -> Any:
+    return json.loads(check_recovery_path(path).read_bytes(), object_pairs_hook=inventory_object)
 
 
-def assessed_source(root: Path, luid: str, env: dict[str, str]) -> dict[str, str]:
-    """Join the established site inventory to one raw source version, never by display name."""
+def _unique_source(rows: object, luid: str, key: str = "id") -> dict:
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise EvidenceError("Invalid datasource inventory")
+    matches = [row for row in rows if str(row.get(key)).casefold() == luid]
+    if len(matches) != 1 or matches[0][key] != luid:
+        raise EvidenceError("Expected one exact published source")
+    return matches[0]
+
+
+def assessed_source(root: Path, luid: str, env: dict[str, str]) -> dict:
+    """Join the original dated assessment, raw inventory and catalogue before allocating a model."""
     # Status imports the front door lazily to reconstruct workbook reruns.
     import run_status  # pylint: disable=import-outside-toplevel,cyclic-import
 
     snapshot, _ = run_status.build_status(root, workspace=True)
     context = snapshot.get("site_context") or {}
     site_key = run_status._site_key(env["TABLEAU_SERVER_URL"], env["TABLEAU_SITE"])  # pylint: disable=protected-access
-    sources = (snapshot.get("planning") or {}).get("datasources", [])
-    selected = [row for row in sources if str(row.get("luid")).lower() == luid]
+    planning = snapshot.get("planning") or {}
     if not site_key or context.get("site_key") != site_key or context.get("assessment_scope") != "site":
         raise EvidenceError("Assessment belongs to a different or unknown site")
-    if (
-        snapshot.get("intent") != "assessment"
-        or snapshot["assessment"]["assessment"] != "established"
-        or len(selected) != 1
-    ):
+    if snapshot.get("intent") != "assessment" or snapshot["assessment"]["assessment"] != "established":
         raise EvidenceError("Expected one published source from this site's established assessment")
-    raw = check_recovery_path(root / "assessment" / "raw" / "datasources.json")
-    rows = json.loads(raw.read_bytes(), object_pairs_hook=inventory_object)
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise EvidenceError("Invalid datasource inventory")
-    matches = [row for row in rows if str(row.get("id")).lower() == luid]
-    if len(matches) != 1 or matches[0].get("name") != selected[0]["name"]:
+    assessment = root / "assessment"
+    document = _model_json(assessment / "assessment.json")
+    projection = document.get("standalone_sources") if isinstance(document, dict) else None
+    if (
+        not isinstance(projection, dict)
+        or not _nonblank(planning.get("assessed_at"))
+        or projection.get("assessed_at") != planning["assessed_at"]
+        or projection.get("site") != env["TABLEAU_SITE"]
+        or not harvest.valid_site_id(projection.get("site_id"))
+    ):
+        raise EvidenceError("Reassess this site to establish standalone source identity")
+    selected = _unique_source(planning.get("datasources"), luid, "luid")
+    version = _unique_source(projection.get("datasources"), luid)
+    raw = _unique_source(_model_json(assessment / "raw" / "datasources.json"), luid)
+    if version != harvest.source_revision(raw) or version["name"] != selected.get("name"):
         raise EvidenceError("Cannot reconcile the datasource inventory")
-    return _source_revision(matches[0])
-
-
-def _live_source(env: dict[str, str], expected: dict[str, str]) -> str:
-    import assess_estate  # pylint: disable=import-outside-toplevel
-
-    site = assess_estate.Site(env, verify_site=True)
-    try:
-        site.sign_in()
-        response = site.get(f"/sites/{site.site_id}/datasources/{expected['id']}", inventory=True)
-        if (
-            not site.site_id
-            or not isinstance(response, dict)
-            or _source_revision(response.get("datasource")) != expected
-        ):
-            raise EvidenceError("Source changed or unavailable; assess the site again")
-        return site.site_id
-    finally:
-        site.sign_out()
+    return {"site_id": projection["site_id"], "source_revision": version}
 
 
 def _check_model_scope(root: Path, expected: dict) -> None:
-    manifest = _read_json(root / "run.json", "model run")
+    manifest = _model_json(root / "run.json")
     if not isinstance(manifest, dict) or manifest.get("scope") != expected:
         raise EvidenceError("Commissioned datasource scope changed")
+
+
+def _check_model_observation(path: Path, admitted: dict) -> None:
+    rows = _model_json(path)
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise EvidenceError("Expected one datasource observation")
+    row = rows[0]
+    if (
+        row.get("luid") != admitted["source_revision"]["id"]
+        or row.get("kind") != "datasource"
+        or row.get("observation") != admitted
+        or "download_error" in row
+    ):
+        raise EvidenceError("Cannot confirm commissioned download")
 
 
 def verified_model(root: Path, luid: str) -> str:
@@ -1227,15 +1233,14 @@ def main(
         try:
             source_run = check_recovery_path(args.from_assessment[0].expanduser().absolute())
             database = check_recovery_path(source_run / "assessment" / "estate.db")
-            version = assessed_source(source_run, luid, env)
-        except (OSError, ValueError, RuntimeError) as exc:
-            print(f"Cannot establish assessed datasource ({type(exc).__name__}).", file=sys.stderr)
+            admitted = assessed_source(source_run, luid, env)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            print("Cannot establish assessed datasource. Reassess this site before starting a model.", file=sys.stderr)
             return 3
-        metadata["scope"].update(selection={"datasource_id": luid}, source_revision=version)
+        metadata["scope"].update(selection={"datasource_id": luid}, **admitted)
 
         def guard_model(folder: Path) -> None:
-            target = harvest.asset_path(Path("assets"), "datasource", version["name"], luid)
-            outputs = (*artifacts, target.as_posix(), target.with_suffix(".tds").as_posix())
+            outputs = (*artifacts, *harvest.model_artifacts(admitted["source_revision"]))
             if harvest.refuse_unignored_output(folder, None, artifacts=outputs, hint=FRONT_DOOR_HINT):
                 emit({"event": "output_guard", "state": "blocked"})
                 raise PermissionError("Model run is not private")
@@ -1302,7 +1307,6 @@ def main(
             emit({"event": "stage", "stage": "reference", "state": "not_applicable", "native_exit_code": None})
             model_stage = "harvest"
             try:
-                site_id = _live_source(env, version)
                 command = [
                     *common_python,
                     str(REPO_ROOT / "scripts" / "harvest_estate_assets.py"),
@@ -1313,17 +1317,19 @@ def main(
                     "--datasource-id",
                     luid,
                 ]
+                _check_model_scope(root, metadata["scope"])
                 result = run_child("harvest", 1, command, child_env, root / "parse-sweep.json")
+                _check_model_scope(root, metadata["scope"])
                 if result.code != 0:
                     finish(result, 1, "FAILED")
                     return 130 if result.code == 130 else 1
                 _verify_harvest(result.output, root / "parse-sweep-totals.json", {("datasource", luid)})
-                if _live_source(env, version) != site_id:
-                    raise EvidenceError("Authenticated site changed during download")
+                _check_model_observation(result.output, admitted)
                 finish(result, 1, "OK")
                 model_stage = "bundle"
                 command = _bundle_command(run, args.storage_decision, site=False) + ["--datasource-id", luid]
                 _check_model_scope(root, metadata["scope"])
+                _check_model_observation(result.output, admitted)
                 result = run_child("bundle", 2, command, child_env, bundle / "report.json")
                 if result.code != 0:
                     finish(result, 2, "FAILED")
