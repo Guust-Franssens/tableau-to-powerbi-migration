@@ -134,7 +134,7 @@ import sys
 import threading
 import time
 import urllib.request
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -2002,7 +2002,14 @@ def _reused_capability(sources: list[RecoverySource]) -> dict[str, Any] | None:
     }
 
 
-def main() -> int:  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+# pylint: disable-next=too-many-locals,too-many-branches,too-many-statements
+def main(
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    argv: list[str] | None = None,
+    reuse: Callable[[list[dict], Path, dict], tuple[list[dict], dict | None]] | None = None,
+    confirmed_env: dict[str, str] | None = None,
+) -> int:
     """Capture the oracle for every selected view.
 
     Exit codes: ``0`` all selected views captured, ``1`` partial non-credential failure,
@@ -2010,10 +2017,10 @@ def main() -> int:  # pylint: disable=too-many-locals,too-many-branches,too-many
     never by a retry), ``3`` total non-credential failure, ``4`` no views selected, ``5`` a reference
     render was required (``--reference-best``) but none was obtained.
     """
-    args = build_parser().parse_args()
+    args = build_parser().parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    env = resolve_env(args.env)
+    env = resolve_env(args.env) if confirmed_env is None else confirmed_env
     require(env)
     recovery_sources: list[RecoverySource] = []
     recovery_targets: tuple[dict[str, frozenset[str]], set[str], int] | None = None
@@ -2112,12 +2119,27 @@ def main() -> int:  # pylint: disable=too-many-locals,too-many-branches,too-many
         # A failed new run must not leave an older success-shaped manifest beside partial new files.
         manifest_path.unlink(missing_ok=True)
         LOG.info("capturing %d view(s) with %d worker(s) -> %s", len(views), args.workers, out_dir)
+        if on_progress:
+            on_progress(0, len(views))
 
+        named_records = []
+        pending = views
         if not recovery_mode:
             ordinary_wants = {kind for kind, on in (("png", args.images), ("svg", args.svg), ("pdf", args.pdf)) if on}
             ordinary_overrides: dict[str, str] = {}
             if args.reference_best and views:
-                capability_report = capability.probe_render_capability(session, env, views, max_age=ordinary_max_age)
+                if reuse is not None:
+                    named_records, capability_report = reuse(views, out_dir, env)
+                    retained = {row["view_luid"] for row in named_records}
+                    pending = [view for view in views if view["id"] not in retained]
+                    if len(pending) + len(named_records) != len(views):
+                        raise OracleRecoveryRefusal("Reused views do not match the selected scope")
+                    if on_progress and retained:
+                        on_progress(len(retained), len(views))
+                if capability_report is None:
+                    capability_report = capability.probe_render_capability(
+                        session, env, views, max_age=ordinary_max_age
+                    )
                 capability.apply_selected_tier(capability_report, ordinary_wants, ordinary_overrides, env)
             wants, api_overrides = ordinary_wants, ordinary_overrides
 
@@ -2139,10 +2161,11 @@ def main() -> int:  # pylint: disable=too-many-locals,too-many-branches,too-many
         # stamped onto each view so `capture_view` needs no extra argument. A failure is not fatal: every
         # record then reads `unknown`, and the reason is warned at the seam rather than carried as a
         # variable somebody has to remember to check (#402).
-        tableau_view_types.resolve_and_stamp(session, views, LOG)
+        if pending:
+            tableau_view_types.resolve_and_stamp(session, pending, LOG)
         records = _capture_selected_views(
             session,
-            views,
+            pending,
             out_dir=out_dir,
             wants=frozenset(wants),
             api_overrides=api_overrides,
@@ -2150,12 +2173,13 @@ def main() -> int:  # pylint: disable=too-many-locals,too-many-branches,too-many
             workers=args.workers,
             recovery_legs=recovery_legs,
         )
-        named_records = []
         selected_order = {view["id"]: index for index, view in enumerate(views)}
         try:
-            for index, record in enumerate(records, 1):
+            for index, record in enumerate(records, len(named_records) + 1):
                 record["workbook_name"] = workbook_names.get(record["workbook_luid"])
                 named_records.append(record)
+                if on_progress:
+                    on_progress(index, len(views))
                 if recovery_legs is None:
                     log_progress(index, len(views), record, session.redact_text)
                 else:

@@ -37,6 +37,10 @@ If recovery is allowed, retry the **exact originating command and arguments**: r
 
 For a live Tableau Server/Cloud site, the recommended pre-bundle route is
 `python -B scripts\start_migration.py [--project <name-or-LUID>] [--workbook <name-or-LUID>]`.
+For an exact selection across projects, repeat `--workbook-id <UUID>` once per workbook instead.
+This selector rejects duplicates, names, an empty ID, and combinations with project, workbook or
+assessment-only options. The survey and catalogue must establish the selected IDs before download.
+The run records `workbook_batch` with all IDs. Required published sources are fetched once for the set.
 Invoke it directly; do not pre-allocate a run for live-site invocations.
 One invocation is one run; use one site/environment per invocation. It allocates under the toolkit's
 repo-local `_runs/` by default; `--runs-parent <short-parent>` is an explicit alternative. It runs
@@ -46,7 +50,9 @@ live. Oracle failure is reported but does not suppress the bundle attempt. Exit 
 bundle and references were captured for the supported scope—not fidelity, START_READY, COMPLETE or
 deployability. Give the request and printed paths to the root dispatcher for `@tableau-migrator`
 handoff. Packaging generates the brief; independent Tableau comparison follows. Datasource-only
-project scopes are not supported by this workbook-centric front door.
+project scopes are not supported by this workbook-centric front door. With a progress observer,
+harvest and reference capture emit numeric processed/total counts on the private channel. A completed
+attempt is not a successful download or validated capture; stage exits and artifacts remain authoritative.
 
 The explicit assessment-only pre-step is `t2p assess [--html] [--env PATH] [--runs-parent PATH] [--session-id UUID]`
 or, for experts, `python -B scripts\start_migration.py --assess-only [--html]`. It allocates one site-wide

@@ -2187,7 +2187,8 @@ def report_failed_downloads(
     return missing
 
 
-def main() -> int:  # pylint: disable=too-many-locals,too-many-statements,too-many-branches  # one sweep
+# pylint: disable-next=too-many-locals,too-many-statements,too-many-branches
+def main(*, on_progress: Callable[[int, int], None] | None = None) -> int:
     """Harvest and sweep. Exit 0 complete, 1 nothing assessed, 2 committable `--out`, 3 partial."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, type=Path, help="output directory (must be git-ignored, see below)")
@@ -2345,6 +2346,8 @@ def main() -> int:  # pylint: disable=too-many-locals,too-many-statements,too-ma
     results: list[dict] = []
     started = time.perf_counter()
     pending: deque[tuple[int, dict[str, Any], Future[tuple[dict[str, Any], dict[str, Any]]]]] = deque()
+    if on_progress:
+        on_progress(0, len(todo))
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="offline-parse") as parser:
         for index, (kind, luid, name) in enumerate(todo, 1):
             target = asset_path(assets_dir, kind, name, luid)
@@ -2369,9 +2372,13 @@ def main() -> int:  # pylint: disable=too-many-locals,too-many-statements,too-ma
                     row["download_error"] = detail
                     results.append(row)
                     LOG.warning("[%d/%d] %-46s DOWNLOAD FAILED %s", index, len(todo), name[:46], detail[:80])
+                    if on_progress:
+                        on_progress(index, len(todo))
                     continue
                 actual = existing_asset(assets_dir, kind, name, luid)
 
+            if on_progress:
+                on_progress(index, len(todo))
             if actual is None:
                 row["download_error"] = "fetcher reported success but no file landed"
                 results.append(row)

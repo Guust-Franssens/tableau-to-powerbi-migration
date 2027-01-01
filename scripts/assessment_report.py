@@ -762,9 +762,15 @@ def _workspace_planning(evidence: dict[str, Any]) -> dict[str, Any]:
     views_failed = any(row["listing"] == "views" and row["severity"] == "primary" for row in db["listing_errors"])
     if views_failed:
         plan.update(published_views=None, sparse=None, coverage=dict.fromkeys(plan["coverage"]))
+    updates = {row["luid"]: row.get("updated_at") for row in assessment["workbooks"]}
     for book in plan["workbooks"]:
         book["project"] = _project_label(book["project"])
         book["project_luid"] = _project_link(book["project_luid"])
+        updated = updates[book["luid"]]
+        if isinstance(updated, str) and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", updated
+        ):
+            book["updated_at"] = updated
         if views_failed:
             book.update(views_lifetime=None, rank=None, cumulative_share=None)
     plan["locked_projects"] = [_project_label(name) for name in plan["locked_projects"]]
@@ -834,7 +840,11 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
         "window": collector["window"],
         "unmapped": collector["unmapped_events"] if available else None,
         "permissions": _permissions(db),
-        "locked_projects": [p["name"] for p in db["projects"] if p["content_permissions"] == "Locked"],
+        "locked_projects": [
+            p["name"]
+            for p in db["projects"]
+            if p["content_permissions"] == "Locked" or (p["content_permissions"] or "").startswith("LockedToProject")
+        ],
         "iam_cases": [
             row.get("case") or row.get("kind") or "recorded IAM decision"
             for row in evidence["assessment"]["iam_hard_cases"]

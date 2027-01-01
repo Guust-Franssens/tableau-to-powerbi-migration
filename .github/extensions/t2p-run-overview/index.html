@@ -3,29 +3,138 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Migration workspace</title>
+<title>Migration Atlas</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/estate.css">
+<link rel="stylesheet" href="/access.css">
 </head>
 <body>
 <header>
-  <div class="bar">
-    <strong id="runname">No run selected</strong>
-    <span id="when" class="muted"></span>
-    <button type="button" id="refresh" disabled>↻ Refresh</button>
+  <div class="masthead">
+    <svg class="contours" viewBox="0 0 460 90" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <path id="ridge" d="M-20 90C50 89 88 20 154 42S246 95 292 29S383 4 470 -46"/>
+      </defs>
+      <g fill="none" stroke="currentColor">
+        <use href="#ridge" y="-42"/><use href="#ridge" y="-32"/><use href="#ridge" y="-23"/>
+        <use href="#ridge" y="-15"/><use href="#ridge" y="-7"/><use href="#ridge"/>
+        <use href="#ridge" y="7"/><use href="#ridge" y="15"/><use href="#ridge" y="24"/>
+        <use href="#ridge" y="34"/><use href="#ridge" y="45"/><use href="#ridge" y="57"/>
+        <use href="#ridge" y="70"/><use href="#ridge" y="84"/>
+      </g>
+    </svg>
+    <div class="bar">
+      <svg class="atlas-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+        <path d="M3 9 14 5v26L3 35z" fill="#53d5bc"/>
+        <path d="m14 5 12 5v26l-12-5z" fill="#248f86"/>
+        <path d="m26 10 11-5v26l-11 5z" fill="#a5ebd9"/>
+        <path d="m8 26 9-11 7 6 8-9" stroke="#092d37" stroke-width="2.3" stroke-linejoin="round"/>
+        <circle cx="32" cy="12" r="3.6" fill="#ffd37b" stroke="#092d37" stroke-width="1.6"/>
+      </svg>
+      <h1>Migration Atlas</h1>
+      <div id="identity">Tableau to Power BI</div>
+      <button type="button" id="refresh" title="Re-read local evidence, not Tableau" aria-label="Refresh local evidence" disabled>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <path d="M14 7a6 6 0 1 0-.8 4M14 2v5H9"/>
+        </svg><span>Refresh</span>
+      </button>
+      <button type="button" id="runs" aria-controls="picker" aria-expanded="false">Workspace</button>
+    </div>
   </div>
   <span id="connection" role="status" hidden>Panel updates disconnected. Refresh or reopen the workspace.</span>
-  <details id="picker" open>
-    <summary>Change run</summary>
-    <form id="select" autocomplete="off">
-      <label for="run">Run folder (absolute, local)</label>
-      <div class="row">
-        <input id="run" name="run" type="text" spellcheck="false" placeholder="C:\path\to\_runs\001-estate">
-        <button type="submit">Load</button>
-      </div>
-    </form>
-  </details>
+  <section id="picker" aria-label="Workspace" hidden>
+    <div id="library"></div>
+    <button type="button" class="guide-link" id="new-assessment" hidden>New assessment</button>
+    <details id="advanced">
+      <summary>Advanced</summary>
+      <div class="row"><strong id="runname">No run selected</strong><span id="when" class="muted"></span></div>
+      <div id="site-actions"></div>
+      <form id="select" autocomplete="off">
+        <label for="run">Open external run folder</label>
+        <div class="row">
+          <input id="run" name="run" type="text" spellcheck="false" placeholder="Full path to one local run">
+          <button type="submit" class="folder-action">Open folder</button>
+        </div>
+      </form>
+    </details>
+  </section>
 </header>
+<div id="reading" role="status" hidden><span class="scan-spinner" aria-hidden="true"></span>Reading local files…</div>
+<template id="assessment-illustration">
+  <svg class="assessment-map" viewBox="0 0 390 260" fill="none" aria-hidden="true">
+    <defs>
+      <pattern id="map-dots" width="15" height="15" patternUnits="userSpaceOnUse">
+        <circle cx="2" cy="2" r="1" fill="currentColor" opacity=".27"/>
+      </pattern>
+      <linearGradient id="map-wash" x2="1" y2="1">
+        <stop stop-color="var(--accent)" stop-opacity=".12"/>
+        <stop offset="1" stop-color="var(--accent)" stop-opacity=".02"/>
+      </linearGradient>
+      <g id="map-source" stroke="currentColor" stroke-width="2">
+        <rect x="-27" y="-27" width="54" height="54" rx="13" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/>
+        <path d="M-12-8v16a12 5 0 0 0 24 0V-8M-12 0a12 5 0 0 0 24 0"/>
+        <ellipse cy="-8" rx="12" ry="5" fill="var(--soft)"/>
+      </g>
+    </defs>
+    <rect width="390" height="260" fill="url(#map-dots)"/>
+    <g stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M79 67C126 67 96 130 142 130M79 193C126 193 96 130 142 130H176" opacity=".8"/>
+      <circle cx="142" cy="130" r="5" fill="var(--bg)"/>
+      <use href="#map-source" x="52" y="67"/>
+      <use href="#map-source" x="52" y="193"/>
+      <g stroke-width="1.5">
+        <rect x="201" y="42" width="154" height="150" rx="12" fill="var(--soft)" stroke="var(--line)"/>
+        <rect x="188" y="55" width="154" height="150" rx="12" fill="var(--bg)" stroke="var(--line)"/>
+        <rect x="175" y="68" width="154" height="150" rx="12" fill="var(--bg)"/>
+        <rect x="175" y="68" width="154" height="150" rx="12" fill="url(#map-wash)" stroke="none"/>
+        <path d="M175 96H329M192 167H311" stroke="var(--line)"/>
+      </g>
+      <path d="M193 151L218 132 239 142 269 118 286 126 311 110" stroke-width="3"/>
+      <circle cx="311" cy="110" r="4.5" fill="#ffc76c" stroke="#62461a" stroke-width="1"/>
+      <path d="M193 82H230M193 182H245M193 195H228" opacity=".6" stroke-width="4"/>
+      <path d="M267 195V187M280 195V178M293 195V184M306 195V173" stroke-width="7"/>
+    </g>
+  </svg>
+</template>
+<template id="list-icon">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+    <path d="M3 5h1m3 0h10M3 10h1m3 0h10M3 15h1m3 0h10"/>
+  </svg>
+</template>
+<template id="matrix-icon">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+    <rect x="3" y="3" width="14" height="14" rx="2"/>
+    <path d="M3 8h14M3 12h14M8 3v14m4-14v14"/>
+  </svg>
+</template>
+<template id="project-icon">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2 5a2 2 0 0 1 2-2h4l2.5 2.5H16a2 2 0 0 1 2 2V15a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>
+  </svg>
+</template>
+<template id="group-icon">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+    <circle cx="7" cy="6" r="3"/>
+    <path d="M1.5 16.5a5.5 5.5 0 0 1 11 0M13 3a3 3 0 0 1 0 6m1 2.2a5.5 5.5 0 0 1 4.5 5.3"/>
+  </svg>
+</template>
+<template id="workbook-icon">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+    <path d="M5 1.75h6.75L17 7v9.25a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3.75a2 2 0 0 1 2-2Z" stroke-linejoin="round"/>
+    <path d="M11.5 2v3.5A1.5 1.5 0 0 0 13 7h3.5M6.5 14.5V12m3.5 2.5V9m3.5 5.5v-4"/>
+  </svg>
+</template>
+<template id="external-link-icon">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M8 4H4.5A1.5 1.5 0 0 0 3 5.5v10A1.5 1.5 0 0 0 4.5 17h10a1.5 1.5 0 0 0 1.5-1.5V12M11.5 3H17v5.5M17 3l-8 8"/>
+  </svg>
+</template>
+<template id="datasource-icon">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+    <ellipse cx="10" cy="4.5" rx="7" ry="2.6"/>
+    <path d="M3 4.5v11c0 3.5 14 3.5 14 0v-11M3 10c0 3.5 14 3.5 14 0"/>
+  </svg>
+</template>
 <main id="root" aria-live="polite"></main>
 <script type="module" src="/app.js"></script>
 </body>

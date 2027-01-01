@@ -5,7 +5,7 @@
     {
       "id": "t2p-run-overview",
       "displayName": "Migration workspace",
-      "description": "Explore a selected local Tableau assessment or inspect migration stages, blockers and recorded reviews without starting work.",
+      "description": "Open Migration Atlas for guided Tableau assessment setup, saved assessments and recorded migration progress. Opening never starts a scan.",
       "inputSchema": {
         "type": "object",
         "properties": {

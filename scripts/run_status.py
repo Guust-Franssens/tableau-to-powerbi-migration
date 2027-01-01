@@ -943,9 +943,18 @@ def _rerun(manifest: dict[str, Any]) -> dict[str, Any]:
     def text(value: Any) -> str | None:
         return value if isinstance(value, str) and value else None
 
+    batch = selection.get("workbook_ids", [])
+    if scope.get("kind") == "workbook_batch" or "workbook_ids" in selection:
+        if (
+            scope.get("kind") != "workbook_batch"
+            or set(selection) != {"workbook_ids"}
+            or not start_migration.valid_workbook_ids(batch)
+        ):
+            return {"command": None, "authoritative": False, "reason": "invalid_workbook_batch"}
     args = argparse.Namespace(
         project=text(selection.get("project")),
         workbook=text(selection.get("workbook")),
+        workbook_id=batch,
         storage_decision=text(front.get("storage_decision")) if recorded else None,
         session_id=text(attribution.get("session_id")),
     )
@@ -1011,7 +1020,12 @@ def _next_action(  # pylint: disable=too-many-arguments
         headline = "Inspect unassessable evidence in place; preserve retained work before deciding what to do."
         details = [asdict(finding) for finding in findings if finding.unassessable]
         kind, owner, gate = "human", "run_status.py", "evidence_unassessable"
-    elif failures and rerun is not None and any(failure.get("phase") == "path_ceiling" for failure in failures):
+    elif (
+        failures
+        and rerun
+        and rerun.get("command")
+        and any(failure.get("phase") == "path_ceiling" for failure in failures)
+    ):
         headline = "Rerun the front door under the short runs parent in a new run; the old run is retained."
         details = failures
         kind, command, owner, gate = "command", rerun["command"], "run_estate.py", "path_ceiling"
@@ -1230,9 +1244,20 @@ def _assessment_scope(manifest: dict[str, Any], scope: dict[str, Any]) -> str | 
     mode = manifest.get("assessment_scope")
     kind = scope.get("kind")
     selection = scope.get("selection", {})
-    if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook"):
+    if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook", "workbook_batch"):
         return "unknown"
-    scoped = kind in ("project", "workbook") or any(selection.get(k) is not None for k in ("project", "workbook"))
+    if kind == "workbook_batch" or "workbook_ids" in selection:
+        import start_migration  # pylint: disable=import-outside-toplevel
+
+        if (
+            kind != "workbook_batch"
+            or set(selection) != {"workbook_ids"}
+            or not start_migration.valid_workbook_ids(selection["workbook_ids"])
+        ):
+            return "unknown"
+    scoped = kind in ("project", "workbook", "workbook_batch") or any(
+        selection.get(k) is not None for k in ("project", "workbook")
+    )
     if scoped and (kind == "site" or manifest.get("intent") == "assessment" or mode == "site"):
         return "unknown"
     if "assessment_scope" not in manifest:
