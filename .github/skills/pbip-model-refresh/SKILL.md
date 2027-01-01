@@ -28,8 +28,9 @@ Install `pythonnet`; otherwise install or repair Desktop, then rerun.
 - `scripts/open_desktop.py`: open a `.pbip` in the installed Desktop and print its PID; with `--refresh`,
   also refresh, Save and close it ([one step](#one-step-open-refresh-save-close-863)); `--observe` and
   `--collect` are `t2p desktop observe` / `t2p desktop collect`, each taking a PID, a `.pbip` or its folder.
-  With `--screenshot DIR` (`t2p screenshot <pbip> --out DIR`) it opens its own Desktop (refused when any
-  Desktop has or may have that `.pbip` open), waits 20 s, captures every page with
+  `--screenshot DIR` (`t2p screenshot <pbip> --out DIR`) requires a new or empty private folder per
+  capture. It refuses a nonempty DIR before launch, or a `.pbip` any Desktop has or may have open.
+  Otherwise it opens its own Desktop, waits 20 s, captures every page with
   `powerbi-report-author preview` into DIR (PNGs and `preview.json`) and closes that PID without saving:
   exit 0 every page captured (not proof each page painted correctly, so look at each PNG), 1 capture
   failed or partial, 2 refused, not ready, not finished or not closed, 3 a dialog left open.

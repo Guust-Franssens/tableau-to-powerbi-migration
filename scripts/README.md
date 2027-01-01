@@ -1553,9 +1553,14 @@ with the child's output on stderr. No run is allocated and no path gate applies.
 [refresh skill](../.github/skills/pbip-model-refresh/SKILL.md#one-step-open-refresh-save-close-863) owns
 the procedure.
 
-`screenshot` (Refs #969) renders ONE `.pbip`, or a folder holding exactly one, in one step. It runs
-`open_desktop.py --screenshot`: open the model in a NEW Desktop (refused when any running Desktop has or
-may have it open, or the listing fails), wait 20 seconds after bridge readiness (readiness is not paint:
+`screenshot` (Refs #969) renders ONE `.pbip`, or a folder holding exactly one, in one step. `--out`
+must name a new or empty private folder. A nonempty folder is refused before launch (exit 2); never
+clear prior evidence to retry. For validation, reuse the workflow's temporary folder but give each
+capture or retry its own empty subfolder. Finish review and any comparison before cleaning up only
+the verified temporary folder, never retained output.
+
+It runs `open_desktop.py --screenshot`: open the model in a NEW Desktop (refused when any running
+Desktop has or may have it open, or the listing fails), wait 20 seconds after bridge readiness (readiness is not paint:
 without the wait a live run captured the first page blank), recheck that the same process is the only
 Desktop holding the file, run
 `powerbi-report-author preview <pbip> --host desktop --screenshot <out> --all-pages` against it, write
