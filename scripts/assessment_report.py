@@ -6,6 +6,7 @@ usage:   python -B scripts/assessment_report.py --run <assessment-run>
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -326,33 +327,33 @@ def _validate_inventory(db: dict[str, Any], assessment: dict[str, Any]) -> None:
             raise EvidenceError("assessment_unrecognized")
 
 
-def _dependency_identities(rows: Any) -> tuple[set[tuple[str, str]], int]:
+def _dependency_identities(rows: Any) -> tuple[set[tuple[str, str]], Counter[tuple[str | None, str | None]]]:
     if not isinstance(rows, list):
         raise EvidenceError("assessment_unrecognized")
     edges = set()
-    unresolved = 0
+    unresolved = Counter()
     for row in rows:
         if not isinstance(row, dict) or any(
             not isinstance(row.get(key), (str, type(None))) for key in ("workbook_luid", "datasource_luid", "source")
         ):
             raise EvidenceError("assessment_unrecognized")
-        workbook, source = row.get("workbook_luid"), row.get("datasource_luid")
-        if workbook and source:
-            edges.add((workbook, source))
+        workbook, datasource, source = row.get("workbook_luid"), row.get("datasource_luid"), row.get("source")
+        # Older assessments used "survey"; embedded and unresolved rows never certify a published LUID.
+        if datasource and source not in ("sqlproxy/resolved", "survey"):
+            raise EvidenceError("assessment_unrecognized")
+        if workbook and datasource:
+            edges.add((workbook, datasource))
         else:
-            unresolved += 1
+            unresolved[workbook, source] += 1
     return edges, unresolved
 
 
-def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], survey_books: list[dict]) -> None:
-    """Compare LUID pairs, never display names or the candidates of unresolved references."""
-    edges, unresolved = _dependency_identities(db["dependencies"])
-    if "dependencies" in assessment and (edges, unresolved) != _dependency_identities(assessment["dependencies"]):
-        raise EvidenceError("assessment_unrecognized")
+def _survey_dependencies(survey: dict) -> tuple[set[str], set[tuple[str, str]], Counter[tuple[str, str]]]:
     # Historical surveys may omit per-workbook dependencies. An explicit [] is evidence.
     recorded = set()
     expected = set()
-    for book in survey_books:
+    unresolved = Counter()
+    for book in survey["workbooks"]:
         if "published_dependencies" not in book:
             continue
         recorded.add(book["luid"])
@@ -362,9 +363,33 @@ def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], surv
         for dep in dependencies:
             if not isinstance(dep, dict) or not isinstance(dep.get("luid"), (str, type(None))):
                 raise EvidenceError("survey_unrecognized")
-            if dep.get("luid") and dep.get("status", "resolved") == "resolved":
+            if dep.get("luid"):
+                if dep.get("status", "resolved") != "resolved":
+                    raise EvidenceError("survey_unrecognized")
                 expected.add((book["luid"], dep["luid"]))
+            else:
+                unresolved[book["luid"], f"sqlproxy/{dep.get('status', 'unknown')}"] += 1
+    if len(recorded) == len(survey["workbooks"]):
+        for record in (survey, survey.get("summary")):
+            if isinstance(record, dict) and "unresolved_dependencies" in record:
+                count = record["unresolved_dependencies"]
+                count = len(count) if isinstance(count, list) else count
+                if not isinstance(count, int) or isinstance(count, bool) or count != unresolved.total():
+                    raise EvidenceError("survey_unrecognized")
+    return recorded, expected, unresolved
+
+
+def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], survey: dict) -> int:
+    """Compare edges by LUID and unresolved occurrences by workbook and source, never display name."""
+    edges, unresolved = _dependency_identities(db["dependencies"])
+    if "dependencies" in assessment and (edges, unresolved) != _dependency_identities(assessment["dependencies"]):
+        raise EvidenceError("assessment_unrecognized")
+    recorded, expected, pending = _survey_dependencies(survey)
     if expected != {edge for edge in edges if edge[0] in recorded}:
+        raise EvidenceError("assessment_unrecognized")
+    published = Counter({key: n for key, n in unresolved.items() if key[0] in recorded and key[1] != "embedded"})
+    # Legacy stores may have only resolved survey edges and embedded rows, not the unresolved references.
+    if published != pending and ("dependencies" in assessment or published):
         raise EvidenceError("assessment_unrecognized")
     if not assessment["degraded_primary"]:
         confirmed = edges if "dependencies" in assessment else expected
@@ -372,6 +397,7 @@ def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], surv
         sources = {row["luid"] for row in db["datasources"]}
         if any(workbook not in workbooks or source not in sources for workbook, source in confirmed):
             raise EvidenceError("assessment_unrecognized")
+    return (pending - published).total()
 
 
 def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many-boolean-expressions
@@ -449,7 +475,7 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         raise EvidenceError("assessment_unrecognized")
     db = _db_read(root / INPUTS[2])
     _validate_inventory(db, assessment)
-    _reconcile_dependencies(db, assessment, survey_workbooks)
+    survey_only_unresolved = _reconcile_dependencies(db, assessment, survey_data)
     degraded = bool(assessment["degraded_primary"])
     run = db["run"]
     assessment_by_luid = {row["luid"]: row for row in workbooks}
@@ -488,6 +514,7 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         "survey": survey,
         "survey_data": survey_data,
         "survey_luids": survey_luids,
+        "survey_only_unresolved": survey_only_unresolved,
         "assessment": assessment,
         "database": db,
         "collector": collector,
@@ -792,7 +819,7 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
     books = _planning_books(db)  # Ordered by rank and LUID in the reader.
     ids = {book["luid"] for book in books}
     consumers: dict[str, set[str]] = {row["luid"]: set() for row in db["datasources"] if row["luid"]}
-    unresolved = 0
+    unresolved = evidence["survey_only_unresolved"]
     for row in db["dependencies"]:
         workbook, source = row["workbook_luid"], row["datasource_luid"]
         if workbook in ids and source in consumers:

@@ -52,6 +52,19 @@ function counts(items, label) {
     return totals;
 }
 
+export function unitNames(units) {
+    const name = row => row.name ?? row.unit ?? row.id;
+    const names = counts(units, name);
+    return row => {
+        const key = row.id ?? row.unit;
+        return names.get(name(row)) > 1 && key ? `${name(row)} · ${key}` : name(row);
+    };
+}
+
+export function unscopedPackageLabel(pkg) {
+    return `${pkg.relative_path} · ${pkg.kind ?? "unknown kind"} · ${pkg.unit ?? "unknown unit"} · Integrity: ${pkg.integrity_status ?? "unknown"}`;
+}
+
 export function projectLabels(plan) {
     const projects = new Map();
     for (const book of plan.workbooks) {

@@ -15,6 +15,8 @@ Open a local assessment to explore a Tableau site, or a migration to see blocker
 2. Or ask it to open the workspace with no run, then use **Change run** in the header.
 3. **Assessment:** select **Usage**, **Complexity**, **Lineage**, **Activity** or **Access** above the inventory. **Migration:** filter by stage or kind and select a unit. **Refresh** re-reads the run.
 
+In a migration, **Observed** is the time of the read, not the last unit update. Same-name units show their recorded IDs when available. **Evidence & sources** lists recorded locations relative to the run. Packages without a unit association appear separately, even when there are no recorded units. They do not count toward scope.
+
 **Browse projects** follows the recorded site hierarchy. Open a subproject or search its path. Counts describe direct contents, not all descendants. Choosing an asset or a direct-workbook filter replaces earlier list filters. Missing or cyclic paths stay separate under **Project not established**.
 
 The workbook list leads with **Project**: the top-level project above the direct parent, shown once if they are the same project. Expand a workbook for the full path.

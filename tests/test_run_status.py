@@ -685,6 +685,8 @@ def test_workspace_catalogue_evidence_cannot_supply_planning_even_with_scores(tm
         "UPDATE project SET name=x'ff'",
         "UPDATE assessment_run SET assessed_at=x'ff'",
         "UPDATE dependency SET datasource_luid='ds-2' WHERE datasource_luid='ds-1'",
+        "UPDATE dependency SET source='sqlproxy/ambiguous' WHERE datasource_luid='ds-1'",
+        "UPDATE dependency SET source='embedded' WHERE datasource_luid='ds-1'",
         "UPDATE datasource SET luid='ds-3' WHERE luid='ds-1'",
         "DELETE FROM dependency WHERE datasource_luid=''",
     ],
@@ -725,8 +727,12 @@ def test_workspace_keeps_same_name_lineage_candidates_out_of_confirmed_edges(tmp
         {"luid": "ds-3", "project": "A"},
         {"luid": "ds-3", "project": "A"},
     ]
+    survey["unresolved_dependencies"] = [{"workbook": "Book", **reference}]
+    survey["summary"]["unresolved_dependencies"] = 1
     _write_json(path, survey)
-    plan = rs.build_status(run, workspace=True)[0]["planning"]
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and result["assessment"]["assessment_reason"] == "lineage_incomplete"
+    plan = result["planning"]
     assert plan["ambiguous_references"] == [
         {
             "workbook": "workbook-1",
@@ -736,6 +742,42 @@ def test_workspace_keeps_same_name_lineage_candidates_out_of_confirmed_edges(tmp
     ]
     assert plan["unresolved"] == 1
     assert [source["consumers"] for source in plan["datasources"]] == [["workbook-1"], []]
+
+
+@pytest.mark.parametrize("mutation", ["extra", "missing", "status", "summary", "declared"])
+def test_workspace_reconciles_survey_ambiguity_with_recorded_rows(tmp_path: Path, mutation: str) -> None:
+    run = _planning_run(tmp_path)
+    path = run / "assessment" / "estate_survey.json"
+    survey = json.loads(path.read_bytes())
+    deps = survey["workbooks"][0]["published_dependencies"]
+    if mutation == "extra":
+        deps.append(deps[1])
+    elif mutation == "missing":
+        deps.pop()
+    elif mutation == "status":
+        deps[1]["status"] = "not_found"
+    elif mutation == "summary":
+        survey["summary"]["unresolved_dependencies"] = 0
+    else:
+        survey["unresolved_dependencies"] = []
+    _write_json(path, survey)
+    result, code = rs.build_status(run, workspace=True)
+    assert code == 1 and "planning" not in result
+
+
+def test_workspace_keeps_legacy_survey_edges_and_counts_unstored_ambiguity(tmp_path: Path) -> None:
+    run = _planning_run(tmp_path)
+    root = run / "assessment"
+    path = root / "assessment.json"
+    assessment = json.loads(path.read_bytes())
+    del assessment["dependencies"]
+    _write_json(path, assessment)
+    with sqlite3.connect(root / "estate.db") as connection:
+        connection.execute("UPDATE dependency SET source='survey' WHERE datasource_luid='ds-1'")
+        connection.execute("UPDATE dependency SET source='embedded' WHERE datasource_luid=''")
+    plan = rs.build_status(run, workspace=True)[0]["planning"]
+    assert [source["consumers"] for source in plan["datasources"]] == [["workbook-1"], []]
+    assert plan["embedded"] == 1 and plan["unresolved"] == 2
 
 
 @pytest.mark.parametrize("failed,views", [(False, 0), (True, 0), (True, 1)])

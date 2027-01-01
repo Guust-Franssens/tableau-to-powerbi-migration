@@ -1,5 +1,5 @@
 // Visual-first run overview. All run-derived text goes through textContent; nothing is stored in the browser.
-import { bindingHeadline, displayNames, lineageOnly, needsPanelRead, projectLabels, reconcileFilters, recordedCost, selectBooks, unitEvidence, usageCuts } from "./workspace.mjs";
+import { bindingHeadline, displayNames, lineageOnly, needsPanelRead, projectLabels, reconcileFilters, recordedCost, selectBooks, unitEvidence, unitNames, unscopedPackageLabel, usageCuts } from "./workspace.mjs";
 import { analysisPanel } from "./analysis.mjs";
 import { inventoryProjects, projectBrowser, projectIndex } from "./estate.mjs";
 
@@ -331,14 +331,20 @@ function costPanel(runPath) {
         h("p", { class: "muted" }, "Snapshot, not live billing. Partial attribution omits descendants. Call span is not total migration time."));
 }
 
-function problemsPanel(env, p) {
+function findingItem(f) {
+    return h("li", {}, `⚠ ${label(f.code)}: ${show(f.reason)}`,
+        f.unit ? h("span", { class: "muted" }, ` (recorded unit: ${f.unit})`) : null,
+        f.source ? h("div", {}, h("code", {}, f.source)) : null);
+}
+
+function problemsPanel(p) {
     if (!showProblems) return null;
     return h("div", { class: "panel" }, h("ul", { class: "plain" },
         p.failed.map((f) => h("li", {}, `⚠ Failed phase: ${label(f.phase)}`)),
-        p.findings.map((f) => h("li", {}, `⚠ ${label(f.code)}: ${show(f.reason)}`, f.unit ? h("span", { class: "muted" }, ` (name “${f.unit}”, may match several kinds)`) : null))));
+        p.findings.map(findingItem)));
 }
 
-function detail(env, u) {
+function detail(env, u, unitName) {
     const pkg = u.package;
     const {findings: related, action} = unitEvidence(env, u);
     const facts = [["Kind", label(u.kind)], ["Scope", label(u.scope)], ["Recorded stage", label(u.stage)], ["Last unit update", "Not provided"], ["Working copy", show(u.generated_working_copy)], ["Handover", show(u.handover)], ["Package", pkg ? "associated (inventory only)" : "none recorded"]];
@@ -346,9 +352,9 @@ function detail(env, u) {
         ["Model / report readiness", "Not established by packaging"], ["Current certification", show(u.current_certification)]);
     return h("aside", { class: "drawer", "aria-label": "Unit details" },
         h("button", { type: "button", class: "back", onclick: () => { selected = null; render(); } }, "← Back to units"),
-        h("h2", {}, show(u.name ?? u.unit)),
+        h("h2", {}, show(unitName(u))),
         action?.headline ? h("div", { class: "next" }, h("span", { class: "tag" }, "Next"), bindingHeadline(action)) : null,
-        related.length ? h("ul", { class: "plain warnlist" }, related.map((f) => h("li", {}, `⚠ ${label(f.code)}: ${show(f.reason)}`))) : null,
+        related.length ? h("ul", { class: "plain warnlist" }, related.map(findingItem)) : null,
         h("dl", {}, facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
         reviewPanel(env.reviews?.[pkg?.relative_path]),
         h("details", {}, h("summary", {}, "Evidence & sources"),
@@ -358,7 +364,8 @@ function detail(env, u) {
                 (u.handover_sources ?? []).map(path => h("li", {}, h("code", {}, path))))));
 }
 
-function unitList(env, units, byKind) {
+function unitList(env, unitName, byKind) {
+    const units = env.units;
     const kinds = Object.keys(byKind).sort();
     const rows = units.filter((u) => (!filters.stage || (u.stage ?? "unknown") === filters.stage) && (!filters.kind || (u.kind ?? "unknown") === filters.kind));
     const kindBtn = (k) => h("button", { type: "button", class: "chip btn", "aria-pressed": String(filters.kind === k), onclick: () => { filters.kind = filters.kind === k ? "" : k; selected = null; render(); } }, `${label(k)} (${byKind[k]})`);
@@ -382,7 +389,7 @@ function unitList(env, units, byKind) {
             ? `${shown.length} of ${units.length} observed units · inventory total unknown`
             : `${shown.length} of ${units.length} units`;
         list.replaceChildren(...shown.map((u) => h("li", {}, h("button", { type: "button", class: "unit", "aria-pressed": String(selected === u), onclick: () => { selected = u; render(); } },
-            h("span", { class: "name" }, show(u.name ?? u.unit)), chip(label(u.kind)), chip(label(u.stage), `st-${STAGES.indexOf(u.stage)}`),
+            h("span", { class: "name" }, show(unitName(u))), chip(label(u.kind)), chip(label(u.stage), `st-${STAGES.indexOf(u.stage)}`),
             env.reviews?.[u.package?.relative_path] ? chip(`Review: ${label(env.reviews[u.package.relative_path].state)}`) : null))));
         if (!shown.length) list.append(h("li", { class: "muted" }, "No units match these filters."));
     };
@@ -419,7 +426,7 @@ function render() {
         out.push(h("button", { type: "button", class: "chip btn problems has", "aria-expanded": String(showProblems),
             onclick: () => { showProblems = !showProblems; render(); } },
             `⚠ ${p.count} recorded problem${p.count > 1 ? "s" : ""} · ${showProblems ? "Hide" : "Inspect"}`),
-            problemsPanel(env, p));
+            problemsPanel(p));
     }
     if (snap.mode === "assessment") {
         out.push(assessmentView(env));
@@ -428,12 +435,18 @@ function render() {
     } else if (!snap.counts.total) {
         out.push(env.inventory_scope === "unestablished"
             ? banner("warn", "No units observed.", "Inventory scope could not be established (unknown, not empty).")
-            : banner("", "Inventory is empty.", "No units recorded (this is not the same as unknown)."));
+            : banner("", "No units recorded."));
     } else {
         out.push(stageBar(snap.counts.byStage), h("div", {class: "muted"}, "Recorded artifacts only. Packaged does not mean validated or signed off."));
     }
+    if (snap.mode === "migration" && env.unscoped_packages?.length) {
+        out.push(h("details", {class: "context", open: !snap.counts.total},
+            h("summary", {}, `Retained packages without a unit association (${env.unscoped_packages.length})`),
+            h("ul", {class: "plain"}, env.unscoped_packages.map(pkg => h("li", {}, unscopedPackageLabel(pkg))))));
+    }
     if (snap.mode === "migration" && snap.counts.total) {
-        const body = h("div", { class: `split ${selected ? "has-detail" : ""}` }, unitList(env, env.units, snap.counts.byKind), selected ? detail(env, selected) : null);
+        const unitName = unitNames(env.units);
+        const body = h("div", { class: `split ${selected ? "has-detail" : ""}` }, unitList(env, unitName, snap.counts.byKind), selected ? detail(env, selected, unitName) : null);
         out.push(body, costPanel(view.run));
     }
     root.replaceChildren(...out.filter(Boolean), statusStrip(snap));

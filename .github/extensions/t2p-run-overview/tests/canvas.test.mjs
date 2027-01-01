@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPanel } from "../server.mjs";
 import { readRun, summarize } from "../status.mjs";
-import { bindingHeadline, displayNames, lineageOnly, needsPanelRead, projectLabels, reconcileFilters, recordedCost, scatterLayout, selectBooks, unitEvidence, usageCuts } from "../workspace.mjs";
+import { bindingHeadline, displayNames, lineageOnly, needsPanelRead, projectLabels, reconcileFilters, recordedCost, scatterLayout, selectBooks, unitEvidence, unitNames, unscopedPackageLabel, usageCuts } from "../workspace.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "t2p-canvas-")));
@@ -74,6 +74,46 @@ test("real CLI round trip on a synthetic run", async () => {
     assert.equal(snap.counts.total, 3);
     assert.ok(snap.state === "ok" || snap.state === "partial");
     assert.equal(snap.envelope.current_certification, "NOT_CHECKED");
+});
+
+async function migrationFixture(setup) {
+    const root = mkdtempSync(path.join(tmp, "migration-"));
+    const run = execFileSync(python, ["-B", "-c", `
+import sys
+from pathlib import Path
+from make_synthetic_run import helpers as f
+run = f._run(Path(sys.argv[1]))
+${setup}
+print(run)
+`, root], {cwd: here, encoding: "utf8"}).trim();
+    return summarize(await readRun(run));
+}
+
+test("same-name retained packages keep their own paths and integrity without becoming units", async () => {
+    const {counts, envelope} = await migrationFixture(`
+f._report(run, ())
+f._package(run / "packages" / "Book")
+f._package(run / "packages" / "batch" / "Book")
+(run / "packages" / "batch" / "Book" / "README.md").unlink()`);
+    assert.equal(counts.total, 0);
+    assert.equal(envelope.inventory_scope, "established");
+    assert.deepEqual(envelope.unscoped_packages.map(unscopedPackageLabel).sort(), [
+        "packages/Book · workbook · Book · Integrity: clean",
+        "packages/batch/Book · workbook · Book · Integrity: findings",
+    ]);
+    assert.deepEqual(envelope.findings.filter(f => f.code === "UNSCOPED_PACKAGE").map(f => f.source).sort(),
+        ["packages/Book", "packages/batch/Book"]);
+});
+
+test("namesake units keep engine and allocated identities even when filtered to one row", async () => {
+    const {envelope: {units}} = await migrationFixture(`
+f._report(run, ("sales_east", "u0001", "Other"))
+f._bridge(run, [f._occurrence("Sales", 0), f._occurrence("Sales", 1), f._occurrence("Sales", None)])
+f.unit_ids.allocate_unit_ids(run, [f.unit_ids.UnitRequest(key="assets/sales.twbx", kind="workbook", name="Sales")])`);
+    const name = unitNames(units);
+    assert.deepEqual(units.filter(u => u.stage === "reported").map(name), ["Other", "Sales · sales_east", "Sales · u0001"]);
+    assert.deepEqual(units.filter(u => u.id).map(name), ["Sales · u0001"]);
+    assert.deepEqual(units.filter(u => !u.unit).map(name), ["Sales"]);
 });
 
 test("assessment without HTML: reconciled planning data stays local and separate from migration counts", async () => {
