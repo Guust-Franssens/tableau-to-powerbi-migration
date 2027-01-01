@@ -196,21 +196,32 @@ def _convert_sources(assets: Path) -> tuple[Path, list[dict]]:
 
 
 @requires_engine
-def test_standalone_database_partitions(tmp_path: Path) -> None:
+@pytest.mark.parametrize("relation", ["custom_sql", "table"])
+def test_standalone_database_partitions(tmp_path: Path, relation: str) -> None:
     """Run the native emitter, not the coordinator's synthetic report double."""
     assets = tmp_path / "assets"
     assets.mkdir()
     fixtures = REPO / "tests" / "fixtures"
     snow = (fixtures / "Meridian_Custom_SQL_Snowflake.tds").read_text(encoding="utf-8-sig")
-    classes = {"sqlserver", "mysql", "postgres", "redshift", "trino", "presto", "starburst", "snowflake"}
-    for kind in classes:
-        text = snow.replace('class="snowflake"', f'class="{kind}" port="443" catalog="sales"')
+    classes = {"sqlserver", "mysql", "postgres", "redshift", "trino", "presto", "starburst", "snowflake", "databricks"}
+    for kind in sorted(classes):
+        role = ' role="analyst"' if kind == "starburst" else ""
+        text = snow.replace('class="snowflake"', f'class="{kind}" port="443" catalog="sales"{role}')
+        if kind == "databricks":
+            text = (fixtures / "Meridian_Custom_SQL_Databricks.tds").read_text(encoding="utf-8-sig")
+        if relation == "table":
+            text = re.sub(r' type="text">.*?</relation>', ' type="table" table="[SALES].[Orders]"/>', text, count=1)
         (assets / f"{kind}.tds").write_text(text, encoding="utf-8")
-    (assets / "databricks.tds").write_bytes((fixtures / "Meridian_Custom_SQL_Databricks.tds").read_bytes())
     out, rows = _convert_sources(assets)
-    assert {row["connector"] for row in rows} == classes | {"databricks"}
+    assert {row["connector"] for row in rows} == classes
     for row in rows:
         model = next((out / row["pbip_folder"]).parent.glob("*.SemanticModel"))
+        text = "\n".join(
+            path.read_text(encoding="utf-8-sig") for path in (model / "definition" / "tables").glob("*.tmdl")
+        )
+        assert ("Value.NativeQuery(" in text) == (relation == "custom_sql")
+        if row["connector"] == "starburst":
+            assert 'Role=#"Role"' in text
         assert check_connection_fidelity.standalone_source_issue(model, row) is None, row["connector"]
         assert check_connection_fidelity.standalone_source_issue(model, dict(row, m_connector="Sql.NotReal"))
 

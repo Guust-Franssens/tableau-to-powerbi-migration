@@ -19,6 +19,22 @@ OTHER = "abcdefab-1234-4321-aaaa-222222222222"
 SITE_ID = "test-site"
 VERSION = {"id": LUID, "name": "Orders", "contentUrl": "Orders", "updatedAt": "2026-01-02T10:00:00Z"}
 XML = (Path(__file__).parent / "fixtures" / "Meridian_Custom_SQL_Snowflake.tds").read_bytes()
+SQL_ROOT = 'let Source = Sql.Database(#"Server", #"Database"), '
+SQL_TABLE = SQL_ROOT + 'Data = Source{[Schema="dbo", Item="Orders"]}[Data] in Data'
+SQL_QUERY = SQL_ROOT + 'Result = Value.NativeQuery(Source, "select 1", null, [EnableFolding=true]) in Result'
+SNOW_ROOT = 'let Source = Snowflake.Databases(#"Server", #"Warehouse"), '
+SNOW_TABLE = (
+    SNOW_ROOT + 'Db = Source{[Name="Sales", Kind="Database"]}[Data], '
+    'Schema = Db{[Name="dbo", Kind="Schema"]}[Data], '
+    'Data = Schema{[Name="Orders", Kind="Table"]}[Data] in Data'
+)
+SNOW_QUERY = (
+    SNOW_ROOT + 'Catalog = Source{[Name="Sales", Kind="Database"]}[Data], '
+    'Result = Value.NativeQuery(Catalog, "select 1", null, [EnableFolding=true]) in Result'
+)
+STARBURST_QUERY = SNOW_QUERY.replace(
+    SNOW_ROOT, 'let Source = StarburstPresto.Contents(#"Server", #"Port", [Role=#"Role", Catalog="Sales"]), '
+).replace("[Data]", "[NativeData]")
 
 
 def _write(path: Path, value: dict | list) -> None:
@@ -77,7 +93,13 @@ def _emit(_engine: Path, assets: Path, bundle: Path, _dax: Path | None) -> tuple
     }
     manifest = {"source_kind": "LocalFilesSource", "assets": [asset]}
     row = {"name": "Orders", "source_id": str(path), "status": "migrated", "pbip_folder": "pbip/Orders/Orders.pbip"}
-    row.update(tables=["Orders"], connector="sqlserver", m_connector="Sql.Database")
+    row.update(
+        tables=["Orders"],
+        connector="sqlserver",
+        m_connector="Sql.Database",
+        storage_mode="DirectQuery",
+        storage_decision={"mode": "DirectQuery", "connector": "Sql.Database"},
+    )
     _write(bundle / "input_manifest.json", manifest)
     _write(bundle / "report.json", {"workbooks": [], "datasources": [row], "input_manifest": manifest})
     project = bundle / "pbip" / "Orders"
@@ -92,8 +114,7 @@ def _emit(_engine: Path, assets: Path, bundle: Path, _dax: Path | None) -> tuple
     tables.mkdir(parents=True)
     (tables.parent / "model.tmdl").write_text("model Model\nref table Orders\n", encoding="utf-8")
     (tables / "Orders.tmdl").write_text(
-        'table Orders\n\tpartition Orders = m\n\t\tsource = let Source = Sql.Database("example.invalid", "Orders"), '
-        'Result = Value.NativeQuery(Source, "select 1") in Result\n',
+        f"table Orders\n\tpartition Orders = m\n\t\tmode: directQuery\n\t\tsource = {SQL_QUERY}\n",
         encoding="utf-8",
     )
     return 0, ""
@@ -412,7 +433,8 @@ def test_native_project_and_companion_evidence(run: work_dirs.RunPaths, fault: s
     [
         ("#table(type table [], {})", False),
         ('#table({"Id"}, {})', False),
-        ('let S = Sql.Database("host","db"), T = S{[Item="Orders"]}[Data] in T', True),
+        (SQL_TABLE, True),
+        ('let S = Sql.Database("host","db"), T = S{[Item="Orders"]}[Data] in T', False),
         ('let S = Sql.NoSuchFunction("host"), T = S{[Item="Orders"]}[Data] in T', False),
         ('let S = Sql.Database("host","db"), T = #table({"Id"}, {}) in T', False),
         ('#table({"Label"}, {{"StarburstPresto.Contents("}})', False),
@@ -428,6 +450,10 @@ def test_provider_source_evidence(
 
     def emit(engine: Path, assets: Path, bundle: Path, dax: Path | None) -> tuple[int, str]:
         result = _emit(engine, assets, bundle, dax)
+        report = json.loads((bundle / "report.json").read_bytes())
+        row = report["datasources"][0]
+        row["storage_mode"] = row["storage_decision"]["mode"] = mode[0].upper() + mode[1:]
+        _write(bundle / "report.json", report)
         model = bundle / "pbip" / "Orders" / "Orders.SemanticModel"
         (model / "orders.csv").write_text("Id\n1\n", encoding="utf-8")
         (model / "definition" / "tables" / "Orders.tmdl").write_text(
@@ -436,7 +462,84 @@ def test_provider_source_evidence(
         return result
 
     monkeypatch.setattr(estate, "run_engine", emit)
-    assert estate.main(_args(run)) == (estate.EXIT_OK if accepted else estate.EXIT_VALIDATION_UNAVAILABLE)
+    assert estate.main(_args(run)) == (
+        estate.EXIT_OK if accepted and mode != "dual" else estate.EXIT_VALIDATION_UNAVAILABLE
+    )
+
+
+@pytest.fixture(name="database")
+def _database(run: work_dirs.RunPaths) -> tuple[Path, dict]:
+    _land(run)
+    _emit(run.root, run.assets, run.bundle, None)
+    row = json.loads((run.bundle / "report.json").read_bytes())["datasources"][0]
+    return run.bundle / "pbip" / "Orders" / "Orders.SemanticModel", row
+
+
+@pytest.mark.parametrize(
+    "source, before, after",
+    [
+        (SQL_TABLE, '#"Server"', '"server"'),
+        (SQL_TABLE, '#"Database"', '#"Warehouse"'),
+        (SQL_TABLE, '#"Database"', '#"Database", [Query="select 1"]'),
+        (SQL_TABLE, 'Schema="dbo", Item="Orders"', 'Item="Orders", Schema="dbo"'),
+        (SQL_TABLE, "[Data]", "[Name]"),
+        (SQL_TABLE, "Source", "Other"),
+        (SQL_TABLE, "in Data", "in Source"),
+        (SQL_QUERY, "null, ", ""),
+        (SQL_QUERY, "true", "false"),
+        (SQL_QUERY, '"select 1"', '#"Sql"'),
+        (SQL_QUERY, "in Result", ', Data = Result{[Item="Orders"]}[Data] in Data'),
+        (SNOW_TABLE, '#"Warehouse"', '#"Database"'),
+        (SNOW_TABLE, 'Kind="Schema"', 'Kind="Table"'),
+        (SNOW_TABLE, "Schema = Db", "Schema = Source"),
+        (SNOW_TABLE, SNOW_TABLE, SNOW_ROOT + 'Db = Source{[Name="Sales", Kind="Database"]}[Data] in Db'),
+        (SNOW_QUERY, "NativeQuery(Catalog", "NativeQuery(Source"),
+        (SNOW_QUERY, "[Data]", "[NativeData]"),
+        (SNOW_QUERY, 'Kind="Database"', 'Kind="Schema"'),
+        (
+            SNOW_QUERY,
+            SNOW_QUERY,
+            SNOW_ROOT + 'Result = Value.NativeQuery(Source, "select 1", null, [EnableFolding=true]), '
+            'Data = Result{[Name="Sales", Kind="Database"]}[Data] in Data',
+        ),
+        (STARBURST_QUERY, 'Catalog="Sales"', 'Catalog="Other"'),
+        (STARBURST_QUERY, '#"Role"', '"reader"'),
+        (STARBURST_QUERY, "[NativeData]", "[Data]"),
+    ],
+)
+def test_provider_rejects_non_native_database_chains(
+    database: tuple[Path, dict], source: str, before: str, after: str
+) -> None:
+    """A known connector and a reachable navigation do not establish a native source."""
+    model, row = database
+    if source in (SNOW_TABLE, SNOW_QUERY):
+        row.update(connector="snowflake", m_connector="Snowflake.Databases")
+    elif source == STARBURST_QUERY:
+        row.update(connector="starburst", m_connector="StarburstPresto.Contents")
+    row["storage_decision"]["connector"] = row["m_connector"]
+    path = model / "definition" / "tables" / "Orders.tmdl"
+    partition = f"table Orders\n\tpartition Orders = m\n\t\tmode: directQuery\n\t\tsource = {source}\n"
+    path.write_text(partition, encoding="utf-8")
+    assert estate.standalone_source_issue(model, row) is None
+    path.write_text(partition.replace(before, after), encoding="utf-8")
+    assert estate.standalone_source_issue(model, row) == "unverified returned database source"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"storage_mode": "Import"},
+        {"storage_decision": None},
+        {"storage_decision": {"mode": "Import", "connector": "Sql.Database"}},
+        {"storage_decision": {"mode": "DirectQuery", "connector": "Snowflake.Databases"}},
+        {"storage_mode": "Import", "storage_decision": {"mode": "Import", "connector": "Sql.Database"}},
+    ],
+)
+def test_database_mode_requires_matching_native_evidence(database: tuple[Path, dict], change: dict) -> None:
+    """Neither the partition, the native row nor its storage decision may overrule a disagreement."""
+    model, row = database
+    assert estate.standalone_source_issue(model, row) is None
+    assert estate.standalone_source_issue(model, row | change) == "unverified returned database source"
 
 
 @pytest.mark.parametrize("keep_source", [False, True])
@@ -482,6 +585,48 @@ def test_interrupted_model_rerun_invalidates_success(run: work_dirs.RunPaths, mo
     snapshot, _ = run_status.build_status(run.root)
     assert snapshot["units"][0]["stage"] == "unknown"
     assert "Dispatch" not in snapshot["next_action"]["headline"]
+
+
+@pytest.mark.parametrize("native_exit", [17, 0])
+def test_failed_engine_replaces_stale_model_history(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, native_exit: int
+) -> None:
+    """A rerun that fails or yields unreadable evidence cannot inherit the first verdict."""
+    _land(run)
+    assert estate.main(_args(run)) == 0
+    assert run_status.model_conversion_passed(run.root)
+
+    def fail(*_args: object) -> tuple[int, str]:
+        if not native_exit:
+            (run.bundle / "input_manifest.json").write_bytes(b"{")
+        return native_exit, ""
+
+    monkeypatch.setattr(estate, "run_engine", fail)
+    assert estate.main([*_args(run), "--accept-engine-version-change"]) == estate.EXIT_ENGINE_FAILED
+    assert not run_status.model_conversion_passed(run.root)
+    phases = json.loads((run.bundle / "phase-timings.json").read_bytes())["phases"]
+    assert [p["phase"] for p in phases] == ["engine_run"]
+    snapshot, _ = run_status.build_status(run.root, workspace=True)
+    assert snapshot["units"][0]["stage"] == "failed"
+    (failure,) = snapshot["recorded_failures"]
+    assert failure["phase"] == "engine_run" and failure["last_observed"]["exit_code"] == native_exit
+    assert snapshot["next_action"]["gate"] == "engine_run"
+
+
+def test_failed_provider_engine_outranks_timing_failure(
+    run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A timing write refusal leaves the native engine failure in control."""
+    _land(run)
+
+    def refuse(*_args: object) -> None:
+        raise OSError("private path")
+
+    monkeypatch.setattr(estate, "run_engine", lambda *_args: (17, ""))
+    monkeypatch.setattr(estate, "write_phase_record", refuse)
+    assert estate.main(_args(run)) == estate.EXIT_ENGINE_FAILED
+    assert "ENGINE: phase timings not persisted" in caplog.text and "private path" not in caplog.text
+    assert not run_status.model_conversion_passed(run.root)
 
 
 def test_empty_shipping_model_cannot_ride_on_pristine_model(

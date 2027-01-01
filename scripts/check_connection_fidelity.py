@@ -514,7 +514,7 @@ def _split_bindings(body: str) -> list[str]:
     return [p for p in parts if p.strip()]
 
 
-def _canonical_let(body: str, *, strict: bool = False) -> tuple[dict[str, str], str] | None:
+def _canonical_let(body: str) -> tuple[dict[str, str], str] | None:
     """`(bindings, final identifier)` when the WHOLE source expression is one top-level `let`.
 
     Round 19: this used to be a `search` for a `let ... in` ANYWHERE in the text, which let dead code
@@ -527,8 +527,6 @@ def _canonical_let(body: str, *, strict: bool = False) -> tuple[dict[str, str], 
     if stripped is None:
         return None  # unterminated string or block comment: nothing here can be trusted
     assignment = _SOURCE_ASSIGN.search(stripped)
-    if strict and (not assignment or len(_SOURCE_ASSIGN.findall(stripped)) != 1):
-        return None
     expression = (stripped[assignment.end() :] if assignment else stripped).strip()
     match = _WHOLE_LET.match(expression)
     if not match or _NESTED_LET.search(match.group("body")):
@@ -536,14 +534,12 @@ def _canonical_let(body: str, *, strict: bool = False) -> tuple[dict[str, str], 
     bindings: dict[str, str] = {}
     for chunk in _split_bindings(match.group("body")):
         found = _BINDING.match(chunk)
-        if strict and (not found or found.group("name") in bindings):
-            return None
         if found:
             bindings[found.group("name").strip('#"')] = found.group("expr")
     return bindings, match.group("final").strip('#"')
 
 
-def partition_provenance(body: str, *, expected: str | None = None) -> frozenset[str]:
+def partition_provenance(body: str) -> frozenset[str]:
     """The connector token that PROVABLY supplies this partition's rows, or nothing.
 
     ATTRIBUTION IS NOT PROVENANCE. Round 18's finding, and the reason this exists: knowing which
@@ -590,7 +586,7 @@ def partition_provenance(body: str, *, expected: str | None = None) -> frozenset
     a concatenation - returns nothing, and the caller reports NOT_CHECKED. Unreachable bindings are
     ignored by construction: they are never visited, so an unused connector call cannot vote.
     """
-    parsed = _canonical_let(body, strict=expected is not None)
+    parsed = _canonical_let(body)
     if parsed is None:
         return frozenset()
     bindings, current = parsed
@@ -601,11 +597,7 @@ def partition_provenance(body: str, *, expected: str | None = None) -> frozenset
         if expr is None:
             return frozenset()
         root = _whole_connector_call(expr)
-        if root and (root[1] == expected if expected else root[0] in CONNECTOR_TOKENS):
-            if expected and (
-                not navigations and not native_queries or navigations + native_queries + 1 != len(bindings)
-            ):
-                break
+        if root and root[0] in CONNECTOR_TOKENS:
             return _root_verdict(root[1], root[0], navigations, native_queries)
         # A call that is NOT a known connector falls through to the step matchers rather than ending
         # the walk: `Value.NativeQuery(...)` is a call too, and returning here made every custom-SQL
@@ -639,14 +631,76 @@ def _root_verdict(root: str, token: str, navigations: int, native_queries: int) 
 
 
 _DATABASE_FUNCTIONS = {
-    "sqlserver": "Sql.Database",
-    "postgres": "PostgreSQL.Database",
-    "mysql": "MySQL.Database",
-    "redshift": "AmazonRedshift.Database",
-    "snowflake": "Snowflake.Databases",
-    "databricks": "Databricks.Catalogs",
-    **dict.fromkeys(("starburst", "trino", "presto"), "StarburstPresto.Contents"),
+    "sqlserver": ("Sql.Database", "Database"),
+    "postgres": ("PostgreSQL.Database", "Database"),
+    "mysql": ("MySQL.Database", "Database"),
+    "redshift": ("AmazonRedshift.Database", "Database"),
+    "snowflake": ("Snowflake.Databases", "Warehouse"),
+    "databricks": ("Databricks.Catalogs", "HttpPath"),
+    **dict.fromkeys(("starburst", "trino", "presto"), ("StarburstPresto.Contents", "Port")),
 }
+
+
+def _database_templates(function: str, parameter: str, mode: str) -> list[str]:
+    """Complete 2.454.0 partition shapes, not a count of navigation steps."""
+    root = f'mode : {mode} source = let Source = {function} ( #"Server" , #"{parameter}"'
+    options = ("",)
+    if parameter == "Database":
+        table = "Data = Source { [ Schema = $schema , Item = $item ] } [ Data ] in Data"
+        target = "Source"
+        drill = ""
+    else:
+        if parameter == "Port":
+            options = (", [ Catalog = $db ]", ', [ Role = #"Role" , Catalog = $db ]')
+        table = (
+            'Db = Source { [ Name = $db , Kind = "Database" ] } [ Data ] , '
+            'Schema = Db { [ Name = $schema , Kind = "Schema" ] } [ Data ] , '
+            'Data = Schema { [ Name = $item , Kind = "Table" ] } [ Data ] in Data'
+        )
+        target = "Catalog"
+        handle = "NativeData" if parameter == "Port" else "Data"
+        drill = 'Catalog = Source { [ Name = $db , Kind = "Database" ] } ' + f"[ {handle} ] , "
+    query = f"{drill}Result = Value.NativeQuery ( {target} , $sql , null , [ EnableFolding = true ] ) in Result"
+    return [f"{root} {option} ) , {tail}" for option in options for tail in (table, query)]
+
+
+def _matches_database_template(words: list[str], template: str) -> bool:
+    """Each $slot is one nonempty text literal; Starburst's two $db values must agree."""
+    expected = template.split()
+    if len(words) != len(expected):
+        return False
+    literals = {}
+    for word, token in zip(words, expected, strict=True):
+        if token.startswith("$"):
+            if not word.startswith('"') or not word[1:-1].strip():
+                return False
+            token = literals.setdefault(token, word)
+        if word != token:
+            return False
+    return True
+
+
+def _database_sources(row: dict, sources: dict[str, str]) -> bool:
+    spec = _DATABASE_FUNCTIONS.get(str(row.get("connector")))
+    decision = row.get("storage_decision")
+    if not spec or not isinstance(decision, dict):
+        return False
+    function, parameter = spec
+    mode = {"DirectQuery": "directQuery", "Import": "import"}.get(str(row.get("storage_mode")))
+    if (
+        not mode
+        or decision.get("mode") != row["storage_mode"]
+        or decision.get("connector") != function
+        or row.get("m_connector") != function
+    ):
+        return False
+    templates = _database_templates(function, parameter, mode)
+    for body in sources.values():
+        tokens, errors = check_datamodel._tokenize(body)  # pylint: disable=protected-access
+        words = [token.text for token in tokens]
+        if errors or not any(_matches_database_template(words, template) for template in templates):
+            return False
+    return True
 
 
 def _standalone_partitions(model: Path, tables: list[str]) -> dict[str, str]:
@@ -849,12 +903,7 @@ def standalone_source_issue(model: Path, row: dict) -> str | None:
         return "model has missing or unqualified source tables"
     if row.get("flatfile_data") or row.get("flatfile_landed"):
         return _file_issue(model, row, sources)
-    function = _DATABASE_FUNCTIONS.get(str(row.get("connector")))
-    if (
-        not function
-        or row.get("m_connector") != function
-        or not all(partition_provenance(body, expected=function) for body in sources.values())
-    ):
+    if not _database_sources(row, sources):
         return "unverified returned database source"
     return None
 

@@ -4351,6 +4351,16 @@ def _invalidate_model_verdict(bundle: Path) -> bool:
         return False
 
 
+def _record_provider_engine_failure(bundle: Path, phases: list[dict]) -> None:
+    """Keep the native exit code, even when a zero exit produced unusable evidence."""
+    phases[-1]["status"] = "failed"
+    try:
+        bundle.mkdir(exist_ok=True)
+        write_phase_record(bundle, phases)
+    except (OSError, TypeError, ValueError) as exc:
+        log.warning("ENGINE: phase timings not persisted (%s)", _operation_failure(WRITE_PHASE_RECORD_OPERATION, exc))
+
+
 def produce_and_gate_output(
     args: argparse.Namespace,
     engine: Path | None,
@@ -4594,6 +4604,8 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     # --- phase 1 + 1a: the engine, its recorded output, and the ceilings that output must meet --
     report, code = produce_and_gate_output(args, engine, phases, staged, provider)
     if code != EXIT_OK:
+        if provider and code == EXIT_ENGINE_FAILED:
+            _record_provider_engine_failure(args.output, phases)
         return code
     provider_issue = provider_output_issue(provider, args.output, report) if provider else None
 
