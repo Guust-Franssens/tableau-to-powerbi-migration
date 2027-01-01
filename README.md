@@ -4,6 +4,11 @@ For engineers migrating Tableau workbooks (`.twb` / `.twbx`) to a reviewable loc
 Power BI project (PBIP): a semantic model and report. Deterministic conversion and
 GitHub Copilot agents help build, repair and compare the result with Tableau.
 
+**GitHub Copilot is the supported platform.** Use [Migration Cockpit](.github/extensions/t2p-run-overview/README.md)
+in Copilot to explore a Tableau site, plan the migration and track progress. If you need
+a different agent framework, you can adapt the toolkit in a fork. This project doesn't
+develop or support those integrations.
+
 > Unofficial personal/community proof of concept, not an official Microsoft, GitHub
 > or Tableau product, nor sponsored, endorsed or maintained by them. Contributors
 > act in a personal capacity.
