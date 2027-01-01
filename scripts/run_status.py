@@ -1039,6 +1039,14 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     def text(value: Any) -> str | None:
         return value if isinstance(value, str) and value else None
 
+    batch = selection.get("workbook_ids", [])
+    if scope.get("kind") == "workbook_batch" or "workbook_ids" in selection:
+        if (
+            scope.get("kind") != "workbook_batch"
+            or set(selection) != {"workbook_ids"}
+            or not start_migration.valid_workbook_ids(batch)
+        ):
+            return withheld("invalid_workbook_batch")
     numeric = front.get("require_numeric_comparison", False)
     if not isinstance(numeric, bool):
         return withheld("invalid_numeric_request")
@@ -1047,6 +1055,7 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         require_numeric_comparison=numeric,
         project=text(selection.get("project")),
         workbook=text(selection.get("workbook")),
+        workbook_id=batch,
         storage_decision=text(front.get("storage_decision")) if recorded or kind == "file" else None,
         session_id=text(attribution.get("session_id")),
     )
@@ -1069,9 +1078,9 @@ def _rerun(run: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         return {"command": command, "runs_parent": str(start_migration.SHORT_RUNS_PARENT), "authoritative": True}
 
     expected = "workbook" if args.workbook else "project" if args.project else "site"
-    if expected == "site" and (kind != "site" or selection != {"project": None, "workbook": None}):
+    if not batch and expected == "site" and (kind != "site" or selection != {"project": None, "workbook": None}):
         return withheld("invalid_run_selection")
-    if (
+    if not batch and (
         not selection
         or set(selection) - {"project", "workbook"}
         or any(value is not None and (not isinstance(value, str) or not value.strip()) for value in selection.values())
@@ -1378,9 +1387,20 @@ def _assessment_scope(manifest: dict[str, Any], scope: dict[str, Any]) -> str | 
     mode = manifest.get("assessment_scope")
     kind = scope.get("kind")
     selection = scope.get("selection", {})
-    if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook"):
+    if not isinstance(selection, dict) or kind not in (None, "site", "project", "workbook", "workbook_batch"):
         return "unknown"
-    scoped = kind in ("project", "workbook") or any(selection.get(k) is not None for k in ("project", "workbook"))
+    if kind == "workbook_batch" or "workbook_ids" in selection:
+        import start_migration  # pylint: disable=import-outside-toplevel
+
+        if (
+            kind != "workbook_batch"
+            or set(selection) != {"workbook_ids"}
+            or not start_migration.valid_workbook_ids(selection["workbook_ids"])
+        ):
+            return "unknown"
+    scoped = kind in ("project", "workbook", "workbook_batch") or any(
+        selection.get(k) is not None for k in ("project", "workbook")
+    )
     if scoped and (kind == "site" or manifest.get("intent") == "assessment" or mode == "site"):
         return "unknown"
     if "assessment_scope" not in manifest:

@@ -211,6 +211,7 @@ def test_first_view_progress_is_visible_while_later_sibling_is_blocked(  # pylin
     release_second = threading.Event()
     first_progress = threading.Event()
     progress = []
+    counts = []
     out_dir = tmp_path / "oracle"
     views = [_view(LUID_1, WB_1, "First"), _view(LUID_2, WB_2, "Second")]
     real_progress = oracle.log_progress
@@ -234,10 +235,11 @@ def test_first_view_progress_is_visible_while_later_sibling_is_blocked(  # pylin
     monkeypatch.setattr(oracle, "log_progress", observe_progress)
 
     with caplog.at_level(logging.INFO, logger=oracle.LOG.name), ThreadPoolExecutor(max_workers=1) as harness:
-        run = harness.submit(oracle.main)
+        run = harness.submit(oracle.main, on_progress=lambda current, total: counts.append((current, total)))
         try:
             assert first_progress.wait(HANG_GUARD_SEC), "first-view progress must not wait for the blocked sibling"
             assert progress == [LUID_1]
+            assert counts == [(0, 2), (1, 2)]
             assert any("First" in message and "1/2" in message for message in caplog.messages)
             assert session.signouts == 0
             assert not (out_dir / "oracle-manifest.json").exists()
@@ -245,6 +247,7 @@ def test_first_view_progress_is_visible_while_later_sibling_is_blocked(  # pylin
             release_second.set()
         assert run.result(timeout=HANG_GUARD_SEC) == 0
     assert progress == [LUID_1, LUID_2]
+    assert counts[-1] == (2, 2)
     assert session.signouts == 1
 
 

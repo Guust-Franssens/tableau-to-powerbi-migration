@@ -1,15 +1,17 @@
 # Contributing
 
 Thanks for your interest. This is a proof-of-concept toolkit that migrates Tableau workbooks to
-Microsoft Fabric Power BI using GitHub Copilot CLI custom agents plus a deterministic Python parser.
+Microsoft Fabric Power BI using GitHub Copilot agents and a deterministic Python parser.
 Contributions that make migrations more faithful, more honest about their limitations, or easier to
 reproduce are very welcome.
 
 ## Platform scope
 
-Keep orchestration in GitHub Copilot and build the interactive experience in
-[Migration Cockpit](.github/extensions/t2p-run-overview/README.md). Reuse the same CLI
-commands and evidence readers rather than adding another orchestration layer.
+Design the operator journey for the **GitHub Copilot App** first, with **VS Code**
+as the alternative. Lead examples with a chat request or a
+[Migration Cockpit](.github/extensions/t2p-run-overview/README.md) action. Keep the CLI
+for automation, diagnostics and the commands Copilot runs behind the scenes.
+Reuse those commands and evidence readers rather than adding another orchestration layer.
 Ports to other agent frameworks belong in independently maintained forks.
 
 Describe assessment requests in terms of the decision someone needs to make.

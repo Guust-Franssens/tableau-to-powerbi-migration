@@ -1,6 +1,153 @@
+// The assessment collector writes UTC seconds. Date.parse alone rolls impossible dates forward.
+export function assessmentDate(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value)) return false;
+    const time = Date.parse(value);
+    return Number.isFinite(time) && new Date(time).toISOString() === value.replace("Z", ".000Z");
+}
+
+// A directly opened batch may not belong to any saved plan. Offer the latest
+// established assessment on its own site, never the configured site's default.
+export function assessmentTarget(view, origin) {
+    const site = view.snapshot?.envelope?.site_context?.site_key;
+    if (origin && origin.target === view.run && (!site || origin.site === site)) return origin;
+    if (view.snapshot?.mode !== "migration" || !/^[a-f0-9]{64}$/.test(site)) return null;
+    const entry = view.library?.entries.find(row => !row.archived && row.mode === "assessment" && row.key === site && row.established);
+    if (entry) return {site, date: entry.date, index: entry.index, source: "Latest"};
+    const pin = view.navigation?.history?.[0];
+    return pin ? {site, date: pin.date, pinned: true, source: "Pinned"} : null;
+}
+
+// Recognize named defaults only in their original, unambiguous top-level project.
+// A custom dashboard in Admin Insights is still a migration candidate.
+const defaults = new Map([
+    ["Admin Insights", {
+        type: "Platform",
+        workbooks: ["Admin Insights Starter"],
+        datasources: ["Groups", "Permissions", "Site Content", "Subscriptions", "TS Events", "TS Users",
+            "Job Performance", "Tokens", "Viz Load Times"],
+    }],
+    ["Samples", {type: "Sample", workbooks: ["Superstore", "World Indicators"], datasources: ["Superstore Datasource"]}],
+    ["External Assets Default Project", {type: "Platform", workbooks: [], datasources: []}],
+]);
+
+export function contentScope(snapshot, include = false) {
+    const tree = snapshot.project_tree ?? [];
+    const ids = counts(tree, p => p.luid);
+    const roots = tree.filter(p => p.luid && !p.parent_luid && defaults.has(p.name));
+    const names = counts(roots, p => p.name);
+    const folders = new Map(roots.filter(p => ids.get(p.luid) === 1 && names.get(p.name) === 1)
+        .map(p => [p.luid, defaults.get(p.name)]));
+    const project_tree = tree.map(p => ({...p, contentType: folders.get(p.luid)?.type ?? "Business"}));
+    function classify(kind) {
+        const key = item => JSON.stringify([item.project_luid, item.name]);
+        const occurrences = counts(snapshot[kind], key);
+        return snapshot[kind].map(item => {
+            const folder = folders.get(item.project_luid);
+            const contentType = folder?.[kind].includes(item.name) && occurrences.get(key(item)) === 1 ?
+                folder.type : "Business";
+            if (kind === "datasources" || contentType === "Business") return {...item, contentType};
+            return {...item, contentType, tier: `${contentType} content`,
+                tier_reason: `${contentType} content · Matches a Tableau default. Review any custom changes before excluding it.`};
+        });
+    }
+    const estate = {...snapshot, project_tree, workbooks: classify("workbooks"), datasources: classify("datasources")};
+    const business = item => item.contentType === "Business";
+    const workbooks = estate.workbooks.filter(business);
+    const datasources = estate.datasources.filter(business);
+    const excluded = estate.workbooks.length - workbooks.length;
+    const excludedSources = estate.datasources.length - datasources.length;
+    if (include || (!excluded && !excludedSources)) return {estate, planning: estate, excluded, excludedSources};
+
+    // Keep the producer's rank order (including ties), sparse limit and six-decimal coverage.
+    const planning = {...estate, workbooks, datasources};
+    if (excluded) {
+        const measured = workbooks.every(b => b.views_lifetime != null && b.rank != null && b.cumulative_share != null);
+        const total = workbooks.reduce((sum, b) => sum + (b.views_lifetime ?? 0), 0);
+        planning.sparse = !measured || snapshot.sparse || total < Math.max(10, workbooks.length);
+        planning.coverage = {80: null, 99: null};
+        let running = 0;
+        for (const [i, book] of workbooks.entries()) {
+            running += book.views_lifetime ?? 0;
+            book.rank = measured ? i + 1 : null;
+            book.cumulative_share = measured && total ? Math.round(running / total * 1e6) / 1e6 : null;
+            for (const target of [80, 99]) {
+                if (book.cumulative_share >= target / 100) planning.coverage[target] ??= book.rank;
+            }
+        }
+    }
+    return {estate, planning, excluded, excludedSources};
+}
+
+export function scoreBreakdown(book, weights) {
+    if (book.complexity == null) return null;
+    const parts = Object.entries(weights).map(([field, weight]) =>
+        ({field, weight, count: book[field], points: book[field] * weight}));
+    // Old snapshots may have a score but not its inputs, or use a different scoring model.
+    if (!parts.length || parts.some(part => part.count == null) ||
+        parts.reduce((n, part) => n + part.points, 0) !== book.complexity) return null;
+    return parts.sort((a, b) => b.points - a.points);
+}
+
+export function workbookUpdates(plan) {
+    const rows = plan.workbooks.map(book => {
+        const date = assessmentDate(book.updated_at) && assessmentDate(plan.assessed_at) &&
+            book.updated_at <= plan.assessed_at ? book.updated_at : null;
+        return {book, date, month: date?.slice(0, 7) ?? ""};
+    });
+    return rows.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") ||
+        a.book.name.localeCompare(b.book.name, undefined, {numeric: true}));
+}
+
+// assessed_at marks the inventory write, not the end of the Admin Insights check.
+export function inventoryTiming(library) {
+    if (!library?.configuredSite) return null;
+    const minutes = library.entries
+        .filter(row => row.key === library.configuredSite && row.mode === "assessment" && row.established &&
+            row.created && assessmentDate(row.date))
+        .map(row => (Date.parse(row.date) - Date.parse(row.created)) / 60000)
+        .filter(value => value > 0 && Number.isFinite(value))
+        .slice(0, 3);
+    if (!minutes.length) return null;
+    const low = Math.floor(Math.min(...minutes));
+    const high = Math.ceil(Math.max(...minutes));
+    const range = high === 1 ? "about a minute" : low && low !== high ? `${low}–${high} min` : `about ${high} min`;
+    return `${minutes.length === 1 ? "Last inventory" : "Recent inventories"} on this site: ${range}`;
+}
+
+export function taskRemaining(activity, sample, updated) {
+    if (!sample || !activity?.total || activity.current >= activity.total) return null;
+    const completed = activity.current - sample.current;
+    const duration = updated - sample.at;
+    if (completed < 5 || duration < 5000) return null;
+    // The survey announces the next workbook; the other counters report completed requests.
+    const left = activity.total - activity.current + Number(activity.activity === "connections");
+    const seconds = duration / 1000 * left / completed;
+    return seconds < 60 ? "Under a minute left on this step" : `About ${Math.round(seconds / 60)} min left on this step`;
+}
+
 export function bindingHeadline(action) {
+    if (action.gate === "data_binding" && action.kind === "human" && action.details?.length &&
+        action.details.every(detail => detail.reason === "spec-unreadable"))
+        return "Migration Cockpit can’t verify the data connection because the workbook definition is missing or unreadable. Confirm the source with its owner before repackaging.";
+    if (action.gate === "not_packaged") return "Confirm what to include before creating the remaining packages.";
+    if (action.gate === "START_READY") return "Check package readiness before comparing the Power BI report with Tableau.";
+    if (action.gate === "reference_readiness") return "Check that the package includes the Tableau views needed for comparison.";
     return action.gate === "data_binding" && action.kind === "command" && action.command && action.details?.length === 0
         ? "Bind the retained package to its data folder" : action.headline;
+}
+
+export function affectedItems(env) {
+    const ids = new Set(env.next_action?.affected_units ?? []);
+    const units = env.units ?? [];
+    if (!ids.size || units.length < 2) return null;
+    const matched = units.filter(unit => ids.has(unit.unit));
+    if (matched.length === units.length || matched.length !== ids.size ||
+        new Set(matched.map(unit => unit.unit)).size !== ids.size) return null;
+    const names = counts(units, unit => unit.name);
+    return {
+        label: matched.every(unit => unit.kind === "workbook") ? "Affected workbooks" : "Affected items",
+        items: matched.map(unit => !unit.name ? unit.unit : names.get(unit.name) > 1 ? `${unit.name} · ${unit.unit}` : unit.name),
+    };
 }
 
 export function unitEvidence(env, unit) {
@@ -100,6 +247,52 @@ export function usageCuts(plan) {
     return ["80", "99"].flatMap(target => {
         const book = plan.workbooks.find(b => b.rank === plan.coverage[target]);
         return book ? [{ target, rank: book.rank, share: book.cumulative_share }] : [];
+    });
+}
+
+export function assessmentGuide(plan, incomplete, pending) {
+    const books = plan.workbooks.length;
+    const cut = !incomplete && !plan.degraded && books ? usageCuts(plan).find(c => c.target === "80") : null;
+    const concentration = cut && Number.isInteger(cut.rank) && cut.rank > 0 && cut.rank <= books &&
+        cut.share >= 0.8 && cut.share <= 1 ? {rank: cut.rank, fraction: cut.rank / books, share: cut.share} : null;
+    const recorded = Math.max(0, plan.unresolved - pending);
+    return {books, concentration, recorded, pending};
+}
+
+export function investigations(references) {
+    const groups = new Map();
+    for (const ref of references) {
+        const ids = ref.candidates.map(c => c.luid);
+        const complete = ref.name && ids.length && ids.every(Boolean) && new Set(ids).size === ids.length;
+        const key = complete ? JSON.stringify([ref.name, ids.sort()]) : ref;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(ref);
+    }
+    return [...groups.values()];
+}
+
+export function selectionSummary(plan, shown) {
+    const ids = new Set(shown.map(b => b.luid));
+    const ambiguous = plan.ambiguous_references.filter(ref => ids.has(ref.workbook)).length;
+    const sum = books => books.reduce((total, b) => total + (b.views_lifetime ?? 0), 0);
+    const total = sum(plan.workbooks);
+    const unknown = shown.filter(b => b.views_lifetime == null).length;
+    const views = shown.length && unknown === shown.length ? null : sum(shown);
+    const share = total && !plan.degraded && plan.workbooks.every(b => b.views_lifetime != null) ? views / total : null;
+    return { ambiguous, views, share, unknown };
+}
+
+export function sortBooks(books, order, projects) {
+    const value = (b, field) => field === "project" ? projects.get(b.project_luid) || b.project : b[field];
+    return [...books].sort((a, b) => {
+        for (const {field, descending} of order) {
+            const left = value(a, field), right = value(b, field);
+            if (left == null && right == null) continue;
+            if (left == null || right == null) return left == null ? 1 : -1;
+            const diff = typeof left === "number" ? left - right : left.localeCompare(right, undefined, {numeric: true});
+            if (diff) return descending ? -diff : diff;
+        }
+        return 0;
     });
 }
 

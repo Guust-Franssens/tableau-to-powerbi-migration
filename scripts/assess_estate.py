@@ -86,6 +86,7 @@ import argparse
 import http.client
 import json
 import logging
+import os
 import random
 import re
 import sqlite3
@@ -104,6 +105,15 @@ from tableau_env import env_source, pat_secret, redact, require, resolve_env, sc
 from tableau_inventory import Inventory, inventory_object  # noqa: E402  # pylint: disable=wrong-import-position
 
 LOG = logging.getLogger("assess")
+
+
+def _atlas_progress(activity: str, current: int | None = None, total: int | None = None) -> None:
+    """Opt-in display hints only: fixed activity names and counts, never object labels or URLs."""
+    if os.environ.get("T2P_ATLAS_PROGRESS") != "1":
+        return
+    count = "" if current is None else f" {current}"
+    LOG.info("[ATLAS] %s%s%s", activity, count, "" if total is None else f"/{total}")
+
 
 SESSION_LOST = "401002"
 MAX_REAUTH = 2
@@ -460,6 +470,7 @@ class Site:  # pylint: disable=too-many-instance-attributes  # one client: crede
                     _record(path, status, detail, attempt, started), counts_for_circuit=kind == "transient"
                 )
             self.retries += 1
+            _atlas_progress("retry")
             LOG.warning(
                 "  %s -> %s; retry %d/%d in %.1fs",
                 self.scrub_text(path),
@@ -729,13 +740,16 @@ def _collect_iam(site: Site, projects: list[dict], workbooks: list[dict]) -> tup
     errors: list[dict] = []
     denied_listings = 0
     started = time.monotonic()
-    for project in projects:
+    _atlas_progress("projectAccess", 0, len(projects))
+    for index, project in enumerate(projects, 1):
         rows, error, denied = _grants(site, "project", project["id"], project.get("name"), f"/projects/{project['id']}")
         permissions.extend(rows)
         errors.extend(error)
         denied_listings += int(denied)
+        _atlas_progress("projectAccess", index, len(projects))
     unlocked = {p["id"] for p in projects if not (p.get("contentPermissions") or "").startswith("LockedToProject")}
     todo = [w for w in workbooks if (w.get("project") or {}).get("id") in unlocked]
+    _atlas_progress("workbookAccess", 0, len(todo))
     for index, workbook in enumerate(todo, 1):
         rows, error, denied = _grants(
             site, "workbook", workbook["id"], workbook.get("name"), f"/workbooks/{workbook['id']}"
@@ -743,6 +757,7 @@ def _collect_iam(site: Site, projects: list[dict], workbooks: list[dict]) -> tup
         permissions.extend(rows)
         errors.extend(error)
         denied_listings += int(denied)
+        _atlas_progress("workbookAccess", index, len(todo))
         if index % 25 == 0 or index == len(todo):
             LOG.info(
                 "  [%d/%d] workbook grants, %d row(s) so far %s", index, len(todo), len(permissions), _took(started)
@@ -785,10 +800,13 @@ def _collect_listings(site: Site, specs: tuple[Listing, ...]) -> tuple[dict[str,
     out: dict[str, list] = {}
     errors: list[dict] = []
     for spec in specs:
+        _atlas_progress(spec.label)
         rows, error = _listing(site, spec)
         out[spec.label] = rows
         if error:
             errors.append(error)
+        elif spec.label in {"workbooks", "views", "datasources", "projects"}:
+            _atlas_progress(spec.label, len(rows))
     return out, errors
 
 
@@ -800,9 +818,11 @@ def _group_members(site: Site, groups: list[dict]) -> list[dict]:
     """
     errors: list[dict] = []
     started = time.monotonic()
-    for group in groups:
+    _atlas_progress("members", 0, len(groups))
+    for index, group in enumerate(groups, 1):
         rows, error = site.paged(f"/sites/{site.site_id}/groups/{group['id']}/users", "users", "user")
         group["_members"] = None if error else len(rows)
+        _atlas_progress("members", index, len(groups))
         if error:
             LOG.warning("  [WARN] group %r membership UNREADABLE: %s", group.get("name"), error["error"][:120])
             errors.append({"listing": f"group members: {group.get('name')}", "severity": SECONDARY, **error})
@@ -817,6 +837,7 @@ def _pass2_structure(site: Site) -> tuple[dict[str, Any], list[dict]]:
     complexity is not "simple", it is "unknown" - it feeds the retire-candidate tier directly.
     """
     LOG.info("pass 2: structure (one GraphQL call for the whole estate)")
+    _atlas_progress("structure")
     started = time.monotonic()
     payload, error = site.graphql(STRUCTURE_QUERY)
     data = payload.get("data") or {}
@@ -1928,6 +1949,7 @@ def main() -> int:
         checkpoint=lambda inventory: _checkpoint(args.out, inventory, site.scrub_text),
         catalogue=args.catalogue_only,
     )
+    _atlas_progress("writing")
     assembled = assemble(raw, args.coverage_target)
     db = write_store(args.out, raw, assembled, site.scrub_text)
     site.sign_out()

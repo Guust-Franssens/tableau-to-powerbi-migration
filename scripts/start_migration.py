@@ -5,12 +5,13 @@ usage:   python -B scripts/start_migration.py --file PATH [--runs-parent PATH]
          python -B scripts/start_migration.py [--project NAME|LUID] [--workbook NAME|LUID]
                                                [--env PATH] [--runs-parent PATH]
                                                [--storage-decision PATH] [--session-id UUID]
+         python -B scripts/start_migration.py --workbook-id UUID [--workbook-id UUID ...]
          python -B scripts/start_migration.py --assess-only [--html] [--env PATH] [--runs-parent PATH]
                                                [--session-id UUID]
 
 Live starts capture images. Add --require-numeric-comparison only for an explicit comparison
-request. Local starts list missing visible pages. Conversion never establishes fidelity.
-With --assess-only, exit 0 means assessment only, not migration readiness.
+request. Local starts list missing visible pages. Assessment alone never runs a migration.
+No start establishes fidelity, START_READY, COMPLETE or deployability.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, TypeVar
+from typing import Any, Callable, Iterator, Protocol, TypeVar
 
 from lxml import etree
 
@@ -75,6 +76,16 @@ DEFAULT_SITE_NOTE = (
 )
 
 
+class RetryInputs(Protocol):
+    """Optional in-process adapter for a verified retry, never selected from CLI paths."""
+
+    def seed(self, root: Path, expected: set[tuple[str, str]]) -> int:
+        """Stage unchanged downloads for the native harvester."""
+
+    def views(self, views: list[dict], out: Path, env: dict, *, images_only: bool) -> tuple[list[dict], dict | None]:
+        """Retain complete captures for current view revisions."""
+
+
 class EvidenceError(ValueError):
     """Required evidence is missing, malformed, inconsistent or out of scope."""
 
@@ -98,6 +109,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workbook", help="one exact Tableau workbook name or LUID (assessment stage is catalogue-only)"
     )
+    parser.add_argument(
+        "--workbook-id",
+        action="append",
+        default=[],
+        metavar="UUID",
+        help="Exact Tableau workbook LUID; repeat for one selected batch. No name fallback or project expansion.",
+    )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--env", type=Path, default=REPO_ROOT / ".env", help="Tableau environment file")
     source.add_argument(
@@ -116,6 +134,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--html", action="store_true", help="also export offline HTML (requires --assess-only)")
     return parser
+
+
+def valid_workbook_ids(values: object) -> bool:
+    """Require canonical IDs; duplicate selectors must not silently collapse downstream."""
+    if not isinstance(values, list) or not values or not all(isinstance(value, str) for value in values):
+        return False
+    try:
+        canonical = [str(uuid.UUID(value)) for value in values]
+    except ValueError:
+        return False
+    return canonical == [value.lower() for value in values] and len(set(canonical)) == len(values)
 
 
 def _read_json(path: Path, label: str) -> Any:
@@ -165,9 +194,9 @@ def _survey_workbooks(survey: dict, args: argparse.Namespace) -> tuple[dict, lis
             else ""
         )
         raise EvidenceError(f"survey scope is empty{detail}")
-    if bool(args.project or args.workbook) != scoped:
+    if bool(args.project or args.workbook or args.workbook_id) != scoped:
         raise EvidenceError("survey scope does not match the requested selectors")
-    if not args.project and not args.workbook:
+    if not scoped:
         on_site = scope.get("workbooks_on_site")
         if not _count(on_site) or on_site != len(rows):
             raise EvidenceError("site-wide survey completeness is unavailable")
@@ -178,6 +207,8 @@ def _survey_workbooks(survey: dict, args: argparse.Namespace) -> tuple[dict, lis
         ids.append(row["luid"])
     if len(set(ids)) != len(ids):
         raise EvidenceError("survey contains duplicate workbook LUIDs")
+    if args.workbook_id and set(ids) != set(args.workbook_id):
+        raise EvidenceError("survey workbook LUIDs do not equal the exact batch")
     sources = survey.get("required_datasources")
     if not isinstance(sources, list) or any(
         not isinstance(row, dict) or not isinstance(row.get("luid"), str) or not row["luid"] for row in sources
@@ -214,12 +245,13 @@ def _catalog(database: Path, args: argparse.Namespace) -> tuple[list[_Project], 
         raise EvidenceError(f"assessment catalog is unavailable: {type(exc).__name__}") from exc
     # Only an exact workbook LUID can rule out unnamed candidates. A project name
     # selector still needs every project name to establish uniqueness.
-    exact = next((row for row in workbooks if row[0] == args.workbook), None)
+    exact = {row[0] for row in workbooks if row[0] == args.workbook or row[0] in args.workbook_id}
+    owners = {row[2] for row in workbooks if row[0] in exact}
     for luid, name in projects:
-        required = exact is None or args.project not in (None, exact[2]) or luid == exact[2]
+        required = not exact or (args.project is not None and args.project not in owners) or luid in owners
         _require_identity("project", luid, name, name_required=required)
     for luid, name, _owner in workbooks:
-        _require_identity("workbook", luid, name, name_required=exact is None or luid == args.workbook)
+        _require_identity("workbook", luid, name, name_required=not exact or luid in exact)
     return projects, workbooks, any(not _nonblank(row[1]) for row in projects + workbooks)
 
 
@@ -235,7 +267,7 @@ def _resolve_named(token: str, rows: list[_CatalogRow], label: str) -> _CatalogR
 
 def _resolve_selection(
     database: Path, survey_ids: list[str], args: argparse.Namespace
-) -> tuple[list[str], str | None, str | None, bool]:
+) -> tuple[list[str], str | None, list[str], bool]:
     projects, workbooks, missing_names = _catalog(database, args)
     catalog_ids = {row[0] for row in workbooks}
     surveyed = set(survey_ids)
@@ -245,9 +277,13 @@ def _resolve_selection(
     # Resolve against every candidate before tolerating any unrelated membership gaps.
     requested = _resolve_named(args.workbook, workbooks, "workbook") if args.workbook else None
     gaps = {luid for luid, _name, owner in workbooks if not _nonblank(owner)}
-    if gaps and (not requested or requested[0] in gaps):
+    if gaps and (not (requested or args.workbook_id) or gaps & surveyed):
         raise EvidenceError("assessment workbook is missing a valid project_luid")
-    if requested:
+    if args.workbook_id:
+        selected = args.workbook_id
+        if len([row for row in workbooks if row[0] in surveyed]) != len(selected):
+            raise EvidenceError("ambiguous or missing workbook in the assessment catalog")
+    elif requested:
         if project_luid and requested[2] != project_luid:
             raise EvidenceError("requested workbook is outside the selected project")
         selected = [requested[0]]
@@ -266,15 +302,15 @@ def _resolve_selection(
     project_ids = {row[0] for row in projects}
     if any(owner not in project_ids for luid, _name, owner in workbooks if luid in surveyed):
         raise EvidenceError("selected workbook project_luid does not match an assessment project")
-    return selected, project_luid, requested[0] if requested else None, missing_names or bool(gaps)
+    return selected, project_luid, selected if requested or args.workbook_id else [], missing_names or bool(gaps)
 
 
-def _expected_harvest(database: Path, project_luid: str | None, workbook_luid: str | None) -> set[tuple[str, str]]:
+def _expected_harvest(database: Path, project_luid: str | None, workbook_ids: list[str]) -> set[tuple[str, str]]:
     try:
         connection = _read_only_database(database)
         try:
-            if workbook_luid:
-                args = (connection, [], [], False, [workbook_luid])
+            if workbook_ids:
+                args = (connection, [], [], False, workbook_ids)
             elif project_luid:
                 # Project filtering would silently drop standalone sources with unknown membership.
                 if any(not _nonblank(owner) for (owner,) in connection.execute("SELECT project_luid FROM datasource")):
@@ -448,10 +484,8 @@ def _observe_path_gate(owner: Any, observer: Callable[[dict], None]) -> Iterator
         owner.preflight_estate_path_ceiling = original_gate
 
 
-def _observed_bundle_entry() -> int:
-    """Internal child bootstrap: one inherited pipe, unchanged run_estate argv and gate."""
-    import run_estate  # pylint: disable=import-outside-toplevel
-
+def _observed_stage_entry() -> int:
+    """Keep numeric progress off stdout and separate from source-controlled names and logs."""
     handle, script, *arguments = sys.argv[1:]
     if os.name == "nt":
         import msvcrt  # pylint: disable=import-outside-toplevel,import-error
@@ -467,6 +501,19 @@ def _observed_bundle_entry() -> int:
         def emit(record: dict) -> None:
             channel.write(json.dumps(record, ensure_ascii=True) + "\n")
             channel.flush()
+
+        stage = {"harvest_estate_assets.py": "harvest", "capture_tableau_oracle.py": "reference"}.get(Path(script).name)
+
+        def progress(current: int, total: int) -> None:
+            emit({"event": "progress", "stage": stage, "current": current, "total": total})
+
+        if stage == "harvest":
+            return harvest.main(on_progress=progress)
+        if stage == "reference":
+            import capture_tableau_oracle  # pylint: disable=import-outside-toplevel
+
+            return capture_tableau_oracle.main(on_progress=progress)
+        import run_estate  # pylint: disable=import-outside-toplevel
 
         with _observe_path_gate(run_estate, emit):
             return run_estate.main(arguments)
@@ -494,7 +541,7 @@ def _path_gate_channel(command: list[str], observer: Callable[[dict], None]) -> 
         options = {"pass_fds": (write_descriptor,)}
     bootstrap = (
         "import sys;sys.path.insert(0,sys.argv.pop(2));"
-        "import start_migration;raise SystemExit(start_migration._observed_bundle_entry())"
+        "import start_migration;raise SystemExit(start_migration._observed_stage_entry())"
     )
     observed_command = [
         *command[:script_index],
@@ -505,11 +552,17 @@ def _path_gate_channel(command: list[str], observer: Callable[[dict], None]) -> 
         *command[script_index:],
     ]
 
+    observer_errors = []
+
     def receive() -> None:
         with os.fdopen(read_descriptor, "r", encoding="utf-8") as channel:
-            # The child checks provisional names, then the actual staged unit IDs.
+            # Keep draining after a storage error: breaking the pipe also kills the producer.
             for line in channel:
-                observer(json.loads(line))
+                if not observer_errors:
+                    try:
+                        observer(json.loads(line))
+                    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                        observer_errors.append(exc)
 
     reader = threading.Thread(target=receive, name="path-gate-observer")
     reader.start()
@@ -518,6 +571,8 @@ def _path_gate_channel(command: list[str], observer: Callable[[dict], None]) -> 
     finally:
         os.close(write_descriptor)
         reader.join()
+    if observer_errors:
+        raise observer_errors[0]
 
 
 def _run_child(  # pylint: disable=too-many-arguments,too-many-locals
@@ -531,7 +586,7 @@ def _run_child(  # pylint: disable=too-many-arguments,too-many-locals
     channel_options: dict | None = None,
     total: int = 5,
 ) -> StageResult:
-    if name == "bundle" and observer is not None:
+    if name in {"harvest", "reference", "bundle"} and observer is not None:
         with _path_gate_channel(command, observer) as (observed_command, inherited_options):
             return _run_child(
                 name, index, observed_command, env, output, channel_options=inherited_options, total=total
@@ -599,6 +654,8 @@ def _preflight(env: dict[str, str], *, observer: Callable[[dict], None] | None =
 
 
 def _scope_label(args: argparse.Namespace, env: dict[str, str]) -> tuple[str, str]:
+    if args.workbook_id:
+        return "workbook_batch", f"{len(args.workbook_id)} workbooks"
     if args.workbook:
         return "workbook", args.workbook
     if args.project:
@@ -623,6 +680,8 @@ def _front_door_command(args: argparse.Namespace, env_path: Path | None, short_r
     command = [sys.executable, "-B", str(SCRIPT), *selector, "--runs-parent", str(short_root)]
     if args.require_numeric_comparison:
         command.append("--require-numeric-comparison")
+    for luid in args.workbook_id:
+        command.extend(["--workbook-id", luid])
     for flag, value in (
         ("--project", args.project),
         ("--workbook", args.workbook),
@@ -858,6 +917,24 @@ def _summary(  # pylint: disable=too-many-arguments,too-many-locals
     print(f"RUN {run}", flush=True)
 
 
+def _retry_capture(
+    retry: RetryInputs, argv: list[str], output: Path, emit: Callable[[dict], None], env: dict[str, str]
+) -> StageResult:
+    """The Migration Cockpit worker owns the verified inputs; never put private cache paths on the CLI."""
+    import capture_tableau_oracle  # pylint: disable=import-outside-toplevel
+
+    def reuse(views: list[dict], out: Path, settings: dict) -> tuple[list[dict], dict | None]:
+        records, policy = retry.views(views, out, settings, images_only="--images-only" in argv)
+        emit({"event": "reuse", "stage": "reference", "count": len(records), "total": len(views)})
+        return records, policy
+
+    def progress(current: int, total: int) -> None:
+        emit({"event": "progress", "stage": "reference", "current": current, "total": total})
+
+    code = capture_tableau_oracle.main(argv=argv, reuse=reuse, on_progress=progress, confirmed_env=env)
+    return StageResult("reference", code, output)
+
+
 # This entry point is intentionally the five-stage composition; stage contracts stay adjacent here.
 # pylint: disable=too-many-locals,too-many-return-statements,too-many-branches,too-many-statements
 def main(
@@ -865,11 +942,19 @@ def main(
     *,
     observer: Callable[[dict], None] | None = None,
     diagnostic_env: bool = False,
+    retry: RetryInputs | None = None,
 ) -> int:
     """Run survey, assessment, harvest, reference capture and deterministic conversion."""
     parser = build_parser()
     args = parser.parse_args(argv)
     assessing = args.assess_only
+    if args.workbook_id:
+        if assessing or args.file or args.project is not None or args.workbook is not None:
+            parser.error("--workbook-id cannot be combined with --file, --assess-only, --project or --workbook")
+        if not valid_workbook_ids(args.workbook_id):
+            parser.error("--workbook-id requires distinct Tableau UUIDs")
+    if retry is not None and (assessing or args.file):
+        parser.error("Only live migrations accept a retry adapter")
     if args.html and not assessing:
         parser.error("--html requires --assess-only")
     stage_total = (4 if args.html else 3) if assessing else 5
@@ -906,7 +991,7 @@ def main(
     def run_child(name: str, index: int, command: list[str], environment: dict[str, str], output: Path) -> StageResult:
         try:
             options = {"total": stage_total} if stage_total != 5 else {}
-            if name == "bundle" and observer is not None:
+            if name in {"harvest", "reference", "bundle"} and observer is not None:
                 return _run_child(name, index, command, environment, output, observer=observer, **options)
             return _run_child(name, index, command, environment, output, **options)
         except KeyboardInterrupt:
@@ -1000,9 +1085,11 @@ def main(
             "display": display,
             "server": env.get("TABLEAU_SERVER_URL", ""),
             "site": env.get("TABLEAU_SITE", ""),
-            "selection": {"project": args.project, "workbook": args.workbook},
+            "selection": {"workbook_ids": args.workbook_id}
+            if args.workbook_id
+            else {"project": args.project, "workbook": args.workbook},
         },
-        "assessment_scope": "catalogue" if (args.project or args.workbook) and not assessing else "site",
+        "assessment_scope": "catalogue" if kind != "site" else "site",
         "attribution": attribution,
         "front_door": {"env": str(env_path), **_front_door_options(args)},
     }
@@ -1081,6 +1168,8 @@ def main(
             survey_command.extend(["--project", args.project])
         if args.workbook:
             survey_command.extend(["--workbook", args.workbook])
+        for luid in args.workbook_id:
+            survey_command.extend(["--workbook", luid])
         result = run_child("survey", 1, survey_command, child_env, survey_path)
         survey = None
         if assessing and result.code == 1:
@@ -1223,7 +1312,7 @@ def main(
             "--survey",
             str(survey_path),
         ]
-        if args.project or args.workbook:
+        if kind != "site":
             assess_command.append("--catalogue-only")
             print(
                 "assessment mode: catalogue only (workbook, datasource and project listings, plus survey "
@@ -1246,10 +1335,10 @@ def main(
                 degradation_note = "; secondary assessment degradation"
             if not (assessment / "estate.db").is_file():
                 raise EvidenceError("assessment JSON or database is absent")
-            selected_workbooks, project_luid, workbook_luid, catalog_gaps = _resolve_selection(
+            selected_workbooks, project_luid, workbook_ids, catalog_gaps = _resolve_selection(
                 assessment / "estate.db", survey_ids, args
             )
-            expected = _expected_harvest(assessment / "estate.db", project_luid, workbook_luid)
+            expected = _expected_harvest(assessment / "estate.db", project_luid, workbook_ids)
             if {luid for kind, luid in expected if kind == "workbook"} != set(survey_ids):
                 raise EvidenceError("harvest workbook LUIDs do not equal the survey scope")
             required = {("datasource", row["luid"]) for row in survey["required_datasources"]}
@@ -1278,10 +1367,14 @@ def main(
             "--db",
             str(assessment / "estate.db"),
         ]
-        if workbook_luid:
-            harvest_command.extend(["--workbook-id", workbook_luid])
+        if workbook_ids:
+            for luid in workbook_ids:
+                harvest_command.extend(["--workbook-id", luid])
         elif project_luid:
             harvest_command.extend(["--project-id", project_luid])
+        if retry is not None:
+            reused = retry.seed(root, expected)
+            emit({"event": "reuse", "stage": "harvest", "count": reused, "total": len(expected)})
         result = run_child("harvest", 3, harvest_command, child_env, asset_root / "parse-sweep.json")
         if result.code != 0:
             finish(result, 3, "FAILED")
@@ -1307,7 +1400,15 @@ def main(
         ]
         for luid in selected_workbooks:
             oracle_command.extend(["--workbook-id", luid])
-        result = run_child("reference", 4, oracle_command, child_env, oracle_root / "oracle-manifest.json")
+        if len(args.workbook_id) > 1:
+            # One authenticated session, bounded view workers; each view's legs stay serial.
+            oracle_command.extend(["--workers", "4"])
+        if retry is not None:
+            result = _retry_capture(
+                retry, oracle_command[len(common_python) + 1 :], oracle_root / "oracle-manifest.json", emit, env
+            )
+        else:
+            result = run_child("reference", 4, oracle_command, child_env, oracle_root / "oracle-manifest.json")
         if result.code == 0:
             try:
                 manifest = _verify_oracle(oracle_root / "oracle-manifest.json", selected_workbooks)
