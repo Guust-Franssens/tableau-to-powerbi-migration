@@ -14,7 +14,26 @@ this repo before. Read it top to bottom once the day before; use it as a lookup 
 
 ## Start here
 
-Clone the toolkit in Windows PowerShell, then run [session preflight](#11-tooling) from its root:
+**Recommended: GitHub Copilot App on Windows.** Open this repository as a local
+project and start a project chat. Copilot runs [session preflight](#11-tooling).
+If it reports a blocker, resolve it before starting a migration. Don't repeat setup
+in a separate terminal after a successful check.
+
+- **Explore a site:** Ask **“Open Migration Cockpit.”** Review the Tableau server
+  and site in the [connection form](../.github/extensions/t2p-run-overview/README.md#connect-to-tableau).
+  Enter credentials only in the form, never in chat. Choose **Assess entire site**
+  to collect metadata. Preparing selected workbooks is a separate action.
+- **Migrate one workbook:** Attach the file and ask **“Migrate this to Power BI.”**
+  [Continue in that chat](start-with-one-workbook.md) with any requested screenshots.
+
+**Alternative: VS Code.** Open the repository folder and use GitHub Copilot Chat
+in Agent mode. Use the workbook request above or name the exact approved Tableau
+project in chat. These chat workflows don't require the Cockpit panel in VS Code.
+
+### Manual setup, automation and troubleshooting
+
+For a terminal-based workflow, clone the toolkit in Windows PowerShell, then run
+[session preflight](#11-tooling) from its root:
 
 ```powershell
 git clone https://github.com/Guust-Franssens/tableau-to-powerbi-migration.git

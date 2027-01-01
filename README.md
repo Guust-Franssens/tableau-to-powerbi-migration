@@ -4,10 +4,10 @@ For engineers migrating Tableau workbooks (`.twb` / `.twbx`) to a reviewable loc
 Power BI project (PBIP): a semantic model and report. Deterministic conversion and
 GitHub Copilot agents help build, repair and compare the result with Tableau.
 
-**GitHub Copilot is the supported platform.** Use [Migration Cockpit](.github/extensions/t2p-run-overview/README.md)
-in Copilot to explore a Tableau site, plan the migration and track progress. If you need
-a different agent framework, you can adapt the toolkit in a fork. This project doesn't
-develop or support those integrations.
+**Start in the GitHub Copilot App on Windows.** Use
+[Migration Cockpit](.github/extensions/t2p-run-overview/README.md) to explore a Tableau site,
+plan the migration and track progress. GitHub Copilot in **VS Code** is an alternative
+if you prefer working in an editor.
 
 > Unofficial personal/community proof of concept, not an official Microsoft, GitHub
 > or Tableau product, nor sponsored, endorsed or maintained by them. Contributors
@@ -19,9 +19,17 @@ develop or support those integrations.
 
 ## Get started
 
-**[Set up the toolkit and start a migration](docs/operator-runbook.md#start-here).**
-The setup instructions route you to an approved live Tableau project or the
-local-workbook guide. Just browsing? No installation is needed.
+Open this repository as a local project in the **GitHub Copilot App**. Start a chat
+in the project so Copilot can check the required tools. Then choose your starting point:
+
+- **A Tableau site:** Ask **“Open Migration Cockpit.”** Review the connection before
+  choosing **Assess entire site**. Opening the Cockpit alone doesn't start a scan.
+- **[One workbook](docs/start-with-one-workbook.md):** Attach a `.twb` or `.twbx` and
+  ask **“Migrate this to Power BI.”** Send any requested screenshots in the same chat.
+
+In VS Code, open the repository folder and use Copilot Chat in Agent mode.
+For [setup, automation or troubleshooting](docs/operator-runbook.md#start-here),
+see the operator runbook. You don't need to type CLI commands to start in the App.
 
 ## Before you run
 
@@ -43,5 +51,8 @@ local-workbook guide. Just browsing? No installation is needed.
 - [Capabilities and limitations](docs/capabilities-and-limitations.md): what needs verification.
 - [Documentation map](docs/INDEX.md): operations, architecture and reference.
 - [Contributing](CONTRIBUTING.md): development and review.
+
+GitHub Copilot is the supported platform. Ports to other agent frameworks belong in
+independently maintained forks.
 
 [MIT license](LICENSE).
