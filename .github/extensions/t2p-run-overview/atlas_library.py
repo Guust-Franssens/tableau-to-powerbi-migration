@@ -115,7 +115,13 @@ def entry(path: Path) -> dict | None:
     if reason or not manifest or not work_dirs.check_run_location(manifest, path).is_intact:
         return None
     scope = manifest.get("scope")
-    if not isinstance(scope, dict) or scope.get("kind") not in ("site", "project", "workbook", "workbook_batch"):
+    if not isinstance(scope, dict) or scope.get("kind") not in (
+        "site",
+        "project",
+        "workbook",
+        "workbook_batch",
+        "datasource",
+    ):
         return None
     context = status._site_context(scope, status._assessment_scope(manifest, scope))
     if not context["site_key"] or context["assessment_scope"] == "unknown":

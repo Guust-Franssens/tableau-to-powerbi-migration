@@ -46,7 +46,7 @@ export function saveConnection(fields, expected) {
 // writes subsequent updates to disk, so closing the panel cannot cancel a run.
 export function planRequest(request) {
     return new Promise(resolveResult => {
-        const detached = request.action === "prepare" || request.action === "fresh";
+        const detached = ["prepare", "fresh", "model"].includes(request.action);
         const args = detached && process.platform === "win32" ? ["-B", worker, "plan"] : ["-B", join(dirname(adapter), "atlas_plan.py")];
         const child = spawn(process.platform === "win32" ? "python" : "python3", args, {
             cwd: root, env: childEnv(), windowsHide: true, detached,

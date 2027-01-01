@@ -82,6 +82,7 @@ test("migration plan uses unique workbook IDs, never names or candidate referenc
         assert.equal((await post("save", ids)).error, "invalid");
     assert.equal((await post("prepare", ["one"])).error, "scope");
     assert.equal((await post("fresh", ["one"])).error, "scope");
+    assert.equal((await post("model", [], {sourceIds:["sales"], sourceId:"sales"})).error, "scope");
     assert.equal(calls.length, 0);
     assert.deepEqual(await post("save", ["one"]), {ids: ["one"]});
     local = true;
@@ -97,6 +98,10 @@ test("migration plan uses unique workbook IDs, never names or candidate referenc
     await post("save", [], {sourceIds: ["sales"]});
     assert.deepEqual(calls.at(-1).sourceIds, ["sales"]);
     assert.deepEqual(calls.at(-1).ids, []);
+    assert.equal((await post("model", ["one"], {sourceIds:["sales"], sourceId:"one"})).error, "scope");
+    await post("model", ["one"], {sourceIds:["sales"], sourceId:"sales", command:"ignored"});
+    assert.equal(calls.at(-1).sourceId, "sales");
+    assert.equal(calls.at(-1).command, undefined);
 });
 
 function planRenderer(t) {
@@ -111,6 +116,45 @@ function planRenderer(t) {
         querySelectorAll: () => [], matches: () => false,
     });
 }
+
+test("a model-only plan starts one explicit source and shows the last checked handoff", async t => {
+    const h = planRenderer(t);
+    const source = {luid:"sales", name:"Sales", consumers:[]};
+    let started = false;
+    const plan = migrationPlan(h, {canPrepare:true, run:"local", generation:1},
+        {workbooks:[], datasources:[source], ambiguous_references:[]}, {
+            included:new Set(), includedSources:new Set(["sales"]), sourceName:s => s.name, percent:String,
+            api:async (_, body) => {
+                if (body.action !== "read") {
+                    assert.equal(body.action, "model");
+                    assert.equal(body.sourceId, "sales");
+                    assert.deepEqual(body.ids, []);
+                    started = true;
+                }
+                const row = {state:"prepared", code:0, bundleExit:0, run:"run", unit:"Sales", package:{
+                    state:"ready", assembled:true, selfContained:true, hasSpec:true, assemblyExit:0,
+                    readiness:"START_READY", readinessExit:0}};
+                return {ids:[], sourceIds:["sales"], results:{}, batch:[], revision:Number(started),
+                    modelResults:started ? {sales:row} : {}};
+            },
+        });
+    await new Promise(resolve => setImmediate(resolve));
+    function find(label) {
+        const nodes = [plan.draw()];
+        for (const node of nodes) {
+            if (node.children.includes(label)) return node;
+            nodes.push(...node.children.filter(child => child?.tag));
+        }
+        return null;
+    }
+    assert.equal(started, false);
+    assert.equal(find("Continue with Copilot"), null);
+    await find("Prepare model").onclick();
+    assert.equal(started, true);
+    assert.ok(find("Ready for Copilot"));
+    assert.ok(find("Continue with Copilot"));
+    plan.dispose();
+});
 
 test("bulk undo preserves earlier picks and model and workbook selections have separate identities", async t => {
     const h = planRenderer(t);

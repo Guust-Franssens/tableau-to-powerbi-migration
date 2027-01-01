@@ -29,7 +29,7 @@ const remedies = {
     bundle: "Atlas couldn’t finish building the Power BI project. Open the run to check what was saved before trying again.",
 };
 const errors = {
-    scope: "Workbook identities or the local assessment changed. Refresh and review the selection.",
+    scope: "The selected items or local assessment changed. Refresh and review the selection.",
     connection: "Check the saved connection for this assessment’s Tableau site before preparing.",
     storage: "Private plan storage is unavailable. Check that _runs is ignored by Git.",
     shortRoot: "Atlas couldn’t use the local preparation folder. Check write access before retrying.",
@@ -331,7 +331,7 @@ export function migrationPlan(h, view, estate, {bookName, projectOf, inventory, 
     }
     let state, timer, ticker, observedAt, disposed = false, busy = null, blocked = false;
     let selected = new Set(), undo = null, undoTimer;
-    const disabled = () => !state || busy === "prepare" || busy === "fresh" || blocked || state.running;
+    const disabled = () => !state || ["prepare", "fresh", "model"].includes(busy) || blocked || state.running;
     const button = (text, onclick, cls = "") => h("button", {type: "button", class: cls, onclick}, text);
     const pauseUndo = () => clearTimeout(undoTimer);
     const toast = h("div", {class: "plan-undo", role: "status", hidden: true,
@@ -353,7 +353,10 @@ export function migrationPlan(h, view, estate, {bookName, projectOf, inventory, 
     function paint() {
         if (disposed) return;
         notice.classList.toggle("saving", !!busy);
-        if (state?.running && !blocked) {
+        if (state?.modelOperation && !blocked) {
+            tab.replaceChildren(h("span", {class: "scan-spinner", "aria-hidden": "true"}), "Preparing model");
+            tab.title = sourceName(models.get(state.modelOperation));
+        } else if (state?.running && !blocked) {
             const active = activePreparation(state);
             tab.replaceChildren(h("span", {class: "scan-spinner", "aria-hidden": "true"}),
                 state.packaging ? `Packaging ${state.packaging.completed ?? active.position}/${state.packaging.total}` : state.shared ? `Preparing ${state.batch.length}` :
@@ -371,17 +374,17 @@ export function migrationPlan(h, view, estate, {bookName, projectOf, inventory, 
         if (page.isConnected) draw();
     }
 
-    async function request(action, keys) {
+    async function request(action, keys, sourceId) {
         if (busy || (disposed && action !== "save")) return;
         busy = action;
-        if (action === "prepare" || action === "fresh") dismissUndo();
+        if (["prepare", "fresh", "model"].includes(action)) dismissUndo();
         if (action !== "read") {
             notice.textContent = action === "save" ? "Saving selection…" : "Starting preparation…";
             paint();
         }
         let next;
         try {
-            next = await api("/api/plan", {action, ...selectionIds(keys ?? []), revision: state?.revision, generation: view.generation, run: view.run});
+            next = await api("/api/plan", {action, sourceId, ...selectionIds(keys ?? []), revision: state?.revision, generation: view.generation, run: view.run});
         } catch {
             next = {error: "unavailable"};
         }
@@ -595,20 +598,44 @@ export function migrationPlan(h, view, estate, {bookName, projectOf, inventory, 
                 consumers.length ? h("p", {}, consumers.map(bookName).join(" · ")) : null,
                 !compatible ? h("p", {}, "Review multiple or unresolved data sources before requesting a shared model.") : null,
                 linked.length > consumers.length ? addButton(linked, "Add linked workbooks") : null));
-        const actions = h("div", {class: "plan-actions"},
-            planned ? h("span", {class: "plan-state"}, !compatible ? "Review links" :
-                consumers.length > 1 ? "Shared model" : "Model planned") : sourceButton(source));
+        const row = state.modelResults?.[source.luid];
+        const ready = canHandoff(row) && row.code === 0;
+        const active = state.modelOperation === source.luid;
+        const phase = {preflight: "Checking tools", harvest: "Verifying and downloading", bundle: "Building model",
+            package: "Packaging model", readiness: "Checking handoff"}[row?.phase];
+        const actions = h("div", {class: "plan-actions"});
+        if (!planned) actions.append(sourceButton(source));
+        else if (active) actions.append(h("span", {role: "status"}, blocked ? "Last update unavailable" : `${phase}…`));
+        else if (ready) actions.append(h("span", {class: "plan-state"}, "Ready for Copilot"));
+        else if (view.canPrepare && !state.running) {
+            const prepare = button(row ? "Start model fresh" : "Prepare model",
+                () => request("model", [...selected], source.luid), "plan-primary");
+            prepare.disabled = disabled() || !!busy;
+            prepare.title = "Download and package this source only. Keep earlier runs and leave linked workbooks unchanged.";
+            actions.append(prepare);
+        } else actions.append(h("span", {class: "plan-state"}, "Model planned"));
+        if (planned && row && !active) {
+            const message = ready ? "Model-only handoff passed. Data access and report bindings are not verified." :
+                row.problem === "connection" ? errors.connection :
+                row.state === "interrupted" ? "Model preparation was interrupted." :
+                row.phase === "preflight" && !row.run ? "Check the source identity and refresh the site assessment." :
+                row.phase === "harvest" ? "Check the connection and source revision. Refresh the assessment if the source changed." :
+                `Stopped: ${phase ?? "model preparation"}. Review the saved run.`;
+            details.append(h("p", {class: "muted"}, message));
+            if (row.run) details.append(button("Open model run →", () => openRun(row.run), "guide-link"));
+            if (!ready) actions.prepend(h("span", {class: "plan-state"}, "Needs review"));
+        }
         const remove = planned && !state.running ? h("button", {type: "button", class: "plan-remove",
             disabled: disabled(), title: "Remove model from plan", "aria-label": `Remove model ${sourceName(source)} from plan`,
             onclick: () => select([key], false)}, "×") : null;
         const item = h("article", {class: "plan-item model-item"}, details, actions, remove);
-        if (planned && !state.running && !busy && !blocked) {
-            const requestText = `Use the saved Tableau assessment at ${view.run}. Verify site and current source identity before work.
+        if (planned && !state.running && !busy && !blocked && (ready || !view.canPrepare)) {
+            const requestText = `${ready ? `Use the existing model package at ${row.run}\\packages\\${row.unit}. Do not rerun conversion or repackage.` : `Use the saved Tableau assessment at ${view.run}.`} Verify site and current source identity before work.
 Published data source LUID: ${source.luid}
 Build and validate one reusable Power BI semantic model for this source only. Do not start report work or deploy.
 ${consumers.length ? `Downstream context only, not a report request: ${consumers.map(b => b.luid).join(", ")}.` : ""}
 Review existing work first. Stop on ambiguous identity or incompatible bindings. Require current package START_READY and exit 0 before builder or validator work. Return the verified model, its package location and limitations for review before any report handoff.`;
-            details.append(handoff(requestText, "Prepare model with Copilot"));
+            details.append(handoff(requestText, ready ? "Continue with Copilot" : "Prepare model with Copilot"));
         }
         return item;
     }
@@ -725,7 +752,7 @@ Review existing work first. Stop on ambiguous identity or incompatible bindings.
         const planned = sourceIds.map(id => models.get(id));
         const projects = new Set([...rows, ...planned].map(book => book.project_luid).filter(Boolean));
         const sources = new Set([...planned, ...rows.flatMap(book => providers.get(book.luid) ?? [])]);
-        const groups = planGroups(rows, state);
+        const groups = planGroups(rows, state.modelOperation ? {...state, running: false} : state);
         const pending = groups.pending.length + groups.retry.length;
         const actions = h("div", {class: "plan-actions"});
         if (!disabled()) {
@@ -747,7 +774,7 @@ Review existing work first. Stop on ambiguous identity or incompatible bindings.
             actions.append(fresh);
         }
         const opened = new Set([...page.querySelectorAll(".plan-item > details:first-child[open]")].map(el => el.parentElement.dataset.id));
-        const card = state.running || state.batch.some(id => selected.has(id)) ? progressCard() : null;
+        const card = !state.modelOperation && (state.running || state.batch.some(id => selected.has(id))) ? progressCard() : null;
         const sections = [[blocked ? "Last known activity" : "In this batch", blocked || state.shared ? groups.running : []], ["Needs follow-up", groups.attention],
             ["To retry", groups.retry], [state.running ? "Queued" : "To prepare", groups.pending], ["Ready for review", groups.prepared]];
         const items = sections.flatMap(([name, group]) => {
@@ -760,10 +787,10 @@ Review existing work first. Stop on ambiguous identity or incompatible bindings.
             })];
         });
         const description = state.running ? (blocked ? "Live updates unavailable. Refresh to check progress." : "You can keep exploring or close this panel.") :
-            !rows.length ? "Expand a source to request a model or add linked workbooks." :
             !view.canPrepare ? "Planning only. Preparation requires a local site assessment." :
+            !rows.length ? "Prepare one model at a time. Linked workbooks won’t run." :
             groups.retry.length ? "Retry reuses verified work. Start fresh repeats all steps for every selected workbook. Earlier files are kept." :
-            sources.size ? "Prepare converts workbooks and collects dependencies. Expand a planned model to work on it first." :
+            sources.size ? "Workbook preparation collects dependencies. Prepare a model separately to work on it first." :
             pending ? `Downloads from ${view.snapshot.envelope.site_context.site}, converts and packages locally. No AI agents or deployment.` :
             groups.attention.length ? "Expand a workbook to see what needs attention." :
             "Prepared locally. Visual and data checks are still required.";

@@ -99,6 +99,10 @@ def store(path: Path, plan: dict) -> None:
 
 def interrupt(plan: dict) -> None:
     """A free plan lock proves no worker is still writing this batch."""
+    if source := plan.pop("modelOperation", None):
+        plan["modelResults"][source]["state"] = "interrupted"
+        plan["running"] = False
+        return
     plan.update(running=False, stopped="interrupted")
     if current := plan.pop("packaging", None):
         for key in plan["batch"]:
@@ -116,7 +120,7 @@ def interrupt(plan: dict) -> None:
                 result.update(run=operation["run"], stages=operation["stages"])
 
 
-def matches_assessment(request: dict, ids: list[str]) -> bool:
+def matches_assessment(request: dict, ids: list[str], *, models: bool = False) -> bool:
     """Re-admit the local snapshot and every ID immediately before downloading."""
     run = Path(request["run"])
     if run.parent != assess_site.ROOT / "_runs" or run.resolve() != run:
@@ -124,7 +128,7 @@ def matches_assessment(request: dict, ids: list[str]) -> bool:
     snapshot, _ = run_status.build_status(run, workspace=True)
     context = snapshot.get("site_context") or {}
     planning = snapshot.get("planning") or {}
-    counts = Counter(book["luid"] for book in planning.get("workbooks", []))
+    counts = Counter(item["luid"] for item in planning.get("datasources" if models else "workbooks", []))
     return (
         snapshot.get("intent") == "assessment"
         and context.get("assessment_scope") == "site"
@@ -581,6 +585,77 @@ def launch(path: Path, plan: dict, request: dict, stream: TextIO) -> None:
         prepare(path, plan, dict(request, retry=retry if retry.sources else None), target.get("revision", ""))
 
 
+def launch_model(path: Path, plan: dict, request: dict, stream: TextIO) -> None:
+    """One explicit source action; preserve the workbook batch and its retry history."""
+    source = request.get("sourceId")
+    if (
+        not start_migration.valid_workbook_ids([source])
+        or source not in plan.get("sourceIds", [])
+        or request.get("sourceIds") != plan["sourceIds"]
+        or request.get("ids") != plan["ids"]
+        or not matches_assessment(request, [source], models=True)
+    ):
+        assess_site.emit(stream, error="scope")
+        return
+    with assess_site.operation_lock():
+        target = assess_site.preview()
+        if not target.get("revision") or target.get("siteKey") != request["site"]:
+            assess_site.emit(stream, error="connection")
+            return
+        results = plan.setdefault("modelResults", {})
+        row = results[source] = queued(source, results.get(source, {}))
+        row.update(state="running", phase="preflight")
+        plan.update(running=True, modelOperation=source)
+        store(path, plan)
+        assess_site.emit(stream, **plan)
+        stream.close()
+        _prepare_model(path, plan, request, target["revision"])
+
+
+def _prepare_model(path: Path, plan: dict, request: dict, revision: str) -> None:
+    row = plan["modelResults"][plan["modelOperation"]]
+    scope = ["--datasource-id", row["id"], "--from-assessment", request["run"]]
+
+    def progress(phase: str) -> None:
+        row["phase"] = phase
+        store(path, plan)
+
+    def observe(event: dict) -> None:
+        if event["event"] == "allocated":
+            row["run"] = event["run"]
+            store(path, plan)
+        if event["event"] == "stage" and event["stage"] in {"preflight", "harvest", "bundle"}:
+            stage = event["stage"]
+            ok = event["state"] == "ok" and event["native_exit_code"] == 0
+            row["stages"][stage] = "ok" if ok else "failed"
+            if stage == "bundle":
+                row["bundleExit"] = event["native_exit_code"]
+            if ok:
+                if assess_site.preview().get("revision") != revision:
+                    raise assess_site.ConnectionChanged
+                progress({"preflight": "harvest", "harvest": "bundle", "bundle": "package"}[stage])
+
+    try:
+        if row["short"]:
+            parent = start_migration.SHORT_RUNS_PARENT
+            if not parent.is_absolute() or (parent / "_runs").resolve() != parent / "_runs":
+                raise ValueError("Unsafe short runs location")
+            scope.extend(["--runs-parent", str(parent)])
+        row["code"] = assess_site.front_door(request["session"], revision, scope, observe)
+        row["state"] = "failed"
+        if row["code"] == 0 and all(row["stages"].get(key) == "ok" for key in ("preflight", "harvest", "bundle")):
+            atlas_package.package_model(row, request["site"], progress)
+            if row["package"]["state"] == "ready":
+                row["state"] = "prepared"
+    except assess_site.ConnectionChanged:
+        row.update(state="failed", problem="connection")
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, SystemExit):
+        row.update(state="failed", problem="evidence")
+    plan.pop("modelOperation")
+    plan["running"] = False
+    store(path, plan)
+
+
 def _emit_plan(stream: TextIO, plan: dict, site: str) -> None:
     """Overlay build evidence for blocked groups on display only, never on retry or handoff."""
     groups: dict[Path, list[str]] = {}
@@ -632,6 +707,9 @@ def handle(request: dict, stream: TextIO) -> None:
             elif request["action"] in {"prepare", "fresh"}:
                 uuid.UUID(request["session"])
                 launch(path, plan, request, stream)
+            elif request["action"] == "model":
+                uuid.UUID(request["session"])
+                launch_model(path, plan, request, stream)
             else:
                 assess_site.emit(stream, error="invalid")
     except BlockingIOError:
