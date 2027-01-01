@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Migration progress</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+body { font-variant-numeric: tabular-nums; }
+.wrap { max-width: 690px; padding: 22px clamp(16px, 5vw, 32px); margin: auto; }
+.masthead .wrap { position: relative; }
+.masthead svg { position: absolute; right: 0; bottom: 0; width: 65%; opacity: .25; }
+.eyebrow, h2 { font-size: 11px; line-height: 16px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; }
+.eyebrow { color: #98e2d2; }
+h1 { font-size: clamp(20px, 5vw, 26px); line-height: 1.3; margin: 6px 0 0; font-weight: 600; letter-spacing: -.035em; }
+h2 { margin: 24px 0 10px; color: var(--muted); }
+.split { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
+#feed { color: var(--accent); font-weight: 600; }
+#feed::before, .marker { content: ""; display: inline-block; width: 8px; height: 8px; background: currentColor; border-radius: 50%; margin-right: 7px; }
+#feed[data-off] { color: var(--muted); }
+.note, time, .detail { font-size: 12px; line-height: 18px; color: var(--muted); }
+.focus { margin-top: 16px; padding: 18px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--bg)); background: var(--soft); border-radius: 14px; }
+.focus .split { font-size: 13px; color: var(--accent); font-weight: 600; }
+.focus h3 { font-size: 21px; line-height: 1.25; font-weight: 600; margin: 12px 0; letter-spacing: -.03em; }
+.detail { padding-top: 10px; border-top: 1px solid var(--rule); }
+.concurrent { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+ol { list-style: none; margin: 0; padding: 0; }
+li { display: grid; grid-template-columns: 50px 16px 1fr; gap: 6px; position: relative; padding: 9px 0; align-items: baseline; }
+li:not(:last-child)::before { content:""; position:absolute; top: 24px; left: 60px; height: calc(100% - 8px); border-left: 1px solid var(--line); }
+.marker { color: var(--muted); margin: 0; width: 9px; height: 9px; border: 2px solid currentColor; background: var(--bg); }
+li[data-alert] .marker, li[data-alert] .note { color: var(--warn); }
+li strong { font-weight: 550; }
+footer { margin-top: 18px; border-top: 1px solid var(--rule); padding-top: 14px; }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <svg viewBox="0 0 320 120" fill="none" stroke="#8afce2" aria-hidden="true">
+    <defs><path id="wave" d="M0 122 Q90 120 145 65 T330 10"/></defs>
+    <use href="#wave"/><use href="#wave" y="8"/><use href="#wave" y="16"/><use href="#wave" y="24"/>
+    <use href="#wave" y="32"/><use href="#wave" y="40"/><use href="#wave" y="48"/><use href="#wave" y="56"/>
+  </svg>
+  <div class="wrap"><div class="eyebrow">Tableau to Power BI</div><h1>Workbook migration</h1></div>
+</header>
+<main class="wrap">
+  <div class="split"><span id="feed" role="status" data-off>Connecting</span><span class="note" id="since"></span></div>
+  <section class="focus" aria-labelledby="task">
+    <div class="split"><span id="role">This session</span><span id="elapsed"></span></div>
+    <h3 id="task" aria-live="polite">Waiting for activity</h3>
+    <div class="detail" id="signal">You can keep using chat.</div>
+  </section>
+  <div id="others" class="concurrent"></div>
+  <h2>Recent handoffs</h2>
+  <ol id="recent"></ol>
+  <div class="note" id="empty">Agent handoffs will appear here as they happen.</div>
+  <footer class="note">Only activity observed while this panel is open is shown. An agent returning is not a sign-off. Look in chat for decisions and the final comparison.</footer>
+</main>
+<script type="module" src="/activity.js"></script>
+</body>
+</html>

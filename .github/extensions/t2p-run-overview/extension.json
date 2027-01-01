@@ -5,18 +5,20 @@
     {
       "id": "t2p-run-overview",
       "displayName": "Migration Cockpit",
-      "description": "Open Migration Cockpit to assess Tableau sites, prepare Power BI projects and review saved runs. Opening never starts a scan.",
+      "description": "Open Migration Cockpit for assessment and saved runs, or use activity:true for live workbook agent progress in this session.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "run": { "type": "string", "description": "Absolute local run folder to show. Optional; can also be entered in the panel." }
+          "run": { "type": "string", "description": "Absolute local run folder to show. Optional; can also be entered in the panel." },
+          "activity": { "type": "boolean", "const": true, "description": "Watch this session's workbook agents only. Do not pass a run." }
         },
+        "maxProperties": 1,
         "additionalProperties": false
       },
       "actions": [
         {
           "name": "refresh",
-          "description": "Re-read the selected run via run_status.py. Returns only state and counts, no run contents."
+          "description": "Re-read the selected run or report observed agent activity counts. No run contents."
         }
       ]
     }

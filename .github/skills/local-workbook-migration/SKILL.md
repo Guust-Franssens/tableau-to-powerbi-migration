@@ -22,7 +22,11 @@ The toolkit calls the installed engine. Do not also start its standalone skill o
    >
    > I'll continue automatically when you attach them. No message needed.
 
-3. **References ready:** check delivery and dispatch `@tableau-migrator` in this turn. A conversion
+3. **References ready:** check delivery. Before dispatch, if the Copilot App advertises `activity`
+   on `t2p-run-overview`, open that canvas once with `instanceId: workbook-activity` and
+   `input: {"activity": true}`. Do not pass a run path or reopen a panel the user closed.
+   If unavailable, continue without it. Never wait for the panel or treat activity as proof.
+   Dispatch `@tableau-migrator` in this turn. A conversion
    summary is not a handoff. Keep package readiness, human stops and independent validation intact.
    After recovery is verified, continue the same assignment without another "continue".
    If Desktop is busy, coordinate with its owner, do safe offline work and resume when available.
@@ -32,10 +36,14 @@ The toolkit calls the installed engine. Do not also start its standalone skill o
    supported: use the Copilot App browser canvas with the local file URI, or an available
    server-free HTML preview to the side in VS Code. Verify it renders; otherwise link the file.
    Never start a server or upload it.
-   Lead with the comparison and draft/complete verdict, not a technical recap. Link the PBIP,
-   disclose outstanding limits and offer **Open in Power BI Desktop**. Only reopen on request.
+   Lead with the comparison, draft/complete verdict and PBIP link. State material differences and
+   unverified scope once (including numbers not compared with Tableau). Do not repeat accepted
+   differences, narrate approval mechanics or offer another repair after the three-round cap.
+   Offer **Open in Power BI Desktop**. Only reopen on request.
    If already requested, open the saved PBIP once safe without asking again. Finish any pending
    comparison first unless the user explicitly wants to inspect the draft now. Never close a
    window handed to the user; resume pending review after they release it.
 
+Keep chat for action needed and the result. Without a live panel, give a brief milestone when
+control returns after substantial work. No internal scheduling, tool logs or duplicate updates.
 Never infer deployment consent.

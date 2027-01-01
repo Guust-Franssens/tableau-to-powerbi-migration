@@ -1,5 +1,5 @@
 // Wiring only: declarations live in extension.json; the panel server is in server.mjs.
-import { createCanvas, joinSession } from "@microsoft/copilot-sdk/extension";
+import { CanvasError, createCanvas, joinSession } from "@microsoft/copilot-sdk/extension";
 import manifest from "./extension.json" with { type: "json" };
 import { createPanel } from "./server.mjs";
 import { discoverRuns } from "./status.mjs";
@@ -11,6 +11,10 @@ const actionHandlers = {
     // Agent-facing: returns state and counts only, never run contents.
     refresh: async (ctx) => {
         const panel = panels.get(ctx.instanceId);
+        if (panel?.activity) {
+            const {current, recent} = panel.activity.snapshot();
+            return {state: "activity", activeAgents: current.length, recentHandoffs: recent.length};
+        }
         if (!panel?.state.run) return { state: "no-run-selected" };
         await panel.refresh();
         const snap = panel.state.snapshot;
@@ -30,7 +34,17 @@ await joinSession({
                 actions: declaration.actions?.map((action) => ({ ...action, handler: actionHandlers[action.name] })),
                 open: async (ctx) => {
                     let panel = panels.get(ctx.instanceId);
-                    if (!panel) {
+                    const activity = ctx.input?.activity === true;
+                    if (panel && Boolean(panel.activity) !== activity) {
+                        throw new CanvasError("different_view", "Use a separate panel for workbook activity.");
+                    }
+                    if (!panel && activity) {
+                        if (typeof ctx.session?.on !== "function") {
+                            throw new CanvasError("activity_unavailable", "This host does not provide session activity.");
+                        }
+                        panel = await createPanel({activitySession: ctx.session});
+                        panels.set(ctx.instanceId, panel);
+                    } else if (!panel) {
                         const resume = !ctx.input?.run && pending.get(ctx.sessionId);
                         panel = await createPanel({ run: ctx.input?.run ?? null, workspacePath: ctx.session?.workspacePath, sessionId: ctx.sessionId, resume, discover: discoverRuns });
                         if (resume) pending.delete(ctx.sessionId);
@@ -38,7 +52,7 @@ await joinSession({
                     } else if (ctx.input?.run && ctx.input.run !== panel.state.run) {
                         await panel.select(ctx.input.run);
                     }
-                    return { title: declaration.displayName, url: panel.url };
+                    return { title: activity ? "Migration progress" : declaration.displayName, url: panel.url };
                 },
                 onClose: async (ctx) => {
                     const panel = panels.get(ctx.instanceId);
