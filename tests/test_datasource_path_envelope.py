@@ -65,6 +65,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import engine_source  # noqa: E402  # pylint: disable=wrong-import-position
+import check_connection_fidelity  # noqa: E402  # pylint: disable=wrong-import-position
 import run_estate  # noqa: E402  # pylint: disable=wrong-import-position
 from check_path_ceiling import DIR_CEILING, FILE_CEILING, utf16_len  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -171,6 +172,41 @@ def requires_engine(test):
 
 
 # -- the fixture INPUT (no engine; this half runs in CI) -------------------------------------------
+@requires_engine
+def test_standalone_database_partitions(tmp_path: Path) -> None:
+    """Run the native emitter, not the coordinator's synthetic report double."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    fixtures = REPO / "tests" / "fixtures"
+    snow = (fixtures / "Meridian_Custom_SQL_Snowflake.tds").read_text(encoding="utf-8-sig")
+    classes = {"sqlserver", "mysql", "postgres", "redshift", "trino", "presto", "starburst", "snowflake"}
+    for kind in classes:
+        text = snow.replace('class="snowflake"', f'class="{kind}" port="443" catalog="sales"')
+        (assets / f"{kind}.tds").write_text(text, encoding="utf-8")
+    (assets / "databricks.tds").write_bytes((fixtures / "Meridian_Custom_SQL_Databricks.tds").read_bytes())
+    out = tmp_path / "bundle"
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(engine_source.engine_scripts_dir() / "migrate_estate.py"),
+            "-i",
+            str(assets),
+            "-o",
+            str(out),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=180,
+    )
+    rows = json.loads((out / "report.json").read_bytes())["datasources"]
+    assert {row["connector"] for row in rows} == classes | {"databricks"}
+    for row in rows:
+        model = next((out / row["pbip_folder"]).parent.glob("*.SemanticModel"))
+        assert check_connection_fidelity.standalone_source_issue(model, row) is None, row["connector"]
+        assert check_connection_fidelity.standalone_source_issue(model, dict(row, m_connector="Sql.NotReal"))
+
+
 def _fixture_root() -> ET.Element:
     return ET.parse(MATRIX_SOURCES[SWAP_UNIT]).getroot()
 

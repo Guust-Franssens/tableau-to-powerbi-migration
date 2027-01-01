@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import run_estate as estate  # pylint: disable=wrong-import-position
+import run_status  # pylint: disable=wrong-import-position
 import work_dirs  # pylint: disable=wrong-import-position
 
 LUID = "abcdefab-1234-4321-aaaa-111111111111"
@@ -62,6 +63,7 @@ def _emit(_engine: Path, assets: Path, bundle: Path, _dax: Path | None) -> tuple
     }
     manifest = {"source_kind": "LocalFilesSource", "assets": [asset]}
     row = {"name": "Orders", "source_id": str(path), "status": "migrated", "pbip_folder": "pbip/Orders/Orders.pbip"}
+    row.update(tables=["Orders"], connector="sqlserver", m_connector="Sql.Database")
     _write(bundle / "input_manifest.json", manifest)
     _write(bundle / "report.json", {"workbooks": [], "datasources": [row], "input_manifest": manifest})
     project = bundle / "pbip" / "Orders"
@@ -74,9 +76,10 @@ def _emit(_engine: Path, assets: Path, bundle: Path, _dax: Path | None) -> tuple
     _write(model / "definition.pbism", {})
     tables = model / "definition" / "tables"
     tables.mkdir(parents=True)
-    (tables.parent / "model.tmdl").write_text("model Model\n", encoding="utf-8")
+    (tables.parent / "model.tmdl").write_text("model Model\nref table Orders\n", encoding="utf-8")
     (tables / "Orders.tmdl").write_text(
-        'table Orders\n\tpartition Orders = m\n\t\tsource = Sql.Database("example.invalid", "Orders")\n',
+        'table Orders\n\tpartition Orders = m\n\t\tsource = let Source = Sql.Database("example.invalid", "Orders"), '
+        'Result = Value.NativeQuery(Source, "select 1") in Result\n',
         encoding="utf-8",
     )
     return 0, ""
@@ -336,10 +339,12 @@ def test_native_project_and_companion_evidence(run: work_dirs.RunPaths, fault: s
     [
         ("#table(type table [], {})", False),
         ('#table({"Id"}, {})', False),
-        ('Sql.Database("example.invalid", "Orders")', True),
-        ('StarburstPresto.Contents("example.invalid", 443, "Orders")', True),
-        ('StarburstPresto.Unknown("example.invalid")', False),
-        ('Csv.Document(File.Contents("orders.csv"))', True),
+        ('let S = Sql.Database("host","db"), T = S{[Item="Orders"]}[Data] in T', True),
+        ('let S = Sql.NoSuchFunction("host"), T = S{[Item="Orders"]}[Data] in T', False),
+        ('let S = Sql.Database("host","db"), T = #table({"Id"}, {}) in T', False),
+        ('#table({"Label"}, {{"StarburstPresto.Contents("}})', False),
+        ('#table({"Id"}, {}) // Sql.Database("host","db")', False),
+        ('Csv.Document(File.Contents("orders.csv"))', False),
     ],
 )
 def test_provider_source_evidence(
@@ -365,7 +370,7 @@ def test_provider_source_evidence(
 def test_provider_needs_a_source_partition(
     run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch, keep_source: bool
 ) -> None:
-    """A stub is not a source, but a separate real source still qualifies."""
+    """A real sibling cannot certify an unfinished source table."""
     _land(run)
 
     def emit(engine: Path, assets: Path, bundle: Path, dax: Path | None) -> tuple[int, str]:
@@ -379,7 +384,31 @@ def test_provider_needs_a_source_partition(
         return result
 
     monkeypatch.setattr(estate, "run_engine", emit)
-    assert estate.main(_args(run)) == (estate.EXIT_OK if keep_source else estate.EXIT_VALIDATION_UNAVAILABLE)
+    assert estate.main(_args(run)) == estate.EXIT_VALIDATION_UNAVAILABLE
+    snapshot, _ = run_status.build_status(run.root, workspace=True)
+    assert snapshot["units"][0]["stage"] == "failed"
+    assert snapshot["recorded_failures"][0]["last_observed"]["exit_code"] == 13
+    assert "Dispatch" not in snapshot["next_action"]["headline"]
+
+
+def test_interrupted_model_rerun_invalidates_success(run: work_dirs.RunPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A previous adjudication cannot authorize a replacement engine output."""
+    _land(run)
+    assert estate.main(_args(run)) == 0
+    assert run_status.model_conversion_passed(run.root)
+    snapshot, _ = run_status.build_status(run.root)
+    assert "Dispatch" not in snapshot["next_action"]["headline"]
+
+    def stop(*_args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(estate, "run_engine", stop)
+    with pytest.raises(KeyboardInterrupt):
+        estate.main([*_args(run), "--accept-engine-version-change"])
+    assert not run_status.model_conversion_passed(run.root)
+    snapshot, _ = run_status.build_status(run.root)
+    assert snapshot["units"][0]["stage"] == "unknown"
+    assert "Dispatch" not in snapshot["next_action"]["headline"]
 
 
 def test_empty_shipping_model_cannot_ride_on_pristine_model(

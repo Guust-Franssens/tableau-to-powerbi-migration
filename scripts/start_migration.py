@@ -1021,9 +1021,12 @@ def verified_model(root: Path, luid: str) -> str:
     """Use the native selection, working model and receipt, not a guessed folder name."""
     import migration_bundle  # pylint: disable=import-outside-toplevel
     import run_estate  # pylint: disable=import-outside-toplevel
+    import run_status  # pylint: disable=import-outside-toplevel,cyclic-import
     from engine_source import resolve_engine  # pylint: disable=import-outside-toplevel
 
     bundle = root / "bundle"
+    if not run_status.model_conversion_passed(root):
+        raise EvidenceError("Standalone model adjudication missing or unsuccessful")
     provider = run_estate.provider_input(root / "assets", bundle, luid, resolve_engine())
     report = _read_json(bundle / "report.json", "model report")
     receipt, gap = run_estate.read_engine_receipt(bundle)

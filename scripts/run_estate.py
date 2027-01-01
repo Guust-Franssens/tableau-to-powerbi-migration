@@ -172,7 +172,8 @@ from typing import Any, NamedTuple
 
 from lxml import etree
 
-from check_empty_model import CATEGORY_FILE_OK, _MODE, _partition_blocks, classify_partition, model_parameters
+from check_connection_fidelity import standalone_source_issue
+from check_empty_model import has_model_definition
 from check_empty_model import REPORT_NAME as EMPTY_MODEL_REPORT
 from check_empty_model import STATUS_EMPTY_MODELS
 from check_empty_model import STATUS_OK as MODELS_OK
@@ -1500,7 +1501,7 @@ def _provider_project_matches(bundle: Path, unit: str, row: dict) -> bool:
         and isinstance(native, dict)
         and native.get("artifacts") == [{"report": {"path": f"{unit}.Report"}}]
         and engine_input_staging.bound_model(bundle, unit) == model.resolve()
-        and all((model / part).is_file() for part in ("definition.pbism", "definition/model.tmdl"))
+        and has_model_definition(model)
     )
 
 
@@ -4184,6 +4185,9 @@ def run_engine_phase(
     args: argparse.Namespace, engine: Path | None, phases: list[dict], engine_input: Path | None = None
 ) -> int:
     """Run the deterministic engine and record its timing. Returns an exit code; 0 means proceed."""
+    if getattr(args, "datasource_id", None) and not _invalidate_model_verdict(args.output):
+        print("ESTATE: cannot invalidate previous model verdict", file=sys.stderr)
+        return EXIT_VALIDATION_UNAVAILABLE
     started = time.monotonic()
     phases.append({"phase": "engine_run", "started_wall": time.time()})
     input_dir = engine_input or args.input
@@ -4330,6 +4334,19 @@ def _record_unit_artifacts(bundle: Path, entries: list[dict[str, Any]]) -> None:
         )
 
 
+def _invalidate_model_verdict(bundle: Path) -> bool:
+    """An interrupted rerun must not inherit a previous conversion's adjudication."""
+    try:
+        path = bundle / "phase-timings.json"
+        if os.path.lexists(path):
+            if path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+                return False
+            write_phase_record(bundle, [])
+        return True
+    except OSError:
+        return False
+
+
 def produce_and_gate_output(
     args: argparse.Namespace,
     engine: Path | None,
@@ -4420,24 +4437,8 @@ class GateResults(NamedTuple):
     empty_models: dict
 
 
-def _provider_has_source(model: Path) -> bool:
-    """Require a recognized connector, not just a storage mode or an inline table."""
-    try:
-        params = model_parameters(model)
-        for table in (model / "definition" / "tables").glob("*.tmdl"):
-            for block in _partition_blocks(table.read_text(encoding="utf-8-sig", errors="replace")):
-                # Only for this evidence check: mode alone short-circuits classification as live.
-                block["body"] = _MODE.sub("", block["body"])
-                category = classify_partition(block, model, params)["category"]
-                if category in (CATEGORY_FILE_OK, "remote_import", "dynamic_path"):
-                    return True
-    except OSError:
-        return False
-    return False
-
-
 def final_verdict(  # pylint: disable=too-many-return-statements
-    gates: GateResults, out_dir: Path, provider: ProviderInput | None = None
+    gates: GateResults, out_dir: Path, provider: ProviderInput | None = None, source: dict | None = None
 ) -> int:
     """The verdict the engine's own exit code cannot give us.
 
@@ -4500,13 +4501,15 @@ def final_verdict(  # pylint: disable=too-many-return-statements
     if provider:
         unit = provider.record["legacy_folder"]
         target = f"pbip/{unit}/{unit}.SemanticModel"
-        if (
-            gates.empty_models["status"] != MODELS_OK
-            or not any(model["model_path"] == target for model in gates.empty_models["models"])
-            or not _provider_has_source(out_dir / target)
+        issue = "working model not established"
+        if gates.empty_models["status"] == MODELS_OK and any(
+            model["model_path"] == target for model in gates.empty_models["models"]
         ):
-            print("ESTATE: VALIDATION_UNAVAILABLE - provider model has no source partition", file=sys.stderr)
+            issue = standalone_source_issue(out_dir / target, source or {})
+        if issue:
+            print(f"ESTATE: VALIDATION_UNAVAILABLE - {issue}", file=sys.stderr)
             return EXIT_VALIDATION_UNAVAILABLE
+        return EXIT_OK
     print(
         "\nESTATE: READY - definition of done is not failed, no approval collisions, "
         "no invalid reports, no report-referenced BLANK() placeholders, no empty models."
@@ -4637,7 +4640,14 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
         blank_placeholders=check_blank_placeholders(args.output),
         empty_models=check_empty_models(args.output),
     )
-    phases.append({"phase": "adjudicate", "elapsed_sec": round(time.monotonic() - started, 1)})
+    verdict = final_verdict(gates, args.output, provider, report["datasources"][0]) if provider else None
+    phases.append(
+        {
+            "phase": "adjudicate",
+            "elapsed_sec": round(time.monotonic() - started, 1),
+            **({"exit_code": verdict} if provider else {}),
+        }
+    )
 
     # --- phase 3: slice -----------------------------------------------------------------------
     started = time.monotonic()
@@ -4658,7 +4668,11 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
     print("\n" + render_blank_placeholders(gates.blank_placeholders))
     print("\n" + render_pbir_valid(gates.pbir_valid))
 
-    return final_verdict(gates, args.output, provider)
+    if verdict is not None:
+        if verdict == EXIT_OK:
+            print("ESTATE: model converted; package readiness not checked.")
+        return verdict
+    return final_verdict(gates, args.output)
 
 
 if __name__ == "__main__":

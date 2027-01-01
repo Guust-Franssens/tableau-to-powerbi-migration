@@ -512,7 +512,7 @@ def _split_bindings(body: str) -> list[str]:
     return [p for p in parts if p.strip()]
 
 
-def _canonical_let(body: str) -> tuple[dict[str, str], str] | None:
+def _canonical_let(body: str, *, strict: bool = False) -> tuple[dict[str, str], str] | None:
     """`(bindings, final identifier)` when the WHOLE source expression is one top-level `let`.
 
     Round 19: this used to be a `search` for a `let ... in` ANYWHERE in the text, which let dead code
@@ -525,6 +525,8 @@ def _canonical_let(body: str) -> tuple[dict[str, str], str] | None:
     if stripped is None:
         return None  # unterminated string or block comment: nothing here can be trusted
     assignment = _SOURCE_ASSIGN.search(stripped)
+    if strict and (not assignment or len(_SOURCE_ASSIGN.findall(stripped)) != 1):
+        return None
     expression = (stripped[assignment.end() :] if assignment else stripped).strip()
     match = _WHOLE_LET.match(expression)
     if not match or _NESTED_LET.search(match.group("body")):
@@ -532,12 +534,14 @@ def _canonical_let(body: str) -> tuple[dict[str, str], str] | None:
     bindings: dict[str, str] = {}
     for chunk in _split_bindings(match.group("body")):
         found = _BINDING.match(chunk)
+        if strict and (not found or found.group("name") in bindings):
+            return None
         if found:
             bindings[found.group("name").strip('#"')] = found.group("expr")
     return bindings, match.group("final").strip('#"')
 
 
-def partition_provenance(body: str) -> frozenset[str]:
+def partition_provenance(body: str, *, expected: str | None = None) -> frozenset[str]:
     """The connector token that PROVABLY supplies this partition's rows, or nothing.
 
     ATTRIBUTION IS NOT PROVENANCE. Round 18's finding, and the reason this exists: knowing which
@@ -584,7 +588,7 @@ def partition_provenance(body: str) -> frozenset[str]:
     a concatenation - returns nothing, and the caller reports NOT_CHECKED. Unreachable bindings are
     ignored by construction: they are never visited, so an unused connector call cannot vote.
     """
-    parsed = _canonical_let(body)
+    parsed = _canonical_let(body, strict=expected is not None)
     if parsed is None:
         return frozenset()
     bindings, current = parsed
@@ -595,7 +599,11 @@ def partition_provenance(body: str) -> frozenset[str]:
         if expr is None:
             return frozenset()
         root = _whole_connector_call(expr)
-        if root and root[0] in CONNECTOR_TOKENS:
+        if root and (root[1] == expected if expected else root[0] in CONNECTOR_TOKENS):
+            if expected and (
+                not navigations and not native_queries or navigations + native_queries + 1 != len(bindings)
+            ):
+                break
             return _root_verdict(root[1], root[0], navigations, native_queries)
         # A call that is NOT a known connector falls through to the step matchers rather than ending
         # the walk: `Value.NativeQuery(...)` is a call too, and returning here made every custom-SQL
@@ -626,6 +634,72 @@ def _root_verdict(root: str, token: str, navigations: int, native_queries: int) 
     if native_queries and navigations == 0 and root not in DIRECT_DATABASE_ROOTS:
         return frozenset()
     return frozenset({token})
+
+
+_DATABASE_FUNCTIONS = {
+    "sqlserver": "Sql.Database",
+    "postgres": "PostgreSQL.Database",
+    "mysql": "MySQL.Database",
+    "redshift": "AmazonRedshift.Database",
+    "snowflake": "Snowflake.Databases",
+    "databricks": "Databricks.Catalogs",
+    **dict.fromkeys(("starburst", "trino", "presto"), "StarburstPresto.Contents"),
+}
+
+
+def _standalone_partitions(model: Path, tables: list[str]) -> dict[str, str]:
+    """Match the report inventory to the working model; never borrow a sibling's partition."""
+    definition = model / "definition"
+    refs = re.findall(r"^ref table (.+)$", (definition / "model.tmdl").read_text(encoding="utf-8-sig"), re.M)
+    references = [ref.strip("'").replace("''", "'") for ref in refs]
+    files = list((definition / "tables").glob("*.tmdl"))
+    if collections.Counter(references) != collections.Counter(path.stem for path in files):
+        return {}
+    sources = {}
+    for path in files:
+        name = path.stem
+        text = path.read_text(encoding="utf-8-sig")
+        blocks = _partition_blocks(text)
+        if len(blocks) != 1 or not text.startswith(
+            ("table " + name + "\n", "table '" + name.replace("'", "''") + "'\n")
+        ):
+            return {}
+        block = blocks[0]
+        if block["kind"] == "calculated":
+            if name == "_Measures" and re.search(r'(?m)^\s*source = Row\("Value", BLANK\(\)\)\s*$', block["body"]):
+                continue
+            if name == "Date" and re.search(r"(?m)^\s*source = CALENDAR\(DATE\(", block["body"]):
+                continue
+            return {}
+        if block["kind"] != "m":
+            return {}
+        sources[name] = block["body"]
+    if len(set(tables)) != len(tables) or set(tables) != set(references) - {"_Measures"}:
+        return {}
+    return sources
+
+
+def standalone_source_issue(model: Path, row: dict) -> str | None:
+    """Only engine-emitted, returned source chains qualify. This is not live-data proof."""
+    tables = row.get("tables")
+    if not isinstance(tables, list) or not all(isinstance(name, str) and name for name in tables):
+        return "invalid model inventory"
+    try:
+        sources = _standalone_partitions(model, tables)
+    except (OSError, UnicodeError):
+        return "unreadable model inventory"
+    if not sources or row.get("skipped_tables") or row.get("partitions_stubbed") or row.get("partitions_needs_review"):
+        return "model has missing or unqualified source tables"
+    if row.get("flatfile_data") or row.get("flatfile_landed"):
+        return "file-backed source not qualified"
+    function = _DATABASE_FUNCTIONS.get(str(row.get("connector")))
+    if (
+        not function
+        or row.get("m_connector") != function
+        or not all(partition_provenance(body, expected=function) for body in sources.values())
+    ):
+        return "unverified returned database source"
+    return None
 
 
 def partition_connectors(body: str) -> frozenset[str]:
