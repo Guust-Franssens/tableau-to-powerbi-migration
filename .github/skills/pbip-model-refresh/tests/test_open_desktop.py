@@ -905,6 +905,45 @@ def test_bridge_ready_in_the_pass_that_would_stop_still_wins(monkeypatch, capsys
 
 
 @pytest.mark.parametrize(
+    ("diagnostic", "reason"),
+    [
+        (_modal(), "backend_failed"),
+        (observer.Observation(unknown_reason="timeout"), "timeout"),
+        (None, "minimized"),
+    ],
+    ids=["modal-at-diagnosis", "modal-at-launch", "preview-succeeded"],
+)
+def test_screenshot_never_closes_on_an_unknown_final_look(monkeypatch, capsys, launch, diagnostic, reason) -> None:
+    """An unreadable cleanup check neither clears an established modal nor diagnoses one after preview."""
+    taskkills = []
+    unknown = observer.Observation(unknown_reason=reason, complete=False, reason=reason)
+    monkeypatch.setattr(open_desktop, "_holders", lambda _model: ({PID} if launch.log["start"] else set(), set()))
+    monkeypatch.setattr(open_desktop.shutil, "which", lambda name: f"C:\\npm\\{name}.CMD")
+    monkeypatch.setattr(open_desktop.subprocess, "run", lambda command, **_k: taskkills.append(command) or _Done(""))
+    if diagnostic is not None:
+
+        def diagnose(*_args, **_kwargs):
+            monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: unknown)
+            return diagnostic
+
+        monkeypatch.setattr(open_desktop, "_ui_bridge_status", _pending)
+        monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: _modal())
+        monkeypatch.setattr(open_desktop, "_credential_state", diagnose)
+        monkeypatch.setattr(open_desktop, "collect_command", lambda *_a: 0)
+    else:
+        monkeypatch.setattr(open_desktop, "_ui_bridge_status", lambda *_a: _ready(currentFilePath=str(launch.pbip)))
+        monkeypatch.setattr(open_desktop, "fit_launched_frame", lambda *_a: types.SimpleNamespace(describe=lambda: ""))
+        monkeypatch.setattr(open_desktop, "_preview", lambda *_a: 0)
+        monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: unknown)
+
+    code = open_desktop.main([str(launch.pbip), "--screenshot", str(launch.pbip.parent / "renders")])
+    out = capsys.readouterr().out
+    assert ("a dialog stayed open" if diagnostic is not None else "preview exit 0") in out
+    assert (code, taskkills) == (3 if diagnostic is not None else 2, [])
+    assert ("left open for a human" in out) == (diagnostic is not None)
+
+
+@pytest.mark.parametrize(
     ("look", "starts", "killed", "said"),
     [
         (

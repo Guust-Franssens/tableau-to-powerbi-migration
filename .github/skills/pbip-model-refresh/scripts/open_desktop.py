@@ -48,8 +48,8 @@ as --observe finds one) or an unreadable listing. Otherwise it opens it the same
 for the first page to draw, checks that the launched process is still the only holder, runs
 `powerbi-report-author preview <pbip> --host desktop --screenshot DIR --all-pages` (which attaches to
 that one Desktop) in a kill-on-close job ended at 15 minutes, writes the preview's JSON to
-DIR/preview.json and closes that PID as --refresh does, also on Ctrl+C during the launch wait; a held
-modal is left open even after a successful preview. Nothing is saved.
+DIR/preview.json and closes that PID as --refresh does, also on Ctrl+C during the launch wait. A held
+modal or an unreadable final window check leaves it open even after a successful preview. Nothing is saved.
 --observe PID takes one read-only look at a running Desktop through the existing observer and starts,
 clicks and closes nothing. With --process-start the observation is bound to that exact process.
 --json prints the observation (`desktop.observation.v2`) as the only stdout line.
@@ -86,6 +86,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from _desktop_actions import DesktopActionError
@@ -202,7 +203,17 @@ def _held_modal(observation: Observation) -> DialogFinding | None:
     return observation.dialog
 
 
-def _wait_ready(pid: int, pbip: Path, deadline: float, token: str | None = None) -> None:
+@dataclass
+class _ScreenshotLaunch:
+    """Keep the launch identity for Ctrl+C cleanup and the last confirmed modal if the final look fails."""
+
+    identity: tuple[int, str | None] | None = None
+    modal: DialogFinding | None = None
+
+
+def _wait_ready(
+    pid: int, pbip: Path, deadline: float, token: str | None = None, launched: _ScreenshotLaunch | None = None
+) -> None:
     """Return once the bridge reports exactly `pid` ready on `pbip`; raise TimeoutError, DesktopActionError, OSError.
 
     Desktop 2.160.579.0 was measured passing through several startup replies before binding the file
@@ -229,8 +240,7 @@ def _wait_ready(pid: int, pbip: Path, deadline: float, token: str | None = None)
             except DesktopActionError:
                 instance, delay = None, STARTUP_POLL_SECONDS
             if instance is not None:
-                bound = Path(instance["currentFilePath"]).resolve()
-                if os.path.normcase(bound) != os.path.normcase(pbip.resolve()):
+                if os.path.normcase(Path(instance["currentFilePath"]).resolve()) != os.path.normcase(pbip.resolve()):
                     raise DesktopActionError("bridge bound to a different file")
                 return
         now = time.monotonic()
@@ -244,17 +254,21 @@ def _wait_ready(pid: int, pbip: Path, deadline: float, token: str | None = None)
             if handle != held:
                 held, held_since = handle, now
             elif handle is not None and now - held_since >= DIALOG_STOP_SECONDS:
+                if launched is not None:
+                    launched.modal = finding
                 raise DesktopActionError("a dialog stayed open")
         time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
     raise TimeoutError
 
 
-def _diagnose(pid: int, token: str | None, *, modal_only: bool = False) -> None:
+def _diagnose(pid: int, token: str | None, *, launched: _ScreenshotLaunch | None = None) -> None:
     """Report a launch failure and copy its dialog's details; leave the dialog open for a human."""
     try:
         state = _credential_state(pid, expected_process_start=token)
+        if launched is not None and state.state != "UNKNOWN":
+            launched.modal = _held_modal(state)
         if state.dialog is not None:
-            if modal_only and _held_modal(state) is None:
+            if launched is not None and launched.modal is None:
                 return
             print(f"OPEN_DESKTOP: diagnostic: {dialog_stop_detail(state.dialog)}", flush=True)
             collect_command(str(pid), token)
@@ -302,7 +316,7 @@ def _start_token(pid: int) -> str | None:
 
 
 def open_pbip(  # pylint: disable=too-many-return-statements
-    pbip: Path, launched: list[tuple[int, str | None]] | None = None
+    pbip: Path, launched: _ScreenshotLaunch | None = None
 ) -> tuple[int | None, dict | None, str | None]:
     """Open `pbip`, print the PID at once, wait for readiness, fit the frame.
 
@@ -331,7 +345,7 @@ def open_pbip(  # pylint: disable=too-many-return-statements
         return None, None, None
     token = _start_token(pid)
     if launched is not None:
-        launched.append((pid, token))
+        launched.identity = pid, token
     print(pid, flush=True)
     print(f"OPEN_DESKTOP: process_start={token or 'unknown'}", flush=True)
     record = _launch_record(pid)
@@ -340,7 +354,7 @@ def open_pbip(  # pylint: disable=too-many-return-statements
     )
     started = time.monotonic()
     try:
-        _wait_ready(pid, model, started + READY_TIMEOUT_SECONDS, token)
+        _wait_ready(pid, model, started + READY_TIMEOUT_SECONDS, token, launched)
     except TimeoutError:
         failure = "timed out"
     except DesktopActionError as exc:
@@ -356,7 +370,7 @@ def open_pbip(  # pylint: disable=too-many-return-statements
             print(f"frame: not fitted ({type(exc).__name__})", flush=True)
         return pid, {"pid": pid, "exe_source": source, "ready_seconds": seconds}, token
     seconds = round(time.monotonic() - started)
-    _diagnose(pid, token, modal_only=launched is not None)
+    _diagnose(pid, token, launched=launched)
     print(f"OPEN_DESKTOP: ERROR PID {pid} not ready after {seconds} seconds ({failure})", flush=True)
     return pid, None, token
 
@@ -523,12 +537,15 @@ def by_path(path: Path, verb: str, act, stream) -> int:
     return act(str(pid), token)
 
 
-def _release(pid: int, token: str | None, result: int, modal: bool = False) -> bool | None:
+def _release(
+    pid: int, token: str | None, result: int, modal: bool = False, prior: DialogFinding | None = None
+) -> bool | None:
     """Close the Desktop this run opened, by PID with its engine child.
 
     True when left open for a dialog, False when closed or already gone, None when it may still run.
     Only while the PID still has the start `token` read at launch: a reused PID is never killed and is never
-    reported as left open. Screenshots check only for a held modal; failed refreshes stop on any dialog.
+    reported as left open. An UNKNOWN screenshot check cannot clear a prior held modal or prove a new
+    one. Failed refreshes stop on any dialog.
     """
     try:
         if not _ui_desktop_alive(pid):
@@ -538,25 +555,34 @@ def _release(pid: int, token: str | None, result: int, modal: bool = False) -> b
         pass
     live = _start_token(pid)
     dialog = None
+    unreadable = None
     if token is not None and live == token and (result != 0 or modal):
         read = observe if modal else _credential_state
         try:
             state = read(pid, expected_process_start=token)
         except (OSError, ValueError) as exc:
-            print(f"OPEN_DESKTOP: PID {pid} not closed: cannot check dialogs ({type(exc).__name__})", flush=True)
-            return None
-        if state.state == "PROCESS_GONE":
-            print(f"OPEN_DESKTOP: PID {pid} exited or changed during observation; nothing closed", flush=True)
-            return False
-        dialog = _held_modal(state) if modal else state.dialog
-        # Even a valid snapshot can be stale by the time we act on it.
-        live = _start_token(pid)
+            unreadable = type(exc).__name__
+        else:
+            if state.state == "PROCESS_GONE":
+                print(f"OPEN_DESKTOP: PID {pid} exited or changed during observation; nothing closed", flush=True)
+                return False
+            if modal and state.state == "UNKNOWN":
+                unreadable = state.state
+            dialog = _held_modal(state) if modal else state.dialog
+        # Recheck before acting on a snapshot or retaining a previous modal.
+        if modal or not unreadable:
+            live = _start_token(pid)
     if token is None or live is None:
         print(f"OPEN_DESKTOP: PID {pid} not closed: its identity is unproven; check it before stopping it", flush=True)
         return None
     if live != token:
         print(f"OPEN_DESKTOP: PID {pid} is now a different process; nothing closed", flush=True)
         return False
+    if unreadable:
+        if prior is None:
+            print(f"OPEN_DESKTOP: PID {pid} not closed: cannot check dialogs ({unreadable})", flush=True)
+            return None
+        dialog = prior
     return _release_owned(pid, token, dialog)
 
 
@@ -642,7 +668,7 @@ def screenshot_and_close(path: Path, out: Path) -> int:
     out.mkdir(parents=True, exist_ok=True)
     result = out / "preview.json"
     result.unlink(missing_ok=True)
-    launched: list[tuple[int, str | None]] = []
+    launched = _ScreenshotLaunch()
     code = 2
     try:
         pid, ready, token = open_pbip(pbip, launched)
@@ -658,8 +684,8 @@ def screenshot_and_close(path: Path, out: Path) -> int:
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"OPEN_DESKTOP: ERROR preview did not finish ({type(exc).__name__})", flush=True)
     finally:
-        released = _release(*launched[0], code, modal=True) if launched else False
-    if not launched or released is None:
+        released = _release(*launched.identity, code, modal=True, prior=launched.modal) if launched.identity else False
+    if not launched.identity or released is None:
         return 2
     return 3 if released else code
 
