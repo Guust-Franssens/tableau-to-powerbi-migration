@@ -51,7 +51,7 @@ export function watchActivity(session, publish) {
             finish(data.toolCallId, type === "subagent.failed" ? "Failed" : data.cancelled ? "Interrupted" : "Returned");
         } else if (type === "abort" || type === "session.shutdown") {
             for (const [id, call] of calls) {
-                if (!agentId || call.agentId === agentId) finish(id, "Interrupted");
+                if (type === "session.shutdown" || !agentId || call.agentId === agentId) finish(id, "Interrupted");
             }
         } else return;
         publish();

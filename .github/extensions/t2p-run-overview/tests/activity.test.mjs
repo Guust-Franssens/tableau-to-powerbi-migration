@@ -12,7 +12,7 @@ function source() {
             return () => listeners.delete(callback);
         },
         emit(type, id, data = {}) {
-            const event = {type, agentId: `private-${id}`, data: {toolCallId: `private-call-${id}`,
+            const event = {type, agentId: id == null ? undefined : `private-${id}`, data: {toolCallId: `private-call-${id}`,
                 agentDescription: "private description", agentDisplayName: "private name", ...data}};
             for (const listener of listeners) listener(event);
         },
