@@ -272,7 +272,9 @@ def build_parser(prog: str = "python -B scripts/t2p.py") -> argparse.ArgumentPar
             child.epilog = f"Example:\n  {child.prog} C:\\path\\to\\model.pbip --out C:\\private\\renders"
             child.formatter_class = ExamplesHelpFormatter
             child.add_argument("path", type=Path, help="a .pbip file, or the folder holding exactly one")
-            child.add_argument("--out", type=Path, required=True, help="private folder for the PNGs and preview.json")
+            child.add_argument(
+                "--out", type=Path, required=True, help="new or empty private folder for the PNGs and preview.json"
+            )
         if command in {"doctor", "start", "assess"}:
             child.add_argument("--env", type=Path, help="selected environment file (default: toolkit .env)")
         if command == "start":

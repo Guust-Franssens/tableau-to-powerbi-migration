@@ -43,9 +43,11 @@ the start time read at launch (compared just before the kill). A failed run that
 of that same process leaves it open for a human instead. An unreadable start time, a failed close
 or Ctrl+C during the launch wait also leaves that Desktop running; its PID was already printed.
 With --no-save the refreshed data is discarded on close.
---screenshot DIR refuses, starting nothing, a .pbip that any running Desktop has or may have open (found
-as --observe finds one) or an unreadable listing. Otherwise it opens it the same way, waits 20 seconds
-for the first page to draw, checks that the launched process is still the only holder, runs
+--screenshot DIR requires a new or empty private folder for each capture. Use a fresh subfolder on
+retry; a nonempty folder is refused before launch. A .pbip that any running Desktop has or may have
+open (found as --observe finds one) or an unreadable listing is also refused. Otherwise it opens the
+.pbip the same way, waits 20 seconds for the first page to draw, rechecks that the launched process
+is the only holder and DIR is still empty, then runs
 `powerbi-report-author preview <pbip> --host desktop --screenshot DIR --all-pages` (which attaches to
 that one Desktop) in a kill-on-close job ended at 15 minutes, writes the preview's JSON to
 DIR/preview.json and closes that PID as --refresh does, also on Ctrl+C during the launch wait. A held
@@ -644,7 +646,7 @@ def _preview(author: str, pbip: Path, out: Path) -> int:
     )
     job = _BridgeStatusJob()
     try:
-        with (out / "preview.json").open("wb") as stdout:
+        with (out / "preview.json").open("xb") as stdout:
             # pylint: disable-next=consider-using-with
             preview = subprocess.Popen(command, stdout=stdout, env=env, creationflags=0x4)  # CREATE_SUSPENDED
         job.start(preview)
@@ -665,9 +667,15 @@ def screenshot_and_close(path: Path, out: Path) -> int:
     if pbip is None or author is None:
         print("OPEN_DESKTOP: ERROR need a .pbip (or a folder holding one) and powerbi-report-author; nothing started")
         return 2
-    out.mkdir(parents=True, exist_ok=True)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        if any(out.iterdir()):
+            print("OPEN_DESKTOP: ERROR screenshot folder is not empty; choose a new folder; nothing started")
+            return 2
+    except OSError as exc:
+        print(f"OPEN_DESKTOP: ERROR cannot prepare screenshot folder ({type(exc).__name__}); nothing started")
+        return 2
     result = out / "preview.json"
-    result.unlink(missing_ok=True)
     launched = _ScreenshotLaunch()
     code = 2
     try:
@@ -677,6 +685,8 @@ def screenshot_and_close(path: Path, out: Path) -> int:
             # Preview attaches by path, not PID. Recheck after the wait, not just before launch.
             if token is None or _holder(pbip.resolve()) != pid or _start_token(pid) != token:
                 raise DesktopActionError("cannot confirm the launched Desktop is the sole holder")
+            if any(out.iterdir()):
+                raise DesktopActionError("screenshot folder is no longer empty")
             code = _preview(author, pbip, out)
             print(f"OPEN_DESKTOP: preview exit {code}; its JSON is {result}", flush=True)
     except DesktopActionError as exc:
@@ -778,7 +788,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("pbip", nargs="?", help="the .pbip file to open (with --refresh: or its folder)")
     parser.add_argument("--check", action="store_true", help="load the bundled ADOMD client and print versions")
     parser.add_argument("--refresh", action="store_true", help="then refresh it, Save and close it")
-    parser.add_argument("--screenshot", metavar="DIR", type=Path, help="then capture every page into DIR and close it")
+    parser.add_argument(
+        "--screenshot",
+        metavar="DIR",
+        type=Path,
+        help="capture every page in a new or empty private DIR and close Desktop",
+    )
     parser.add_argument("--canaries", nargs="*", help="with --refresh: tables to verify (see refresh_pbip_model.py)")
     parser.add_argument("--no-save", action="store_true", help="with --refresh: no Save; data discarded on close")
     parser.add_argument("--verbose", action="store_true", help="with --refresh: raw Desktop observations on stderr")

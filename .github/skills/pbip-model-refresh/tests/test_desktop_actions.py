@@ -3557,10 +3557,7 @@ def _shoot(monkeypatch: pytest.MonkeyPatch, self_open) -> SimpleNamespace:
     """The launched Desktop becomes the sole holder during settle unless the test changes that listing."""
     state = SimpleNamespace(pbip=self_open.pbip, log=self_open.log, preview=[], preview_code=0, kill_code=0)
     state.waited, state.job, state.bridge, state.processes, state.close_error = [], [], [], [], None
-    out = self_open.pbip.parent / "renders"
-    out.mkdir()
-    (out / "preview.json").write_text("stale", encoding="utf-8")
-    state.out = out
+    state.out = self_open.pbip.parent / "renders"
     state.after = ([{"pid": 123, "currentFilePath": str(state.pbip)}], [])
 
     def settle(seconds):
@@ -3608,11 +3605,13 @@ def _shoot(monkeypatch: pytest.MonkeyPatch, self_open) -> SimpleNamespace:
     return state
 
 
-@pytest.mark.parametrize("preview_code", [0, 1])
+@pytest.mark.parametrize(("preview_code", "existing"), [(0, False), (0, True), (1, False)])
 def test_screenshot_captures_every_page_of_the_desktop_it_opened_then_closes_it(
-    capsys: pytest.CaptureFixture[str], shoot, preview_code: int
+    capsys: pytest.CaptureFixture[str], shoot, preview_code: int, existing: bool
 ) -> None:
     shoot.preview_code = preview_code
+    if existing:
+        shoot.out.mkdir()
 
     assert open_desktop.main([str(shoot.pbip.parent), "--screenshot", str(shoot.out)]) == preview_code
     assert shoot.log["opened"] == [shoot.pbip]
@@ -3634,12 +3633,63 @@ def test_screenshot_captures_every_page_of_the_desktop_it_opened_then_closes_it(
     assert capsys.readouterr().out.rstrip().endswith("OPEN_DESKTOP: closed PID 123")
 
 
+@pytest.mark.parametrize(
+    "retained", [{"preview.json": b"prior manifest", "prior.png": b"prior page"}, {"notes": b"keep"}]
+)
+def test_screenshot_refuses_a_nonempty_folder_before_launch(capsys, shoot, retained: dict[str, bytes]) -> None:
+    shoot.out.mkdir()
+    for name, data in retained.items():
+        (shoot.out / name).write_bytes(data)
+
+    code = open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)])
+    assert {path.name: path.read_bytes() for path in shoot.out.iterdir()} == retained
+    assert code == 2 and not shoot.log["opened"] and not shoot.preview and not shoot.log["killed"]
+    message = capsys.readouterr().out
+    assert "not empty" in message and "nothing started" in message
+
+
+def test_screenshot_refuses_a_file_as_the_output_folder_before_launch(capsys, shoot) -> None:
+    shoot.out.write_bytes(b"keep")
+
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    assert shoot.out.read_bytes() == b"keep" and not shoot.log["opened"] and not shoot.preview
+    assert "nothing started" in capsys.readouterr().out
+
+
+def test_screenshot_refuses_a_page_that_arrived_during_startup(monkeypatch, shoot) -> None:
+    page = shoot.out / "page.png"
+    settle = open_desktop.time.sleep
+
+    def during_settle(seconds: float) -> None:
+        settle(seconds)
+        page.write_bytes(b"prior page")
+
+    monkeypatch.setattr(open_desktop.time, "sleep", during_settle)
+    assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
+    assert page.read_bytes() == b"prior page" and not (shoot.out / "preview.json").exists()
+    assert not shoot.preview and shoot.log["killed"] == KILL_123
+
+
+def test_screenshot_never_truncates_a_manifest_created_as_the_preview_job_starts(monkeypatch, shoot) -> None:
+    manifest = shoot.out / "preview.json"
+    job = open_desktop._BridgeStatusJob
+
+    def start_job():
+        manifest.write_bytes(b"prior manifest")
+        return job()
+
+    monkeypatch.setattr(open_desktop, "_BridgeStatusJob", start_job)
+    code = open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)])
+    assert manifest.read_bytes() == b"prior manifest"
+    assert code == 2 and not shoot.preview and shoot.job == ["close"] and shoot.log["killed"] == KILL_123
+
+
 def test_screenshot_of_a_desktop_that_never_got_ready_captures_nothing_and_still_closes_it(shoot) -> None:
     shoot.log["ready"] = None
 
     assert open_desktop.main([str(shoot.pbip), "--screenshot", str(shoot.out)]) == 2
     assert shoot.preview == [] and shoot.log["killed"] == KILL_123
-    assert not (shoot.out / "preview.json").exists(), "a stale preview.json must not survive a failed run"
+    assert not (shoot.out / "preview.json").exists()
 
 
 @pytest.mark.parametrize(
