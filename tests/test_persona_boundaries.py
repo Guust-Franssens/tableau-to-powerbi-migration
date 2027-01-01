@@ -31,6 +31,8 @@ SHARED = (
     "Stop only the literal PID you opened; never sweep by name",
     "leaves it open; never dismiss, approve, type into or resume past it.",
     "a dialog that still appears stays a human stop.",
+    "Never stop a running refresh on its progress lines",
+    "only its final `REFRESH:` line ends it.",
     "Package (`<package>/fabric/`) edits are never bundle-declared",
     "Close a Desktop you opened as soon as your step no longer needs it, unless you hand it over",
     "Check free RAM before opening another Desktop.",

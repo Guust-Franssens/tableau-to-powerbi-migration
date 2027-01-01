@@ -20,8 +20,9 @@ How it works
   Other blocking dialogs stop with DIALOG_NEEDS_HUMAN and automatic Copy details when available.
 - Progress: `REFRESH_STATUS` lines stream on field changes and about every 10 seconds while waiting, read
   from a separate ADOMD connection that stays readable while Desktop's refresh popup is up. Progress
-  never decides the result. `REFRESH_SUMMARY` precedes the data verdict; on a refusal it follows the
-  refusal line.
+  never decides the result. A dialog held open with no engine `Process` job for 2 minutes while
+  refreshing adds one `REFRESH_ATTENTION` line for a human; the refresh keeps waiting. `REFRESH_SUMMARY`
+  precedes the data verdict; on a refusal it follows the refusal line.
 - `--save-only` (after an MCP Calculate of MCP-made DAX edits): the canaries on what is loaded now,
   then Desktop's guarded Save, then the model check against the freshly written TMDL. Zero-row
   canaries or a binding refusal stop before Save. It never refreshes and earns `REFRESH: SAVE_OK`,
@@ -198,6 +199,9 @@ PERSIST_LOCK_TIMEOUT_SECONDS = 120.0
 REFRESH_ABSOLUTE_TIMEOUT_SECONDS = 3600.0
 REFRESH_CREDENTIAL_POLL_SECONDS = POLL_INTERVAL_SECONDS
 REFRESH_HEARTBEAT_SECONDS = 10.0
+# Desktop's own refresh popup is modal for most of a healthy load, so an open dialog alone is no reason
+# to involve a human. One that stays open this long with no engine `Process` job is announced, never acted on.
+DIALOG_ATTENTION_SECONDS = 120.0
 # After a UI Refresh completes or a UI Save returns, Desktop's own popup can linger briefly. The UI
 # route waits at most this long (inside the operation deadline) for READY before judging what is left.
 UI_SETTLE_SECONDS = 60.0
@@ -1183,6 +1187,8 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
     """Always-on `REFRESH_STATUS` lines for every phase; progress never decides anything.
 
     A failed read prints `?` and reconnects on the next poll, so no value is ever carried forward.
+    While refreshing, consecutive reads of a dialog with `process_jobs=0` for DIALOG_ATTENTION_SECONDS
+    add one `REFRESH_ATTENTION` line; any other read restarts that count.
     """
 
     def __init__(self, context: UIRefreshContext, phase: str = "invoke") -> None:
@@ -1193,6 +1199,8 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
         self._connection = None
         self._printed: tuple[str, str, str] | None = None
         self._due = 0.0
+        self._quiet_since: float | None = None
+        self._announced = False
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = False
@@ -1268,15 +1276,29 @@ class _Progress:  # pylint: disable=too-many-instance-attributes
         jobs, dialog = self._jobs(), _dialog_field(self._context)
         with self._lock:
             now = _progress_clock()
-            shown = (self._phase, jobs, dialog)
-            if self._muted or (shown == self._printed and now < self._due):
+            if self._muted:
                 return
-            print(
-                f"REFRESH_STATUS elapsed={now - self._started:.0f}s phase={shown[0]} "
-                f"process_jobs={jobs} dialog={dialog}",
-                flush=True,
-            )
-            self._printed, self._due = shown, now + REFRESH_HEARTBEAT_SECONDS
+            quiet = self._phase == "refreshing" and jobs == "0" and dialog not in ("none", "?")
+            if not quiet:
+                self._quiet_since = None
+            elif self._quiet_since is None:
+                self._quiet_since, self._announced = now, False
+            shown = (self._phase, jobs, dialog)
+            if shown != self._printed or now >= self._due:
+                print(
+                    f"REFRESH_STATUS elapsed={now - self._started:.0f}s phase={shown[0]} "
+                    f"process_jobs={jobs} dialog={dialog}",
+                    flush=True,
+                )
+                self._printed, self._due = shown, now + REFRESH_HEARTBEAT_SECONDS
+            if quiet and not self._announced and now - self._quiet_since >= DIALOG_ATTENTION_SECONDS:
+                print(
+                    f"REFRESH_ATTENTION elapsed={now - self._started:.0f}s dialog={dialog} "
+                    f"open={now - self._quiet_since:.0f}s process_jobs=0: ask a human to check Desktop; "
+                    "the refresh keeps waiting",
+                    flush=True,
+                )
+                self._announced = True
 
 
 def _ui_stop(exc: Exception, stage: str | None, other: str, code: int) -> int:

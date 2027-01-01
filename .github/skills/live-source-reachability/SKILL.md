@@ -43,8 +43,11 @@ with its Desktop, bridge and client-library prerequisites; do not create a secon
    t2p refresh <pbip> --canaries <table> [<table> ...]
    ```
 
-5. **A dialog is a human stop.** Any sign-in, permission or other Desktop dialog ends the attempt.
-   The refresh refuses to act while a dialog is open.
+5. **A dialog is a human stop.** Any sign-in, permission or other Desktop dialog that stops the
+   refresh ends the attempt. The refresh refuses to act while a dialog is open.
+   - While `t2p refresh` runs, Desktop's own refresh popup shows as `dialog=""` in its progress
+     lines. Progress lines never end the attempt; the final `REFRESH:` line does. On
+     `REFRESH_ATTENTION`, ask the human to check Desktop and leave the tool running.
    - Ask the human **once**, naming the source and what Desktop showed. Never type, paste or store
      credentials, and never click through a prompt.
    - Autopilot does not override this. End the turn and wait.

@@ -2305,6 +2305,43 @@ def test_progress_prints_on_changes_and_every_ten_seconds_while_waiting(
     ]
 
 
+@pytest.mark.parametrize(
+    "jobs,dialog,phase",
+    [
+        (3, '""', "refreshing"),
+        (OSError("unreadable"), '""', "refreshing"),
+        (0, "none", "refreshing"),
+        (0, "?", "refreshing"),
+        (0, '""', "committed"),
+    ],
+    ids=["engine-busy", "jobs-unknown", "no-dialog", "dialog-unknown", "not-refreshing"],
+)
+def test_only_a_dialog_held_two_minutes_with_no_engine_work_is_announced(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], jobs: object, dialog: str, phase: str
+) -> None:
+    """Desktop's own popup is modal for most of a healthy load, so a dialog alone is never announced.
+
+    Only 120 s of consecutive reads with a dialog and zero `Process` jobs while refreshing earn one
+    `REFRESH_ATTENTION` line per episode; the read at 60 s restarts the count.
+    """
+    moments = (0, 60, 65, 180, 185, 190, 195, 200, 320)
+    clock, _connections = _scripted_progress(monkeypatch, [0, jobs, 0, 0, 0, 0, 3, 0, 0])
+    dialogs = iter(['""', dialog] + ['""'] * 7)
+    monkeypatch.setattr(refresh_pbip_model, "_dialog_field", lambda _context: next(dialogs))
+    progress = refresh_pbip_model._Progress(_held_ui_context(), "refreshing")
+    for moment in moments:
+        clock[0] = moment
+        progress.phase(phase if moment == 60 else "refreshing")
+        progress._tick()
+
+    attention = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("REFRESH_STATUS")]
+    assert attention == [
+        f'REFRESH_ATTENTION elapsed={moment}s dialog="" open=120s process_jobs=0: ask a human to check Desktop; '
+        "the refresh keeps waiting"
+        for moment in (185, 320)
+    ]
+
+
 @pytest.mark.parametrize("saved", [True, False])
 def test_progress_summary_sums_each_phase(monkeypatch: pytest.MonkeyPatch, saved: bool) -> None:
     clock, _connections = _scripted_progress(monkeypatch, [])
