@@ -16,6 +16,7 @@ from pathlib import Path
 import atlas_artifacts
 import atlas_batch
 import atlas_retry
+import check_reference_readiness as readiness
 import migration_bundle
 import package_data_access
 import package_unit
@@ -136,11 +137,12 @@ def _source_matches(root: Path, unit: str, luid: str) -> bool:
     )
 
 
-def _invoke(script: str, *args: str | Path) -> subprocess.CompletedProcess:
+def _invoke(script: str, *args: str | Path, expected: bytes | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
         cwd=start_migration.REPO_ROOT,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if expected is None else None,
+        input=expected,
         capture_output=True,
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -190,22 +192,31 @@ def _assemble(root: Path, oracle: Path | None, unit: str, outcome: dict) -> bool
         return record["data_sources"]["binding"] is not None
 
 
-def _check(package: Path, bind: bool, outcome: dict, *, model: bool = False) -> None:
+def _check(
+    package: Path, bind: bool, outcome: dict, *, expected: bytes | None = None, digest: str | None = None
+) -> None:
     if bind and outcome["hasSpec"]:
         outcome["bindingExit"] = package_unit.bind_package(str(package)).exit_code
-    ready = _invoke("check_reference_readiness.py", package, "--json", "-")
+    if expected is None:
+        ready = _invoke("check_reference_readiness.py", package, "--json", "-")
+    else:
+        ready = _invoke(
+            "check_reference_readiness.py", package, "--json", "-", "--commissioned-model", expected=expected
+        )
     outcome["readinessExit"] = ready.returncode
     outcome["checkedAt"] = time.time_ns() // 1_000_000
     report = json.loads(ready.stdout)
     (verdict,) = report["package_readiness"]
     if report["status"] != verdict["status"] or report["packages_scanned"] != 1:
         raise ValueError("Readiness result does not identify one package")
-    if model:
+    if expected is not None and ready.returncode == 0:
         (role,) = report["role_identity"]
         if (
             role["kind"] != "datasource"
             or role["topology"] != "standalone_datasource"
             or role["verdict"] != "START_READY"
+            or not digest
+            or role["source_identity"] != {"kind": "datasource", "sha256": digest}
         ):
             raise ValueError("Readiness did not establish standalone model scope")
     if report["status"] in {"START_READY", "CANNOT_ESTABLISH", "FINDINGS"}:
@@ -230,7 +241,8 @@ def package_model(row: dict, site: str, progress: Callable[[str], None]) -> None
     outcome = row["package"] = {"state": "evidence", "assembled": False}
     root = atlas_retry.admitted_run(row["run"], site)
     with package_data_access.gate_transaction(root / "bundle"):
-        unit = start_migration.verified_model(root, row["id"])
+        provider, receipt = start_migration.verified_commission(root, row["id"])
+        unit = provider.record["legacy_folder"]
         row["unit"] = unit
         dest = root / "packages" / unit
         if any(folder.resolve(strict=True) != folder for folder in (root / "packages", root / "scratch")):
@@ -241,10 +253,28 @@ def package_model(row: dict, site: str, progress: Callable[[str], None]) -> None
             artifacts=("migration-brief.md", "package-manifest.json", "fabric/model.pbip", "assets/source.tds"),
         ):
             return
-        bind = _assemble(root, None, unit, outcome)
-        if bind is not None:
-            progress("readiness")
-            _check(dest, bind, outcome, model=True)
+        with package_data_access.gate_transaction(dest):
+            bind = _assemble(root, None, unit, outcome)
+            if bind is None:
+                return
+            if bind and outcome["hasSpec"]:
+                outcome["bindingExit"] = package_unit.bind_package(str(dest)).exit_code
+                if outcome["bindingExit"]:
+                    outcome["state"] = "binding"
+                    return
+            identity = (dest, unit, provider.luid, provider.physical.sha256)
+            expected = readiness.model_expectation(*identity)
+        progress("readiness")
+        # The checker process must acquire its own package lock and read authority.
+        checked = outcome.copy()
+        _check(dest, False, checked, expected=expected, digest=provider.physical.sha256)
+        with package_data_access.gate_transaction(dest):
+            if checked["state"] == "ready" and (
+                start_migration.verified_commission(root, row["id"]) != (provider, receipt)
+                or readiness.model_expectation(*identity) != expected
+            ):
+                raise ValueError("Commission changed during model preparation")
+            outcome.update(checked)
 
 
 def package_workbook(row: dict, inputs: RunInputs, progress: Callable[[str], None]) -> None:

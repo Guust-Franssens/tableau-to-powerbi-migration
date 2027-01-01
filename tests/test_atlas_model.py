@@ -2,6 +2,7 @@
 
 import io
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,8 @@ import test_atlas_batch as batch
 
 import atlas_package
 import atlas_plan
+import test_check_reference_readiness as fixtures
+from test_package_role_identity import DS_LUID, DS_UNIT
 
 SOURCE = batch.IDS[0]
 
@@ -98,11 +101,81 @@ def test_model_requires_native_handoff_exit(monkeypatch: pytest.MonkeyPatch, exi
         "packages_scanned": 1,
         "packages_start_ready": 1,
         "package_readiness": [{"status": "START_READY"}],
-        "role_identity": [{"kind": "datasource", "topology": "standalone_datasource", "verdict": "START_READY"}],
+        "role_identity": [
+            {
+                "kind": "datasource",
+                "topology": "standalone_datasource",
+                "verdict": "START_READY",
+                "source_identity": {"kind": "datasource", "sha256": "a" * 64},
+            }
+        ],
     }
     monkeypatch.setattr(
-        atlas_package, "_invoke", lambda *_: SimpleNamespace(stdout=json.dumps(report), returncode=exit_code)
+        atlas_package, "_invoke", lambda *_, **_kw: SimpleNamespace(stdout=json.dumps(report), returncode=exit_code)
     )
     outcome = {"hasSpec": True, "selfContained": True}
-    atlas_package._check(Path("synthetic"), False, outcome, model=True)  # pylint: disable=protected-access
+    atlas_package._check(Path("synthetic"), False, outcome, expected=b"fixture", digest="a" * 64)  # pylint: disable=protected-access
     assert outcome["state"] == ("check" if exit_code else "ready")
+
+
+def test_private_checker_detects_swap_restored_before_parent_read(tmp_path: Path) -> None:
+    """The original root and bytes are identical at both parent observations."""
+    package = fixtures.datasource_package(tmp_path.resolve() / "packages" / DS_UNIT)
+    asset = next((package / "assets").glob("*.tdsx"))
+    digest = atlas_package.migration_bundle.sha256_file(asset)
+    expected = atlas_package.readiness.model_expectation(package, DS_UNIT, DS_LUID, digest)
+
+    def check(payload: bytes) -> int:
+        result = atlas_package._invoke(  # pylint: disable=protected-access
+            "check_reference_readiness.py", package, "--json", "-", "--commissioned-model", expected=payload
+        )
+        assert DS_LUID.encode() not in result.stdout + result.stderr
+        assert DS_UNIT.encode() not in result.stdout + result.stderr
+        assert json.loads(result.stdout)["status"] == ("START_READY" if not result.returncode else "CANNOT_ESTABLISH")
+        return result.returncode
+
+    assert check(expected) == 0
+    assert check(expected + b"{}") == 3
+    assert check(expected.replace(DS_LUID.encode(), SOURCE.encode())) == 3
+    original = package.rename(tmp_path / "original")
+    shutil.copytree(original, package)
+    assert check(expected) == 3
+    package.rename(tmp_path / "replacement")
+    original.rename(package)
+    assert expected == atlas_package.readiness.model_expectation(package, DS_UNIT, DS_LUID, digest)
+    with atlas_package.package_data_access.gate_transaction(package):
+        assert check(expected) == 3
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_commission_rechecked_after_assembly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: bool) -> None:
+    """A valid package for a previous commission cannot clear a changed run."""
+    root = tmp_path.resolve()
+    for directory in ("bundle", "packages", "scratch"):
+        (root / directory).mkdir()
+    dest = root / "packages" / DS_UNIT
+    package = fixtures.datasource_package(root / "original" / DS_UNIT)
+    digest = atlas_package.migration_bundle.sha256_file(next((package / "assets").glob("*.tdsx")))
+    provider = SimpleNamespace(luid=DS_LUID, physical=SimpleNamespace(sha256=digest), record={"legacy_folder": DS_UNIT})
+    monkeypatch.setattr(atlas_package.atlas_retry, "admitted_run", lambda *_: root)
+    monkeypatch.setattr(
+        atlas_package.start_migration,
+        "verified_commission",
+        lambda *_: (provider, {"revision": 2 if changed and dest.exists() else 1}),
+    )
+
+    def assemble(_root: Path, _oracle: None, _unit: str, outcome: dict) -> bool:
+        shutil.copytree(package, dest)
+        outcome.update(assembled=True, hasSpec=True, selfContained=True, assemblyExit=0)
+        return False
+
+    monkeypatch.setattr(atlas_package, "_assemble", assemble)
+    row = {"id": DS_LUID, "run": str(root)}
+    if changed:
+        with pytest.raises(ValueError, match="Commission changed"):
+            atlas_package.package_model(row, "site", lambda _: None)
+        assert row["package"]["state"] != "ready"
+    else:
+        atlas_package.package_model(row, "site", lambda _: None)
+        assert row["package"]["state"] == "ready"
+    assert dest.is_dir()

@@ -35,9 +35,12 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Protocol, TypeVar
 
 from lxml import etree
+
+if TYPE_CHECKING:
+    from run_estate import ProviderInput
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harvest_estate_assets as harvest  # noqa: E402  # pylint: disable=wrong-import-position
@@ -1019,6 +1022,12 @@ def _check_model_observation(path: Path, admitted: dict) -> None:
 
 def verified_model(root: Path, luid: str) -> str:
     """Use the native selection, working model and receipt, not a guessed folder name."""
+    provider, _ = verified_commission(root, luid)
+    return provider.record["legacy_folder"]
+
+
+def verified_commission(root: Path, luid: str) -> tuple[ProviderInput, dict]:
+    """Return the actual input and receipt checked together at the conversion boundary."""
     import migration_bundle  # pylint: disable=import-outside-toplevel
     import run_estate  # pylint: disable=import-outside-toplevel
     import run_status  # pylint: disable=import-outside-toplevel,cyclic-import
@@ -1044,7 +1053,7 @@ def verified_model(root: Path, luid: str) -> str:
         or run_estate.detect_downstream_work(bundle, coverage).total
     ):
         raise EvidenceError("Model no longer matches its engine baseline")
-    return provider.record["legacy_folder"]
+    return provider, receipt
 
 
 # This entry point is intentionally the five-stage composition; stage contracts stay adjacent here.

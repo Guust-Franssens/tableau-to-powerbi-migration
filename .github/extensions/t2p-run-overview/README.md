@@ -81,6 +81,10 @@ The plan lists each confirmed source once. A dependency alone does not request a
 
 After a measured Windows path overrun, **Start model fresh** uses the shorter runs folder. It does not repeat the download until you choose it.
 
+Use **Reassess site** if an older assessment lacks the original site or revision. A lost Tableau session stops the download. Start fresh rather than combining results from different sessions.
+
+For database models, each source table must return data through a recognized connector. File-backed Imports require a matching local file in the generated project and a verified query that reads it. The checks cover the generated single-file CSV, local extract-to-CSV and Excel shapes, not arbitrary Power Query or Access files. An unverified shape stops preparation and keeps the run. A nonempty spreadsheet is not proof that its rows loaded.
+
 **Ready for Copilot** records a successful standalone model check, not verified data access or permission to bind reports. Expand the source to open its saved run or copy the model-only request. The selected reports are context, not permission to start them. Shared delivery still requires explicit provider binding and a current readiness check of the whole group. Workbook preparation does not build standalone models. Preparing or copying a request does not dispatch an agent.
 
 **Prepare N workbooks** starts the listed pending work immediately. Selection alone never contacts Tableau. Multiple workbooks share one `start_migration.py` run, with one `--workbook-id` per exact Tableau ID. Migration Cockpit checks the tools, surveys dependencies and reads the catalogue once. It downloads shared sources once, captures up to four views concurrently in one Tableau session and converts the selection together. A single workbook still uses the standalone workflow. Preparation shares the checkout lock with assessment and connection changes. You can browse other tabs or close the panel. Reopen the same assessment for the saved status.
