@@ -466,11 +466,7 @@ def _launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     clock = _Clock()
     monkeypatch.setattr(open_desktop, "time", clock)
     monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: observer.Observation())
-    monkeypatch.setattr(
-        open_desktop,
-        "_credential_state",
-        lambda pid: types.SimpleNamespace(dialog=None, state="READY"),
-    )
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda pid, **_kw: observer.Observation())
     return types.SimpleNamespace(pbip=pbip, log=log, clock=clock)
 
 
@@ -586,9 +582,7 @@ def test_the_pid_is_printed_when_readiness_fails(monkeypatch, capsys, launch, pa
 
 def test_a_dialog_is_reported_for_a_human_and_left_alone(monkeypatch, capsys, launch) -> None:
     monkeypatch.setattr(open_desktop, "_ui_bridge_status", _slice_timeout)
-    monkeypatch.setattr(
-        open_desktop, "_credential_state", lambda pid: types.SimpleNamespace(dialog=object(), state="DIALOG")
-    )
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda pid, **_kw: _modal())
     monkeypatch.setattr(open_desktop, "dialog_stop_detail", lambda _finding: "A dialog is open. A human must act.")
 
     assert open_desktop.main([str(launch.pbip)]) == 2
@@ -915,11 +909,11 @@ def test_bridge_ready_in_the_pass_that_would_stop_still_wins(monkeypatch, capsys
     [
         (
             observer.Observation(),
-            [f"start-{PID}"] * 2,
+            [f"start-{PID}"] * 3,
             [["taskkill", "/PID", str(PID), "/T", "/F"]],
             f"closed PID {PID}",
         ),
-        (_modal(), [f"start-{PID}"] * 2, [], f"PID {PID} left open for a human"),
+        (_modal(), [f"start-{PID}"] * 3, [], f"PID {PID} left open for a human"),
         (observer.Observation(), [f"start-{PID}", "stranger"], [], f"PID {PID} is now a different process"),
     ],
     ids=["closed", "held-modal", "pid-reused"],
@@ -1086,7 +1080,7 @@ def test_failed_launch_collects_once_without_extra_arguments(monkeypatch, capsys
     monkeypatch.setattr(open_desktop, "process_start", lambda _pid: collect.token)
     monkeypatch.setattr(open_desktop, "_ui_bridge_status", _pending)
     monkeypatch.setattr(open_desktop, "observe", lambda *_a, **_k: collect.observation)
-    monkeypatch.setattr(open_desktop, "_credential_state", lambda _pid: collect.observation)
+    monkeypatch.setattr(open_desktop, "_credential_state", lambda _pid, **_kw: collect.observation)
     monkeypatch.setattr(open_desktop, "_run", lambda *_a, **_k: pytest.fail("refresh invoked after failed launch"))
     run = details.subprocess.run
     calls = []
