@@ -116,6 +116,22 @@ f.unit_ids.allocate_unit_ids(run, [f.unit_ids.UnitRequest(key="assets/sales.twbx
     assert.deepEqual(units.filter(u => !u.unit).map(name), ["Sales"]);
 });
 
+test("unmatched namesakes use sealed Tableau IDs only for workspace display, never for association", async () => {
+    const {envelope} = await migrationFixture(`
+import run_estate
+f._report(run, ())
+f._package(run / "packages" / "wb-east", unit="wb-east")
+books = [{"name": "Sales", "project": p, "luid": "wb-" + p} for p in ("east", "west")]
+f._bridge(run, run_estate._scope_occurrences({"workbooks": books, "required_datasources": []}, []))
+assert all("scope_luid" not in row for row in f._both(run, 0)["units"])`);
+    const {units} = envelope;
+    assert.deepEqual(units.map(unitNames(units)), ["Sales · Tableau ID: wb-east", "Sales · Tableau ID: wb-west"]);
+    for (const row of units) {
+        assert.deepEqual([row.stage, row.unit, row.id, row.package], ["not_started", null, null, null]);
+        assert.deepEqual(unitEvidence(envelope, row), {findings: [], action: null});
+    }
+});
+
 test("assessment without HTML: reconciled planning data stays local and separate from migration counts", async () => {
     const root = mkdtempSync(path.join(tmp, "plan-"));
     const run = execFileSync(python, ["-B", path.join(here, "make_synthetic_run.py"), root, "--assessment"], { encoding: "utf8" }).trim();
@@ -133,7 +149,7 @@ test("assessment without HTML: reconciled planning data stays local and separate
     assert.deepEqual(plan.datasources.filter(s => s.platform).map(s => s.name), ["TS Events"]);
     assert.equal(plan.embedded, 1);
     assert.deepEqual(plan.datasources.filter(s => s.consumers.length).map(s => [s.name, s.consumers]), [["Shared", ["wb-1", "wb-2"]]]);
-    assert.equal(plan.unresolved, 1);
+    assert.equal(plan.unresolved, 0, "embedded data is not an unresolved published source");
     assert.equal(plan.workbooks[0].complexity_understated, 1);
     assert.doesNotMatch(JSON.stringify(plan), /OWNER-MUST-NOT-RENDER|url-|item_luid/);
     const filters = {q: "Customers", tier: "High", source: "ds-shared", min: "3", max: "", coverage: "80"};

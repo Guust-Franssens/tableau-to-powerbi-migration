@@ -56,7 +56,7 @@ export function unitNames(units) {
     const name = row => row.name ?? row.unit ?? row.id;
     const names = counts(units, name);
     return row => {
-        const key = row.id ?? row.unit;
+        const key = row.id ?? row.unit ?? (row.scope_luid ? `Tableau ID: ${row.scope_luid}` : null);
         return names.get(name(row)) > 1 && key ? `${name(row)} · ${key}` : name(row);
     };
 }

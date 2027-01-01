@@ -191,6 +191,13 @@ class UnitStatus:
     working_package: str = "not-started"
 
 
+@dataclass(kw_only=True)
+class _WorkspaceScopeUnit(UnitStatus):
+    """Unmatched survey row. The private display ID is never an engine or package key."""
+
+    scope_luid: str
+
+
 def _problem(findings: list[Finding], source: str, reason: str, unit: str | None = None) -> None:
     findings.append(Finding("UNASSESSABLE_EVIDENCE", source, reason, unit, unassessable=True))
 
@@ -870,7 +877,9 @@ def _recorded_phases(run: Path, findings: list[Finding]) -> tuple[dict[str, str]
     return evidence, records
 
 
-def _scope_bridge(bundle: Path, units: list[UnitStatus], findings: list[Finding]) -> dict[str, Any] | None:
+def _scope_bridge(
+    bundle: Path, units: list[UnitStatus], findings: list[Finding], *, workspace: bool
+) -> dict[str, Any] | None:
     """Original names from the receipt-sealed scope bridge; the engine identity stays the join key."""
     manifest, reason = _strict_json_file(bundle / "input_manifest.json")
     bridge = manifest.get("scope_bridge") if reason is None else None
@@ -916,7 +925,18 @@ def _scope_bridge(bundle: Path, units: list[UnitStatus], findings: list[Finding]
                 if (occurrence["kind"], engine) in rows:
                     rows[occurrence["kind"], engine].name = name
         elif not bridge.get("issues"):
-            units.append(UnitStatus(None, occurrence["kind"], name=name, stage="not_started"))
+            luid = occurrence.get("luid")
+            if (
+                workspace
+                and isinstance(luid, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", luid)
+                and not _CREDENTIAL_SHAPE_RE.search(luid)
+            ):
+                units.append(
+                    _WorkspaceScopeUnit(None, occurrence["kind"], name=name, stage="not_started", scope_luid=luid)
+                )
+            else:
+                units.append(UnitStatus(None, occurrence["kind"], name=name, stage="not_started"))
     return denominator
 
 
@@ -1494,7 +1514,9 @@ def build_status(run: Path | str, *, workspace: bool = False) -> tuple[dict[str,
         handovers=handovers,
     )
     failures = [record for record in records if record["failed"]]
-    denominator = _scope_bridge(path / "bundle", units, findings) if states["bundle"] == "present" else None
+    denominator = (
+        _scope_bridge(path / "bundle", units, findings, workspace=workspace) if states["bundle"] == "present" else None
+    )
     _unit_columns(path, units, findings)
     if workspace and discovered:
         status["reviews"] = _workspace_reviews(discovered)

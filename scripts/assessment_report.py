@@ -348,11 +348,46 @@ def _dependency_identities(rows: Any) -> tuple[set[tuple[str, str]], Counter[tup
     return edges, unresolved
 
 
+def _unresolved_key(row: dict) -> tuple[str, frozenset[str]]:
+    candidates = row.get("candidates", [])
+    if not isinstance(candidates, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("luid"), str) or not item["luid"] for item in candidates
+    ):
+        raise EvidenceError("survey_unrecognized")
+    return row.get("status", "unknown"), frozenset(item["luid"] for item in candidates)
+
+
+def _check_unresolved(survey: dict, nested: dict[tuple[str, int], dict]) -> None:
+    for record in (survey, survey.get("summary")):
+        if isinstance(record, dict) and "unresolved_dependencies" in record:
+            count = record["unresolved_dependencies"]
+            count = len(count) if isinstance(count, list) else count
+            if not isinstance(count, int) or isinstance(count, bool) or count != len(nested):
+                raise EvidenceError("survey_unrecognized")
+    declared = survey.get("unresolved_dependencies")
+    if not isinstance(declared, list):
+        return
+    # Engine 1.0 repeats the nested projection in order. Newer rows address a workbook and ordinal.
+    remaining = nested.copy()
+    for position, row in zip(nested, declared, strict=True):
+        if not isinstance(row, dict) or row.get("luid"):
+            raise EvidenceError("survey_unrecognized")
+        if "parent_workbook_luid" in row or "dependency_ordinal" in row:
+            parent, ordinal = row.get("parent_workbook_luid"), row.get("dependency_ordinal")
+            if not isinstance(parent, str) or not isinstance(ordinal, int) or isinstance(ordinal, bool):
+                raise EvidenceError("survey_unrecognized")
+            position = (parent, ordinal)
+        target = remaining.pop(position, None)
+        if target is None or _unresolved_key(row) != _unresolved_key(target):
+            raise EvidenceError("survey_unrecognized")
+
+
 def _survey_dependencies(survey: dict) -> tuple[set[str], set[tuple[str, str]], Counter[tuple[str, str]]]:
     # Historical surveys may omit per-workbook dependencies. An explicit [] is evidence.
     recorded = set()
     expected = set()
     unresolved = Counter()
+    nested = {}
     for book in survey["workbooks"]:
         if "published_dependencies" not in book:
             continue
@@ -360,7 +395,7 @@ def _survey_dependencies(survey: dict) -> tuple[set[str], set[tuple[str, str]], 
         dependencies = book["published_dependencies"]
         if not isinstance(dependencies, list):
             raise EvidenceError("survey_unrecognized")
-        for dep in dependencies:
+        for ordinal, dep in enumerate(dependencies):
             if not isinstance(dep, dict) or not isinstance(dep.get("luid"), (str, type(None))):
                 raise EvidenceError("survey_unrecognized")
             if dep.get("luid"):
@@ -368,18 +403,14 @@ def _survey_dependencies(survey: dict) -> tuple[set[str], set[tuple[str, str]], 
                     raise EvidenceError("survey_unrecognized")
                 expected.add((book["luid"], dep["luid"]))
             else:
+                nested[book["luid"], ordinal] = dep
                 unresolved[book["luid"], f"sqlproxy/{dep.get('status', 'unknown')}"] += 1
     if len(recorded) == len(survey["workbooks"]):
-        for record in (survey, survey.get("summary")):
-            if isinstance(record, dict) and "unresolved_dependencies" in record:
-                count = record["unresolved_dependencies"]
-                count = len(count) if isinstance(count, list) else count
-                if not isinstance(count, int) or isinstance(count, bool) or count != unresolved.total():
-                    raise EvidenceError("survey_unrecognized")
+        _check_unresolved(survey, nested)
     return recorded, expected, unresolved
 
 
-def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], survey: dict) -> int:
+def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], survey: dict) -> tuple[int, bool]:
     """Compare edges by LUID and unresolved occurrences by workbook and source, never display name."""
     edges, unresolved = _dependency_identities(db["dependencies"])
     if "dependencies" in assessment and (edges, unresolved) != _dependency_identities(assessment["dependencies"]):
@@ -397,7 +428,10 @@ def _reconcile_dependencies(db: dict[str, Any], assessment: dict[str, Any], surv
         sources = {row["luid"] for row in db["datasources"]}
         if any(workbook not in workbooks or source not in sources for workbook, source in confirmed):
             raise EvidenceError("assessment_unrecognized")
-    return (pending - published).total()
+    incomplete = bool(
+        pending or survey.get("unresolved_dependencies") or any(src != "embedded" for _, src in unresolved)
+    )
+    return (pending - published).total(), incomplete
 
 
 def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many-boolean-expressions
@@ -475,7 +509,7 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         raise EvidenceError("assessment_unrecognized")
     db = _db_read(root / INPUTS[2])
     _validate_inventory(db, assessment)
-    survey_only_unresolved = _reconcile_dependencies(db, assessment, survey_data)
+    survey_only_unresolved, lineage_incomplete = _reconcile_dependencies(db, assessment, survey_data)
     degraded = bool(assessment["degraded_primary"])
     run = db["run"]
     assessment_by_luid = {row["luid"]: row for row in workbooks}
@@ -515,6 +549,7 @@ def load_evidence(  # pylint: disable=too-many-branches,too-many-locals,too-many
         "survey_data": survey_data,
         "survey_luids": survey_luids,
         "survey_only_unresolved": survey_only_unresolved,
+        "lineage_incomplete": lineage_incomplete,
         "assessment": assessment,
         "database": db,
         "collector": collector,
@@ -546,7 +581,7 @@ def evidence_state(directory: Path | str, *, workspace: bool = False, html_reque
         if html_requested
         else ("not_requested", "not_requested")
     )
-    assessment_reason = "lineage_incomplete" if evidence["survey_data"].get("unresolved_dependencies") else None
+    assessment_reason = "lineage_incomplete" if evidence["lineage_incomplete"] else None
     return {
         "assessment": "degraded_primary" if evidence["degraded_primary"] else "established",
         "assessment_reason": "degraded_primary" if evidence["degraded_primary"] else assessment_reason,
@@ -824,7 +859,7 @@ def _planning(evidence: dict[str, Any]) -> dict[str, Any]:
         workbook, source = row["workbook_luid"], row["datasource_luid"]
         if workbook in ids and source in consumers:
             consumers[source].add(workbook)
-        else:
+        elif row["source"] != "embedded":
             unresolved += 1
     available = collector["outcome"] == "available"
     degraded = bool(db["run"]["degraded"])
@@ -978,7 +1013,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         (row.get("name"), "platform" if row["luid"] in platform else len(consumers[row["luid"]]), row["luid"])
         for row in sources
     ]
-    lineage_known = not db["run"]["degraded"] and survey.complete
+    lineage_known = not db["run"]["degraded"] and survey.complete and not evidence["lineage_incomplete"]
     no_consumers = [row for row in sources if not consumers[row["luid"]] and row["luid"] not in platform]
     lineage_note = (
         f"No-consumer candidates: {', '.join(row['name'] or row['luid'] for row in no_consumers) or 'none'}."
@@ -991,7 +1026,7 @@ def _sections(evidence: dict[str, Any]) -> str:  # pylint: disable=too-many-loca
         + _metric("datasource-denominator", len(sources), "published datasources")
         + _metric(
             "unresolved-identities",
-            planning["unresolved"],
+            planning["unresolved"] + planning["embedded"],
             "dependency rows with an unresolved identity",
         )
         + _metric(
@@ -1121,7 +1156,7 @@ def render_html(evidence: dict[str, Any]) -> bytes:
         if incomplete
         else ""
     )
-    if evidence["survey_data"].get("unresolved_dependencies"):
+    if evidence["lineage_incomplete"]:
         banner += (
             '<div class="banner">INCOMPLETE lineage: published datasource identities are unresolved. '
             "Use the inventory for assessment only, not migration order.</div>"
